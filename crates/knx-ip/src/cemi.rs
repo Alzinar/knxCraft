@@ -73,6 +73,13 @@ pub(crate) fn to_device(device: u16, tpdu: &[u8]) -> Vec<u8> {
     cemi
 }
 
+/// A telegram with system priority to all devices.
+pub(crate) fn to_all(tpdu: &[u8]) -> Vec<u8> {
+    let mut cemi = vec![REQUEST, 0, 0xB0, 0xE0, 0, 0, 0, 0, tpdu.len() as u8 - 1];
+    cemi.extend(tpdu);
+    cemi
+}
+
 /// A telegram in words, for example `MemoryWrite 0x5000: 00 01`.
 pub fn describe(cemi: &[u8]) -> String {
     let Some(data) = Data::parse(cemi) else {

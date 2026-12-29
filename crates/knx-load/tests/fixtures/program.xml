@@ -7,7 +7,7 @@
       <AbsoluteSegment Id="M-00FA_A-AF02-01-0000_AS-5004" Address="20484" Size="16"><Data>AAECAwQFBgcICQoLDA0ODw==</Data></AbsoluteSegment>
       <AbsoluteSegment Id="M-00FA_A-AF02-01-0000_AS-4000" Address="16384" Size="17" />
       <AbsoluteSegment Id="M-00FA_A-AF02-01-0000_AS-4201" Address="16897" Size="17" />
-      <AbsoluteSegment Id="M-00FA_A-AF02-01-0000_AS-4400" Address="17408" Size="16"><Data>AwcABxDfAAcR3wAHEt8AAA==</Data></AbsoluteSegment>
+      <AbsoluteSegment Id="M-00FA_A-AF02-01-0000_AS-4400" Address="17408" Size="16"><Data>AwcABxDfAAcR3wAAAAAAAA==</Data></AbsoluteSegment>
     </Code>
     <ParameterTypes>
       <ParameterType Id="M-00FA_A-AF02-01-0000_PT-Colour" Name="Colour"><TypeRestriction Base="Value" SizeInBit="4">
@@ -67,9 +67,11 @@
       <LdCtrlTaskSegment LsmIdx="2" Address="16897" />
       <LdCtrlLoadCompleted LsmIdx="2" />
       <LdCtrlLoad LsmIdx="3" />
-      <LdCtrlAbsSegment LsmIdx="3" SegType="0" Address="17408" Size="16" />
-      <LdCtrlAbsSegment LsmIdx="3" SegType="0" Address="20480" Size="4" />
-      <LdCtrlAbsSegment LsmIdx="3" SegType="0" Address="20484" Size="16" />
+      <LdCtrlAbsSegment LsmIdx="3" SegType="0" Address="1792" Size="60" Access="0" MemType="2" SegFlags="0" />
+      <LdCtrlAbsSegment LsmIdx="3" SegType="0" Address="17408" Size="16" Access="255" MemType="3" SegFlags="128" />
+      <LdCtrlAbsSegment LsmIdx="3" SegType="0" Address="20480" Size="4" Access="255" MemType="3" SegFlags="128" />
+      <LdCtrlAbsSegment LsmIdx="3" SegType="0" Address="20484" Size="16" Access="255" MemType="3" SegFlags="128" />
+      <LdCtrlTaskSegment LsmIdx="3" Address="17408" />
       <LdCtrlLoadCompleted LsmIdx="3" />
       <LdCtrlRestart />
     </LoadProcedure></LoadProcedures>

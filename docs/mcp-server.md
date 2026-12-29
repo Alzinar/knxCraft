@@ -29,6 +29,8 @@ It supports the protocol version 2026-07-28 and the older ones with `initialize`
 | `save_project` | Saves the project as a new file | a new file |
 | `plan_programming` | Reads the device and shows which bytes would change | nothing |
 | `program_device` | Carries out a plan and reads the memory again | **the real device** |
+| `plan_commissioning` | Checks that a new device in programming mode can get its address | nothing |
+| `commission_device` | Gives a new device its address and loads everything into it | **the real device** |
 
 `program_device` needs a plan, and the consent of the user to it. It writes nothing
 if the memory of the device has changed since the plan was made. There is no plan if
@@ -70,19 +72,23 @@ connection, unless the user agrees to `skip_identity_check`.
 ## Limits
 
 - Only devices of system type 0x0705 whose product has its own load procedure, and
-  that are loaded already. The order of the telegrams was compared with a recording
-  of ETS 6.4.1 for one push button: it is the same.
-- Changed links, and settings that show or hide group objects, are programmed too. In four
+  with the load steps that KnxCraft knows. The order of the telegrams was compared with a
+  recording of ETS 6.4.1 for one push button: it is the same.
+- Changed links, and settings that show or hide group objects, are programmed too. In six
   recordings of ETS 6.4.1 with one push button, KnxCraft sends the same telegrams. This has
   only been tried with the simulator. It is refused for products with modules, for objects
-  with another priority than low or that read their value after a start, and if a hidden
-  object still has links.
-- A new device needs a product that the project has data for already. It exists only in the
-  project: programming a device for the first time is not supported yet. This applies to every
-  device whose application ETS has not loaded yet according to the project.
+  that read their value after a start or have system priority, and if a hidden object still
+  has links.
+- A new device needs a product that the project has data for already.
+- A device whose application ETS has not loaded yet according to the project is loaded with
+  `plan_commissioning` and `commission_device`. The device has to be empty: one with another
+  address or another application is refused. Only one device may be in programming mode. In
+  recordings of ETS 6.4.1 with one push button, the telegrams that change the device are the
+  same, for the address and for the full download. This has only been tried with the
+  simulator.
 - No devices with KNX Data Secure or with a BCU key.
 - If a product calculates settings from others, `set_parameter` does the same. This follows
-  the product data and was not compared with ETS. The change is refused if a script fails,
+  the product data and was compared with ETS for one change of one push button only. The change is refused if a script fails,
   or if the result would have to be rounded or is out of range.
 - A group object that a setting hides loses its links, as in ETS. `set_parameter` refuses
   this until the user has agreed to it.

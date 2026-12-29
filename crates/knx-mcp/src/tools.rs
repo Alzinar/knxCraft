@@ -15,14 +15,15 @@ use knx_project::{
 };
 use serde_json::{Value, json};
 
-use crate::{devices, groups, secret};
+use crate::{commission, devices, groups, secret};
 
 pub(crate) type Outcome = Result<Value, String>;
 
 #[derive(Default)]
 pub struct Server {
-    projects: HashMap<String, Project>,
+    pub(crate) projects: HashMap<String, Project>,
     plans: HashMap<String, Plan>,
+    pub(crate) commissionings: HashMap<String, commission::Plan>,
     last_handle: u32,
 }
 
@@ -31,7 +32,7 @@ pub(crate) struct Project {
     /// As it was opened, which is what the devices should have in memory.
     original: ProjectFile,
     /// What devices have in memory that were programmed since then, by ID.
-    programmed: HashMap<String, (Device, DeviceImage)>,
+    pub(crate) programmed: HashMap<String, (Device, DeviceImage)>,
 }
 
 /// What `program_device` will do.
@@ -50,7 +51,7 @@ struct Plan {
 }
 
 #[derive(Clone)]
-struct Interface {
+pub(crate) struct Interface {
     host: String,
     port: u16,
     user: Option<SecureUser>,
@@ -91,6 +92,7 @@ pub fn list() -> Value {
         "required": ["host"],
         "additionalProperties": false
     });
+    let commissioning = commission::list(&interface);
     let mut tools = vec![
         tool(
             "open_project",
@@ -211,6 +213,7 @@ pub fn list() -> Value {
     let position = tools.len() - 3;
     let more = devices::list().into_iter().chain(groups::list());
     tools.splice(position..position, more);
+    tools.extend(commissioning);
     Value::Array(tools)
 }
 
@@ -256,11 +259,13 @@ impl Server {
             "save_project" => self.save_project(&arguments),
             "plan_programming" => self.plan_programming(&arguments),
             "program_device" => self.program_device(&arguments),
+            "plan_commissioning" => self.plan_commissioning(&arguments),
+            "commission_device" => self.commission_device(&arguments),
             _ => return None,
         })
     }
 
-    fn handle(&mut self, kind: &str) -> String {
+    pub(crate) fn handle(&mut self, kind: &str) -> String {
         self.last_handle += 1;
         format!("{kind}-{}", self.last_handle)
     }
@@ -477,7 +482,7 @@ impl Server {
         if !details.is_some_and(|details| details.loaded.application) {
             return Err(
                 "the device is new: according to the project, ETS has not loaded its \
-                 application yet, and programming such a device is not supported yet"
+                 application yet. Use plan_commissioning."
                     .into(),
             );
         }
@@ -576,7 +581,7 @@ impl Server {
             .plans
             .get_mut(handle)
             .ok_or_else(|| format!("no plan {handle}, call plan_programming first"))?;
-        if arguments.0.get("user_agreed") != Some(&Value::Bool(true)) {
+        if !arguments.is_agreed() {
             return Err("show the changes of the plan to the user and ask first".into());
         }
         // Before anything is sent, so that a wrong path does no harm.
@@ -642,6 +647,11 @@ impl Server {
 pub(crate) struct Arguments<'a>(&'a Value);
 
 impl<'a> Arguments<'a> {
+    /// Whether the assistant says that the user has agreed.
+    pub(crate) fn is_agreed(&self) -> bool {
+        self.0.get("user_agreed") == Some(&Value::Bool(true))
+    }
+
     pub(crate) fn text(&self, name: &str) -> Result<&'a str, String> {
         self.optional(name)?
             .ok_or_else(|| format!("the argument {name} is missing"))
@@ -761,7 +771,7 @@ fn changed_objects(style: GroupAddressStyle, device: &Device, old: &Device) -> V
     found
 }
 
-fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<Interface, String> {
+pub(crate) fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<Interface, String> {
     let settings = arguments
         .0
         .get("interface")
@@ -808,7 +818,7 @@ fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<Interface, 
     Ok(Interface { host, port, user })
 }
 
-fn connect(interface: &Interface) -> Result<Tunnel, String> {
+pub(crate) fn connect(interface: &Interface) -> Result<Tunnel, String> {
     let address = (interface.host.as_str(), interface.port)
         .to_socket_addrs()
         .map_err(|error| format!("{}: {error}", interface.host))?
@@ -841,7 +851,7 @@ fn hex_blocks(blocks: &[Block]) -> Value {
     blocks.collect()
 }
 
-fn write_log(mut log: File, tunnel: &Tunnel) -> std::io::Result<()> {
+pub(crate) fn write_log(mut log: File, tunnel: &Tunnel) -> std::io::Result<()> {
     for telegram in tunnel.recording() {
         let direction = match telegram.direction {
             Direction::Sent => ">",
