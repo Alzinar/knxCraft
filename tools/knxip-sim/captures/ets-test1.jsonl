@@ -1,0 +1,52 @@
+{"time":"2026-12-28T20:14:22.1080039+01:00","direction":"recv","peer":"127.0.0.1:58641","service":"DESCRIPTION_REQUEST","hex":"06 10 02 03 00 0E 08 01 7F 00 00 01 E5 11"}
+{"time":"2026-12-28T20:14:22.2353915+01:00","direction":"sent","peer":"127.0.0.1:58641","service":"DESCRIPTION_RESPONSE","hex":"06 10 02 04 00 44 36 01 02 00 FF FA 00 00 00 FA 00 00 00 01 E0 00 17 0C 02 00 00 00 00 01 4B 6E 78 43 72 61 66 74 20 53 69 6D 75 6C 61 74 6F 72 00 00 00 00 00 00 00 00 00 00 00 00 08 02 02 01 03 01 04 01"}
+{"time":"2026-12-28T20:14:22.5130008+01:00","direction":"recv","peer":"127.0.0.1:58642","service":"CONNECT_REQUEST","hex":"06 10 02 05 00 1A 08 01 7F 00 00 01 E5 12 08 01 7F 00 00 01 E5 12 04 04 02 00"}
+{"time":"2026-12-28T20:14:22.5398129+01:00","direction":"sent","peer":"127.0.0.1:58642","service":"CONNECT_RESPONSE","hex":"06 10 02 06 00 14 01 00 08 01 7F 00 00 01 0E 57 04 04 FF FB"}
+{"time":"2026-12-28T20:14:22.6226690+01:00","direction":"recv","peer":"127.0.0.1:58642","service":"CONNECT_REQUEST","hex":"06 10 02 05 00 18 08 01 7F 00 00 01 E5 12 08 01 7F 00 00 01 E5 12 02 03"}
+{"time":"2026-12-28T20:14:22.6286696+01:00","direction":"sent","peer":"127.0.0.1:58642","service":"CONNECT_RESPONSE","hex":"06 10 02 06 00 12 02 00 08 01 7F 00 00 01 0E 57 02 03"}
+{"time":"2026-12-28T20:14:22.6663252+01:00","direction":"recv","peer":"127.0.0.1:58642","service":"DEVICE_CONFIGURATION_REQUEST","cemi":{"message":"M_PropRead.req","objectType":0,"objectInstance":1,"property":56},"hex":"06 10 03 10 00 11 04 02 00 00 FC 00 00 01 38 10 01"}
+{"time":"2026-12-28T20:14:22.7120633+01:00","direction":"sent","peer":"127.0.0.1:58642","service":"DEVICE_CONFIGURATION_ACK","hex":"06 10 03 11 00 0A 04 02 00 00"}
+{"time":"2026-12-28T20:14:22.7346592+01:00","direction":"sent","peer":"127.0.0.1:58642","service":"DEVICE_CONFIGURATION_REQUEST","cemi":{"message":"M_PropRead.con","objectType":0,"objectInstance":1,"property":56},"hex":"06 10 03 10 00 13 04 02 00 00 FB 00 00 01 38 10 01 00 0F"}
+{"time":"2026-12-28T20:14:22.7416942+01:00","direction":"recv","peer":"127.0.0.1:58642","service":"DEVICE_CONFIGURATION_ACK","hex":"06 10 03 11 00 0A 04 02 00 00"}
+{"time":"2026-12-28T20:14:22.7597140+01:00","direction":"recv","peer":"127.0.0.1:58642","service":"DEVICE_CONFIGURATION_REQUEST","cemi":{"message":"M_PropRead.req","objectType":0,"objectInstance":1,"property":83},"hex":"06 10 03 10 00 11 04 02 01 00 FC 00 00 01 53 10 01"}
+{"time":"2026-12-28T20:14:22.7642478+01:00","direction":"sent","peer":"127.0.0.1:58642","service":"DEVICE_CONFIGURATION_ACK","hex":"06 10 03 11 00 0A 04 02 01 00"}
+{"time":"2026-12-28T20:14:22.7692455+01:00","direction":"sent","peer":"127.0.0.1:58642","service":"DEVICE_CONFIGURATION_REQUEST","cemi":{"message":"M_PropRead.con","objectType":0,"objectInstance":1,"property":83},"hex":"06 10 03 10 00 13 04 02 01 00 FB 00 00 01 53 10 01 07 B0"}
+{"time":"2026-12-28T20:14:22.7742488+01:00","direction":"recv","peer":"127.0.0.1:58642","service":"DEVICE_CONFIGURATION_ACK","hex":"06 10 03 11 00 0A 04 02 01 00"}
+{"time":"2026-12-28T20:14:22.7968646+01:00","direction":"recv","peer":"127.0.0.1:58642","service":"DISCONNECT_REQUEST","hex":"06 10 02 09 00 10 02 00 08 01 7F 00 00 01 E5 12"}
+{"time":"2026-12-28T20:14:22.8039072+01:00","direction":"sent","peer":"127.0.0.1:58642","service":"DISCONNECT_RESPONSE","hex":"06 10 02 0A 00 08 02 00"}
+{"time":"2026-12-28T20:14:23.0072098+01:00","direction":"recv","peer":"127.0.0.1:58642","service":"DISCONNECT_REQUEST","hex":"06 10 02 09 00 10 01 00 08 01 7F 00 00 01 E5 12"}
+{"time":"2026-12-28T20:14:23.0117953+01:00","direction":"sent","peer":"127.0.0.1:58642","service":"DISCONNECT_RESPONSE","hex":"06 10 02 0A 00 08 01 00"}
+{"time":"2026-12-28T20:14:33.2064608+01:00","direction":"recv","peer":"127.0.0.1:58643","service":"DESCRIPTION_REQUEST","hex":"06 10 02 03 00 0E 08 01 7F 00 00 01 E5 13"}
+{"time":"2026-12-28T20:14:33.2164706+01:00","direction":"sent","peer":"127.0.0.1:58643","service":"DESCRIPTION_RESPONSE","hex":"06 10 02 04 00 44 36 01 02 00 FF FA 00 00 00 FA 00 00 00 01 E0 00 17 0C 02 00 00 00 00 01 4B 6E 78 43 72 61 66 74 20 53 69 6D 75 6C 61 74 6F 72 00 00 00 00 00 00 00 00 00 00 00 00 08 02 02 01 03 01 04 01"}
+{"time":"2026-12-28T20:15:16.3620156+01:00","direction":"recv","peer":"127.0.0.1:59583","service":"DESCRIPTION_REQUEST","hex":"06 10 02 03 00 0E 08 01 7F 00 00 01 E8 BF"}
+{"time":"2026-12-28T20:15:16.3770285+01:00","direction":"sent","peer":"127.0.0.1:59583","service":"DESCRIPTION_RESPONSE","hex":"06 10 02 04 00 44 36 01 02 00 FF FA 00 00 00 FA 00 00 00 01 E0 00 17 0C 02 00 00 00 00 01 4B 6E 78 43 72 61 66 74 20 53 69 6D 75 6C 61 74 6F 72 00 00 00 00 00 00 00 00 00 00 00 00 08 02 02 01 03 01 04 01"}
+{"time":"2026-12-28T20:15:16.3820352+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"CONNECT_REQUEST","hex":"06 10 02 05 00 1A 08 01 7F 00 00 01 E8 C0 08 01 7F 00 00 01 E8 C0 04 04 02 00"}
+{"time":"2026-12-28T20:15:16.3880294+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"CONNECT_RESPONSE","hex":"06 10 02 06 00 14 01 00 08 01 7F 00 00 01 0E 57 04 04 FF FB"}
+{"time":"2026-12-28T20:15:16.3935752+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"CONNECT_REQUEST","hex":"06 10 02 05 00 18 08 01 7F 00 00 01 E8 C0 08 01 7F 00 00 01 E8 C0 02 03"}
+{"time":"2026-12-28T20:15:16.4055870+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"CONNECT_RESPONSE","hex":"06 10 02 06 00 12 02 00 08 01 7F 00 00 01 0E 57 02 03"}
+{"time":"2026-12-28T20:15:16.4115873+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"DEVICE_CONFIGURATION_REQUEST","cemi":{"message":"M_PropRead.req","objectType":0,"objectInstance":1,"property":56},"hex":"06 10 03 10 00 11 04 02 00 00 FC 00 00 01 38 10 01"}
+{"time":"2026-12-28T20:15:16.4185827+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"DEVICE_CONFIGURATION_ACK","hex":"06 10 03 11 00 0A 04 02 00 00"}
+{"time":"2026-12-28T20:15:16.4241095+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"DEVICE_CONFIGURATION_REQUEST","cemi":{"message":"M_PropRead.con","objectType":0,"objectInstance":1,"property":56},"hex":"06 10 03 10 00 13 04 02 00 00 FB 00 00 01 38 10 01 00 0F"}
+{"time":"2026-12-28T20:15:16.4291103+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"DEVICE_CONFIGURATION_ACK","hex":"06 10 03 11 00 0A 04 02 00 00"}
+{"time":"2026-12-28T20:15:16.4331223+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"DEVICE_CONFIGURATION_REQUEST","cemi":{"message":"M_PropRead.req","objectType":0,"objectInstance":1,"property":83},"hex":"06 10 03 10 00 11 04 02 01 00 FC 00 00 01 53 10 01"}
+{"time":"2026-12-28T20:15:16.4371221+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"DEVICE_CONFIGURATION_ACK","hex":"06 10 03 11 00 0A 04 02 01 00"}
+{"time":"2026-12-28T20:15:16.4411239+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"DEVICE_CONFIGURATION_REQUEST","cemi":{"message":"M_PropRead.con","objectType":0,"objectInstance":1,"property":83},"hex":"06 10 03 10 00 13 04 02 01 00 FB 00 00 01 53 10 01 07 B0"}
+{"time":"2026-12-28T20:15:16.4451225+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"DEVICE_CONFIGURATION_ACK","hex":"06 10 03 11 00 0A 04 02 01 00"}
+{"time":"2026-12-28T20:15:16.4491251+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"DISCONNECT_REQUEST","hex":"06 10 02 09 00 10 02 00 08 01 7F 00 00 01 E8 C0"}
+{"time":"2026-12-28T20:15:16.4546614+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"DISCONNECT_RESPONSE","hex":"06 10 02 0A 00 08 02 00"}
+{"time":"2026-12-28T20:15:46.4035263+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"CONNECTIONSTATE_REQUEST","hex":"06 10 02 07 00 10 01 00 08 01 7F 00 00 01 E8 C0"}
+{"time":"2026-12-28T20:15:46.4075726+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"CONNECTIONSTATE_RESPONSE","hex":"06 10 02 08 00 08 01 00"}
+{"time":"2026-12-28T20:16:16.4227826+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"CONNECTIONSTATE_REQUEST","hex":"06 10 02 07 00 10 01 00 08 01 7F 00 00 01 E8 C0"}
+{"time":"2026-12-28T20:16:16.4278382+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"CONNECTIONSTATE_RESPONSE","hex":"06 10 02 08 00 08 01 00"}
+{"time":"2026-12-28T20:16:46.4417261+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"CONNECTIONSTATE_REQUEST","hex":"06 10 02 07 00 10 01 00 08 01 7F 00 00 01 E8 C0"}
+{"time":"2026-12-28T20:16:46.4457163+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"CONNECTIONSTATE_RESPONSE","hex":"06 10 02 08 00 08 01 00"}
+{"time":"2026-12-28T20:17:16.4597761+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"CONNECTIONSTATE_REQUEST","hex":"06 10 02 07 00 10 01 00 08 01 7F 00 00 01 E8 C0"}
+{"time":"2026-12-28T20:17:16.4637936+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"CONNECTIONSTATE_RESPONSE","hex":"06 10 02 08 00 08 01 00"}
+{"time":"2026-12-28T20:17:29.0733067+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"TUNNELLING_REQUEST","cemi":{"message":"L_Data.req","source":"0.0.0","group":"1/2/3","length":1,"tpdu":"00 81"},"hex":"06 10 04 20 00 15 04 01 00 00 11 00 B4 E0 00 00 0A 03 01 00 81"}
+{"time":"2026-12-28T20:17:29.0859033+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"TUNNELLING_ACK","hex":"06 10 04 21 00 0A 04 01 00 00"}
+{"time":"2026-12-28T20:17:29.0969393+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"TUNNELLING_REQUEST","cemi":{"message":"L_Data.con","source":"15.15.251","group":"1/2/3","length":1,"tpdu":"00 81"},"hex":"06 10 04 20 00 15 04 01 00 00 2E 00 B4 E0 FF FB 0A 03 01 00 81"}
+{"time":"2026-12-28T20:17:29.1029562+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"TUNNELLING_ACK","hex":"06 10 04 21 00 0A 04 01 00 00"}
+{"time":"2026-12-28T20:17:46.4788618+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"CONNECTIONSTATE_REQUEST","hex":"06 10 02 07 00 10 01 00 08 01 7F 00 00 01 E8 C0"}
+{"time":"2026-12-28T20:17:46.4828658+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"CONNECTIONSTATE_RESPONSE","hex":"06 10 02 08 00 08 01 00"}
+{"time":"2026-12-28T20:17:51.6915502+01:00","direction":"recv","peer":"127.0.0.1:59584","service":"DISCONNECT_REQUEST","hex":"06 10 02 09 00 10 01 00 08 01 7F 00 00 01 E8 C0"}
+{"time":"2026-12-28T20:17:51.7005686+01:00","direction":"sent","peer":"127.0.0.1:59584","service":"DISCONNECT_RESPONSE","hex":"06 10 02 0A 00 08 01 00"}
