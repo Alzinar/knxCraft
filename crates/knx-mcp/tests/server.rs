@@ -429,9 +429,19 @@ fn adds_a_device() {
     let found = client.call("get_device", device).unwrap();
     assert_eq!(found["name"], "New");
     assert_eq!(found["parameters"][0]["value"], "10");
-    let plan = json!({
-        "project": project, "address": "1.1.7", "interface": { "host": "127.0.0.1" }
-    });
-    let refused = client.call("plan_programming", plan).unwrap_err();
-    assert!(refused.contains("the device is new"), "{refused}");
+    // The refusal has to survive saving, and to come before any connection.
+    let path = file("added.knxproj");
+    client
+        .call("save_project", json!({ "project": project, "path": path }))
+        .unwrap();
+    let opened = client
+        .call("open_project", json!({ "path": path }))
+        .unwrap();
+    for project in [&json!(project), &opened["project"]] {
+        let plan = json!({
+            "project": project, "address": "1.1.7", "interface": { "host": "127.0.0.1", "port": 9 }
+        });
+        let refused = client.call("plan_programming", plan).unwrap_err();
+        assert!(refused.contains("the device is new"), "{refused}");
+    }
 }

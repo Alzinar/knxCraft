@@ -75,7 +75,8 @@ connection, unless the user agrees to `skip_identity_check`.
 - Programming writes only settings. It is refused if the edits show, hide or change group
   objects of the device, their links, or a linked group address.
 - A new device needs a product that the project has data for already. It exists only in the
-  project: programming a device for the first time is not supported yet.
+  project: programming a device for the first time is not supported yet. This applies to every
+  device whose application ETS has not loaded yet according to the project.
 - No devices with KNX Data Secure or with a BCU key.
 - If a product calculates settings from others, `set_parameter` does the same. This follows
   the product data and was not compared with ETS. The change is refused if a script fails,

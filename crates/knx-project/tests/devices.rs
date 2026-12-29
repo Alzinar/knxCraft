@@ -380,3 +380,16 @@ fn a_new_device_needs_a_free_address() {
     assert_eq!(add("1.2.1"), Error::NotFound("line 1.2".to_owned()));
     assert_eq!(project.groups().to_xml(), devices);
 }
+
+#[test]
+fn a_new_device_needs_a_line_with_its_medium() {
+    let line = r#"Id="P-0001-0_S-1""#;
+    let radio = replace(DEVICES, line, r#"Id="P-0001-0_S-1" MediumTypeRefId="MT-2""#);
+    let mut project = open(PROGRAM, &radio);
+    let product = project.products("en").unwrap().remove(0);
+    assert_eq!(
+        project.add_device("1.1.7", &product, ""),
+        Err(Error::WrongMedium("1.1.7".to_owned()))
+    );
+    assert_eq!(project.groups().to_xml(), radio);
+}

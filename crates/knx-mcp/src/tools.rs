@@ -452,14 +452,12 @@ impl Server {
         let address = arguments.text("address")?;
         let device = find(&project.file, address, language)?;
         let image = project.file.device_image(&device.id).map_err(text)?;
-        let is_new = matches!(
-            project.original.device(&device.id, language),
-            Err(ProjectError::NotFound(_))
-        );
-        if is_new {
+        // The file says this too, so it still holds after saving and opening.
+        let details = project.file.device_details(&device.id);
+        if !details.is_some_and(|details| details.loaded.application) {
             return Err(
-                "the device is new in the project, and programming a new device is not \
-                 supported yet"
+                "the device is new: according to the project, ETS has not loaded its \
+                 application yet, and programming such a device is not supported yet"
                     .into(),
             );
         }
