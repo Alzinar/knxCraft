@@ -473,7 +473,7 @@ impl GroupAddresses {
             .0
     }
 
-    fn element_mut(&mut self, id: &str) -> Result<&mut Element, Error> {
+    pub(crate) fn element_mut(&mut self, id: &str) -> Result<&mut Element, Error> {
         find_mut(self.list_mut(), 0, &|e| e.attribute("Id") == Some(id))
             .map(|(element, _)| element)
             .ok_or_else(|| Error::NotFound(id.to_owned()))

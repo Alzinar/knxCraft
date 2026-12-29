@@ -126,6 +126,8 @@ pub(crate) struct VisibleObject<'a> {
     pub number: i64,
     pub name: String,
     pub function: String,
+    /// Channel that contains the object.
+    pub channel: Option<String>,
     pub reference: &'a Element,
     pub base: &'a Element,
 }
@@ -359,6 +361,8 @@ struct Place<'a> {
     heading: Option<String>,
     /// Page or table that contains the entry.
     block: Option<&'a Element>,
+    /// ID in this device of the innermost channel.
+    channel: Option<String>,
     hidden: bool,
     read_only: bool,
 }
@@ -393,7 +397,7 @@ impl<'a> Run<'_, 'a> {
             }
             match element.name.as_str() {
                 "ParameterRefRef" => self.parameter(element, place),
-                "ComObjectRefRef" => self.object(element),
+                "ComObjectRefRef" => self.object(element, place),
                 "ParameterSeparator" => {
                     if element.attribute("UIHint") == Some("Headline") {
                         let text = self.program.text(element, "Text").unwrap_or_default();
@@ -623,7 +627,7 @@ impl<'a> Run<'_, 'a> {
             .find(|text| !text.is_empty())
     }
 
-    fn object(&mut self, element: &'a Element) {
+    fn object(&mut self, element: &'a Element, place: &Place<'a>) {
         let Some(id) = element.attribute("RefId") else {
             return;
         };
@@ -650,6 +654,7 @@ impl<'a> Run<'_, 'a> {
             number: number(base.attribute("Number")).unwrap_or(0) + offset,
             name: text("Text"),
             function: text("FunctionText"),
+            channel: place.channel.clone(),
             reference,
             base,
         };
@@ -718,6 +723,8 @@ impl<'a> Run<'_, 'a> {
         }
         if element.name == "ParameterBlock" {
             inner.block = Some(element);
+        } else if let Some(id) = element.attribute("Id") {
+            inner.channel = Some(self.key(id));
         }
         if !is_true(element.attribute("Inline")) {
             let label = self.program.text(element, "Text").or_else(|| {

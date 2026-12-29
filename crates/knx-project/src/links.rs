@@ -2,10 +2,12 @@
 
 use std::collections::HashMap;
 
-use crate::devices::LinkedGroup;
+use crate::devices::{GroupObject, LinkedGroup};
 use crate::groups::find_mut;
 use crate::xml::Element;
 use crate::{Error, Group, GroupAddresses, GroupRange, ProjectFile};
+
+const LIST: &str = "ComObjectInstanceRefs";
 
 /// First project schema that keeps links in the attribute `Links` (ETS 5.7).
 const FIRST_SCHEMA: u32 = 20;
@@ -42,7 +44,7 @@ impl GroupAddresses {
         object_id: &str,
         group_id: &str,
     ) -> Result<(), Error> {
-        self.edit_links(device_id, object_id, false, |links| {
+        self.edit_links(device_id, object_id, None, |links| {
             let position = position(links, group_id)?;
             links.remove(position);
             Ok(())
@@ -56,7 +58,7 @@ impl GroupAddresses {
         object_id: &str,
         group_id: &str,
     ) -> Result<(), Error> {
-        self.edit_links(device_id, object_id, false, |links| {
+        self.edit_links(device_id, object_id, None, |links| {
             let position = position(links, group_id)?;
             links[..=position].rotate_right(1);
             Ok(())
@@ -65,13 +67,28 @@ impl GroupAddresses {
 
     /// Adds a link behind the existing ones. The caller has checked that the
     /// device has this object.
-    fn add_link(&mut self, device_id: &str, object_id: &str, group_id: &str) -> Result<(), Error> {
-        self.edit_links(device_id, object_id, true, |links| {
-            if position(links, group_id).is_err() {
+    fn add_link(
+        &mut self,
+        device_id: &str,
+        object: &GroupObject,
+        group_id: &str,
+    ) -> Result<(), Error> {
+        let mut is_new = false;
+        self.edit_links(device_id, &object.id, Some(object), |links| {
+            is_new = position(links, group_id).is_err();
+            if is_new {
                 links.push(last_part(group_id).to_owned());
             }
             Ok(())
-        })
+        })?;
+        // Like ETS, give the address the type of the object if it has none.
+        if let Some(datapoint_type) = object.datapoint_type.as_deref().filter(|_| is_new) {
+            let group = self.element_mut(group_id)?;
+            if group.attribute("DatapointType").is_none() {
+                group.set_attribute("DatapointType", datapoint_type, "Puid");
+            }
+        }
+        Ok(())
     }
 
     fn check_devices(&self) -> Result<(), Error> {
@@ -82,11 +99,12 @@ impl GroupAddresses {
         }
     }
 
+    /// `create` is the object to add an entry for if the device has none yet.
     fn edit_links(
         &mut self,
         device_id: &str,
         object_id: &str,
-        create: bool,
+        create: Option<&GroupObject>,
         edit: impl FnOnce(&mut Vec<String>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.check_devices()?;
@@ -108,7 +126,7 @@ impl GroupAddresses {
             let (object, _) = find_mut(device, 0, &is_object).expect("just found");
             let links = object.attribute("Links").unwrap_or_default();
             links.split_whitespace().map(str::to_owned).collect()
-        } else if create {
+        } else if create.is_some() {
             Vec::new()
         } else {
             return Err(Error::NotFound(object_id.to_owned()));
@@ -124,15 +142,16 @@ impl GroupAddresses {
             let (object, _) = find_mut(device, 0, &is_object).expect("just found");
             if links.is_empty() {
                 object.remove_attribute("Links");
+                remove_unused(device, object_id);
             } else {
                 object.set_attribute("Links", &links, "");
             }
         } else {
-            let new = Element::new(
-                "ComObjectInstanceRef",
-                &[("RefId", object_id), ("Links", &links)],
-            );
-            const LIST: &str = "ComObjectInstanceRefs";
+            let mut attributes = vec![("RefId", object_id)];
+            let channel = create.and_then(|object| object.channel_id.as_deref());
+            attributes.extend(channel.map(|id| ("ChannelId", id)));
+            attributes.push(("Links", &links));
+            let new = Element::new("ComObjectInstanceRef", &attributes);
             if !device.elements().any(|e| e.name == LIST) {
                 let list = Element::new(LIST, &[]);
                 device.insert_after(&["ParameterInstanceRefs"], list, depth, layout);
@@ -152,7 +171,8 @@ impl ProjectFile {
     /// Links a visible group object to a group address. The first address of an
     /// object is the one it sends to; a new one goes to the end.
     ///
-    /// All objects of a group address must have the same size.
+    /// All objects of a group address must have the same size. An address
+    /// without datapoint type takes the type of the object.
     pub fn add_link(
         &mut self,
         device_id: &str,
@@ -188,7 +208,7 @@ impl ProjectFile {
                 group: other.size.clone(),
             });
         }
-        self.groups_mut().add_link(device_id, object_id, group_id)
+        self.groups_mut().add_link(device_id, object, group_id)
     }
 }
 
@@ -246,6 +266,23 @@ fn collect_links(element: &Element, groups: &HashMap<String, LinkedGroup>, found
                 groups,
             });
         }
+    }
+}
+
+/// Like ETS, removes the entry of an object that has neither links nor any
+/// change by the user, and the list when nothing is left in it.
+fn remove_unused(device: &mut Element, object_id: &str) {
+    let Some(list) = device.elements_mut().find(|e| e.name == LIST) else {
+        return;
+    };
+    list.remove(|e| {
+        let mut attributes = e.attributes();
+        is_instance(e, object_id)
+            && e.elements().next().is_none()
+            && attributes.all(|(name, _)| matches!(name, "RefId" | "ChannelId"))
+    });
+    if list.elements().next().is_none() {
+        device.remove(|e| e.name == LIST);
     }
 }
 

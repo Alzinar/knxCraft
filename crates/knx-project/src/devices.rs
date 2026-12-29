@@ -45,6 +45,10 @@ pub struct GroupObject {
     pub function: String,
     /// Size as the product data gives it, for example `1 Bit`. Empty if unknown.
     pub size: String,
+    /// For example `DPST-1-1`. `None` if neither the user nor the product sets it.
+    pub datapoint_type: Option<String>,
+    /// ID of the channel within the device that contains the object.
+    pub channel_id: Option<String>,
     /// Entered by the user.
     pub description: String,
     /// The first one is the address that the object sends to.
@@ -255,6 +259,8 @@ fn fill_device(
                 name: text("Text"),
                 function: text("FunctionText"),
                 size: String::new(),
+                datapoint_type: datapoint_type(&[instance]),
+                channel_id: instance.attribute("ChannelId").map(str::to_owned),
                 description: text("Description"),
                 links,
                 flags,
@@ -284,6 +290,11 @@ fn read_object(
             .find_map(|e| e.attribute("ObjectSize"))
             .unwrap_or_default()
             .to_owned(),
+        datapoint_type: match instance {
+            Some(instance) => datapoint_type(&[instance, object.reference, object.base]),
+            None => datapoint_type(&[object.reference, object.base]),
+        },
+        channel_id: object.channel.clone(),
         description: instance
             .and_then(|e| e.attribute("Description"))
             .unwrap_or_default()
@@ -294,6 +305,16 @@ fn read_object(
         }),
         default_flags,
     }
+}
+
+/// The first element with a type counts. Products can list several types, of
+/// which the first is the main one.
+fn datapoint_type(elements: &[&Element]) -> Option<String> {
+    let types = elements.iter().filter_map(|e| e.attribute("DatapointType"));
+    types
+        .filter_map(|types| types.split_whitespace().next())
+        .next()
+        .map(str::to_owned)
 }
 
 /// `position` holds the numbers of the area and the line.

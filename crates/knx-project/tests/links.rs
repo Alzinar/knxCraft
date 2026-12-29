@@ -1,5 +1,6 @@
-//! The project and the product data are made up. Which elements ETS writes for
-//! a new link has not been compared yet.
+//! The project and the product data are made up. What changes with a link was
+//! compared with ETS 6.4.1, except for `CommunicationPartLoaded`: that needs a
+//! device that has been programmed.
 
 use std::io::{Cursor, Write};
 
@@ -13,7 +14,7 @@ const HARDWARE: &str = r#"<KNX><ManufacturerData><Manufacturer RefId="M-0001"><H
 
 const PROGRAM: &str = r#"<KNX><ManufacturerData><Manufacturer RefId="M-0001"><ApplicationPrograms><ApplicationProgram Id="M-0001_A-1" ApplicationVersion="1" Name="Switch" DefaultLanguage="en-US"><Static><ComObjectTable>
 <ComObject Id="M-0001_A-1_O-1" Number="1" Name="a" Text="Switch" FunctionText="On/Off" ObjectSize="1 Bit" />
-<ComObject Id="M-0001_A-1_O-2" Number="2" Name="b" Text="Status" FunctionText="On/Off" ObjectSize="1 Bit" />
+<ComObject Id="M-0001_A-1_O-2" Number="2" Name="b" Text="Status" FunctionText="On/Off" ObjectSize="1 Bit" DatapointType="DPST-1-11 DPST-1-1" />
 <ComObject Id="M-0001_A-1_O-3" Number="3" Name="c" Text="Value" FunctionText="Dim" ObjectSize="1 Byte" />
 <ComObject Id="M-0001_A-1_O-4" Number="4" Name="d" Text="Hidden" FunctionText="-" ObjectSize="1 Bit" />
 </ComObjectTable><ComObjectRefs>
@@ -22,8 +23,8 @@ const PROGRAM: &str = r#"<KNX><ManufacturerData><Manufacturer RefId="M-0001"><Ap
 <ComObjectRef Id="M-0001_A-1_O-3_R-3" RefId="M-0001_A-1_O-3" />
 <ComObjectRef Id="M-0001_A-1_O-4_R-4" RefId="M-0001_A-1_O-4" />
 </ComObjectRefs></Static><Dynamic><ChannelIndependentBlock><ParameterBlock Id="M-0001_A-1_PB-1" Name="p" Text="General">
-<ComObjectRefRef RefId="M-0001_A-1_O-1_R-1" /><ComObjectRefRef RefId="M-0001_A-1_O-2_R-2" /><ComObjectRefRef RefId="M-0001_A-1_O-3_R-3" />
-</ParameterBlock></ChannelIndependentBlock></Dynamic></ApplicationProgram></ApplicationPrograms></Manufacturer></ManufacturerData></KNX>"#;
+<ComObjectRefRef RefId="M-0001_A-1_O-1_R-1" /><ComObjectRefRef RefId="M-0001_A-1_O-3_R-3" />
+</ParameterBlock></ChannelIndependentBlock><Channel Id="M-0001_A-1_CH-1" Name="c" Text="Channel" Number="1"><ParameterBlock Id="M-0001_A-1_PB-2" Name="q" Text="Status"><ComObjectRefRef RefId="M-0001_A-1_O-2_R-2" /></ParameterBlock></Channel></Dynamic></ApplicationProgram></ApplicationPrograms></Manufacturer></ManufacturerData></KNX>"#;
 
 const INSTALLATION: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <KNX xmlns="http://knx.org/xml/project/23">
@@ -123,14 +124,23 @@ fn creates_what_is_missing_for_a_new_link() {
     let mut project = project();
     project.add_link(SECOND, "O-2_R-2", &group(1)).unwrap();
     let anchor = "                <ParameterInstanceRefs />\n";
-    let new = "                <ComObjectInstanceRefs>\n                  <ComObjectInstanceRef RefId=\"O-2_R-2\" Links=\"GA-1\" />\n                </ComObjectInstanceRefs>\n";
-    let expected = INSTALLATION.replace(anchor, &format!("{anchor}{new}"));
+    let new = "                <ComObjectInstanceRefs>\n                  <ComObjectInstanceRef RefId=\"O-2_R-2\" ChannelId=\"CH-1\" Links=\"GA-1\" />\n                </ComObjectInstanceRefs>\n";
+    // The address takes the type of the object, because it has none.
+    let typed = INSTALLATION.replace(
+        "Name=\"Flur\" ",
+        "Name=\"Flur\" DatapointType=\"DPST-1-11\" ",
+    );
+    let expected = typed.replace(anchor, &format!("{anchor}{new}"));
     assert_eq!(project.groups().to_xml(), expected);
     // The edit survives saving, and the device shows the link.
     let saved = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
     let devices = saved.devices("en").unwrap();
     let object = devices[1].objects.iter().find(|o| o.id == "O-2_R-2");
     assert_eq!(object.unwrap().links[0].name, "Flur");
+    // Without the link nothing of the entry is left, but the type stays.
+    let groups = project.groups_mut();
+    groups.remove_link(SECOND, "O-2_R-2", &group(1)).unwrap();
+    assert_eq!(groups.to_xml(), typed);
 }
 
 #[test]
