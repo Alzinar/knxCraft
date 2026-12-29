@@ -8,12 +8,16 @@
 //! The order of the telegrams was taken from a recording of ETS 6.4.1 with a
 //! device of system type 0x0705. Other system types are refused.
 
+mod full;
+
 use std::fmt;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel, parse_address};
 use knx_project::{DeviceImage, SegmentKind, Tables};
+
+pub use full::FullDownload;
 
 const SYSTEM_TYPE: u16 = 0x0705;
 /// Key of devices that are not protected.
@@ -65,6 +69,10 @@ pub enum Error {
     /// The memory differs from what the caller expects, first at this address.
     /// Nothing was written.
     MemoryChanged(u16),
+    /// The device has an application already, so it is not a new one.
+    AlreadyLoaded,
+    /// After programming, the memory is not as written, first at this address.
+    NotStored(u16),
     /// Programming failed after writing had started. The device does not work
     /// until it is programmed again. The same job can be repeated.
     Incomplete(Box<Error>),
@@ -93,6 +101,14 @@ impl fmt::Display for Error {
             Self::MemoryChanged(address) => write!(
                 f,
                 "the memory of the device is not as expected at 0x{address:04X}, nothing was written"
+            ),
+            Self::AlreadyLoaded => write!(
+                f,
+                "the device has an application already, so it is not a new one"
+            ),
+            Self::NotStored(address) => write!(
+                f,
+                "the device was programmed, but its memory is not as written at 0x{address:04X}"
             ),
             Self::Incomplete(error) => write!(
                 f,
@@ -305,17 +321,6 @@ impl Job {
             job.controls(image, machine, table, length)
                 .ok_or_else(|| unsupported("the memory for the links"))
         };
-        let addresses = |tables: &Tables| {
-            let count = tables.addresses.len() as u8 + 1;
-            // The address of the device itself is not written.
-            let raw = tables.addresses.iter().flat_map(|raw| raw.to_be_bytes());
-            [count, 0, 0].into_iter().chain(raw).collect::<Vec<u8>>()
-        };
-        let associations = |tables: &Tables| {
-            let pairs = tables.associations.iter().flat_map(|(a, o)| [*a, *o]);
-            let count = tables.associations.len() as u8;
-            [count].into_iter().chain(pairs).collect::<Vec<u8>>()
-        };
         let area = |machine: u8, address: u16, mut data: Vec<u8>, other: Vec<u8>| {
             let mut is_written = vec![true; data.len()];
             let length = data.len().max(other.len());
@@ -331,14 +336,14 @@ impl Job {
             area(
                 ADDRESSES,
                 own.addresses_at,
-                addresses(&own),
-                addresses(&other),
+                address_table(&own),
+                address_table(&other),
             ),
             area(
                 ASSOCIATIONS,
                 own.associations_at,
-                associations(&own),
-                associations(&other),
+                association_table(&own),
+                association_table(&other),
             ),
             area(
                 APPLICATION,
@@ -371,10 +376,6 @@ impl Job {
         table: u16,
         length: usize,
     ) -> Option<(u8, [u8; 10], [u8; 10])> {
-        let number = |attributes: &[(String, String)], name: &str| -> Option<u16> {
-            let found = attributes.iter().find(|(n, _)| n == name);
-            found.and_then(|(_, v)| v.parse().ok())
-        };
         let steps = |name: &'static str| {
             let steps = image.load_steps.iter().filter(move |(n, _)| n == name);
             let attributes = steps.map(|(_, attributes)| attributes);
@@ -382,44 +383,19 @@ impl Job {
         };
         let mut segments = steps("LdCtrlAbsSegment");
         let mut tasks = steps("LdCtrlTaskSegment");
-        let (segment, task) = (segments.next()?, tasks.next()?);
+        let (segment, task_step) = (segments.next()?, tasks.next()?);
         if segments.next().is_some() || tasks.next().is_some() {
             return None;
         }
-        let byte = |name| number(segment, name).and_then(|v| u8::try_from(v).ok());
         let size = number(segment, "Size")?;
         if number(segment, "Address")? != table || usize::from(size) < length {
             return None;
         }
-        let [a1, a2] = table.to_be_bytes();
-        let [s1, s2] = size.to_be_bytes();
-        let reserve = [
-            LOAD_CONTROL,
-            byte("SegType")?,
-            a1,
-            a2,
-            s1,
-            s2,
-            byte("Access")?,
-            byte("MemType")?,
-            byte("SegFlags")?,
-            0,
-        ];
-        let [t1, t2] = number(task, "Address")?.to_be_bytes();
-        let [m1, m2, n1, n2, version] = self.application;
-        let name = [
-            LOAD_CONTROL,
-            TASK_SEGMENT,
-            t1,
-            t2,
-            0,
-            m1,
-            m2,
-            n1,
-            n2,
-            version,
-        ];
-        Some((machine, reserve, name))
+        Some((
+            machine,
+            reserve(segment)?,
+            task(task_step, self.application)?,
+        ))
     }
 
     /// The memory that this job writes, in the order of the telegrams.
@@ -624,29 +600,7 @@ impl Job {
     /// Fails unless the device has the application of the project. Returns the
     /// load state of the application.
     fn identify(&self, device: &mut Device) -> Result<u8, Error> {
-        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
-        let same = |what, expected: &[u8], found: &[u8]| {
-            if found == expected {
-                return Ok(());
-            }
-            Err(Error::WrongDevice {
-                what,
-                expected: hex(expected),
-                found: hex(found),
-            })
-        };
-        let descriptor = device.descriptor()?;
-        same(
-            "the system type",
-            &SYSTEM_TYPE.to_be_bytes(),
-            &descriptor.to_be_bytes(),
-        )?;
-        let length = device.read_property(0, PID_MAX_APDU, 1)?;
-        if length.iter().fold(0, |n, b| n << 8 | usize::from(*b)) < BLOCK + 3 {
-            return Err(Error::Unsupported("short telegrams".to_owned()));
-        }
-        device.authorize(DEFAULT_KEY)?;
-        device.read_property(0, PID_SERIAL_NUMBER, 1)?;
+        begin(device)?;
         let [application, second] = LOAD_STATES;
         let state = device.read_memory(application, 1)?[0];
         if state == LOADED {
@@ -654,6 +608,17 @@ impl Job {
             same("the application", &self.application, &found)?;
         }
         device.read_memory(second, 1)?;
+        self.check_hardware(device)?;
+        Ok(state)
+    }
+
+    /// Like [`Job::identify`], for a device that has no application.
+    fn identify_hardware(&self, device: &mut Device) -> Result<(), Error> {
+        begin(device)?;
+        self.check_hardware(device)
+    }
+
+    fn check_hardware(&self, device: &mut Device) -> Result<(), Error> {
         let found = device.read_property(0, PID_MANUFACTURER, 1)?;
         same("the manufacturer", &self.manufacturer.to_be_bytes(), &found)?;
         for (object, property, value) in &self.checks {
@@ -667,8 +632,37 @@ impl Job {
                 )?;
             }
         }
-        Ok(state)
+        Ok(())
     }
+}
+
+/// What every connection starts with.
+fn begin(device: &mut Device) -> Result<(), Error> {
+    let descriptor = device.descriptor()?;
+    same(
+        "the system type",
+        &SYSTEM_TYPE.to_be_bytes(),
+        &descriptor.to_be_bytes(),
+    )?;
+    let length = device.read_property(0, PID_MAX_APDU, 1)?;
+    if length.iter().fold(0, |n, b| n << 8 | usize::from(*b)) < BLOCK + 3 {
+        return Err(Error::Unsupported("short telegrams".to_owned()));
+    }
+    device.authorize(DEFAULT_KEY)?;
+    device.read_property(0, PID_SERIAL_NUMBER, 1)?;
+    Ok(())
+}
+
+fn same(what: &'static str, expected: &[u8], found: &[u8]) -> Result<(), Error> {
+    if found == expected {
+        return Ok(());
+    }
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    Err(Error::WrongDevice {
+        what,
+        expected: hex(expected),
+        found: hex(found),
+    })
 }
 
 /// The hardware type has 6 bytes. Products may fill the expected value up with
@@ -684,6 +678,65 @@ fn without_padding<'a>(expected: &'a [u8], object: u8, property: u8, found: &[u8
         }
         _ => expected,
     }
+}
+
+type Attributes = [(String, String)];
+
+fn number(attributes: &Attributes, name: &str) -> Option<u16> {
+    let found = attributes.iter().find(|(n, _)| n == name);
+    found.and_then(|(_, v)| v.parse().ok())
+}
+
+/// The value that reserves memory, from a step `LdCtrlAbsSegment`.
+fn reserve(step: &Attributes) -> Option<[u8; 10]> {
+    let byte = |name| number(step, name).and_then(|v| u8::try_from(v).ok());
+    let [a1, a2] = number(step, "Address")?.to_be_bytes();
+    let [s1, s2] = number(step, "Size")?.to_be_bytes();
+    Some([
+        LOAD_CONTROL,
+        byte("SegType")?,
+        a1,
+        a2,
+        s1,
+        s2,
+        byte("Access")?,
+        byte("MemType")?,
+        byte("SegFlags")?,
+        0,
+    ])
+}
+
+/// The value that names the application, from a step `LdCtrlTaskSegment`.
+fn task(step: &Attributes, application: [u8; 5]) -> Option<[u8; 10]> {
+    let [a1, a2] = number(step, "Address")?.to_be_bytes();
+    let [m1, m2, n1, n2, version] = application;
+    Some([
+        LOAD_CONTROL,
+        TASK_SEGMENT,
+        a1,
+        a2,
+        0,
+        m1,
+        m2,
+        n1,
+        n2,
+        version,
+    ])
+}
+
+/// The bytes 1 and 2 are the address of the device itself, which is not written.
+fn address_table(tables: &Tables) -> Vec<u8> {
+    let count = tables.addresses.len() as u8 + 1;
+    let raw = tables.addresses.iter().flat_map(|raw| raw.to_be_bytes());
+    [count, 0, 0].into_iter().chain(raw).collect()
+}
+
+fn association_table(tables: &Tables) -> Vec<u8> {
+    let pairs = tables.associations.iter().flat_map(|(a, o)| [*a, *o]);
+    [tables.associations.len() as u8]
+        .into_iter()
+        .chain(pairs)
+        .collect()
 }
 
 fn load_event(device: &mut Device, machine: u8, event: u8, expected: u8) -> Result<(), Error> {

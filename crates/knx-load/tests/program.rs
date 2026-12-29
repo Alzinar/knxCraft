@@ -307,6 +307,18 @@ fn hiding_an_object_removes_its_links() {
 }
 
 #[test]
+fn the_priority_is_in_the_lowest_bits() {
+    let flag = r#"TransmitFlag="Enabled""#;
+    for (priority, code) in [("High", 0x41), ("Alert", 0x42), ("Low", 0x43)] {
+        let with_priority = format!(r#"{flag} Priority="{priority}""#);
+        let archive = archive_with_program(flag, &with_priority);
+        let project = ProjectFile::from_bytes(archive).unwrap();
+        let tables = project.device_image(BUTTON).unwrap().tables.unwrap();
+        assert_eq!(tables.objects[5], code);
+    }
+}
+
+#[test]
 fn unknown_forms_of_objects_are_refused() {
     let refuse = |from: &str, to: &str, reason: &str| {
         let project = ProjectFile::from_bytes(archive_with_program(from, to)).unwrap();
@@ -315,7 +327,7 @@ fn unknown_forms_of_objects_are_refused() {
         assert!(error.contains(reason), "{error}");
     };
     let flag = r#"TransmitFlag="Enabled""#;
-    refuse(flag, r#"Priority="High""#, "priority");
+    refuse(flag, r#"Priority="System""#, "priority");
     refuse(flag, r#"ReadOnInitFlag="Enabled""#, "after a start");
     refuse(
         r#"ObjectSize="1 Bit" CommunicationFlag="Enabled" TransmitFlag"#,

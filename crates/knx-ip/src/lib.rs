@@ -6,6 +6,7 @@
 
 mod cemi;
 mod device;
+mod network;
 mod secure;
 mod tunnel;
 
@@ -13,6 +14,7 @@ use std::fmt;
 
 pub use cemi::{Direction, Telegram, describe};
 pub use device::{Access, Device};
+pub use network::{NO_ADDRESS, assign_address, check_new_device, in_programming_mode, is_used};
 pub use secure::{Identity, SecureUser, crypto};
 pub use tunnel::Tunnel;
 
@@ -38,6 +40,12 @@ pub enum Error {
     DeviceRefused(String),
     /// A write was asked for on a connection that may only read.
     ReadOnly,
+    /// Another device has this individual address already.
+    AddressInUse(u16),
+    /// More than one device is in programming mode.
+    SeveralDevices(usize),
+    /// The device in programming mode has this address already.
+    NotNew(u16),
 }
 
 impl fmt::Display for Error {
@@ -55,6 +63,20 @@ impl fmt::Display for Error {
             Self::DeviceDisconnected => write!(f, "the device ended the connection"),
             Self::DeviceRefused(what) => write!(f, "the device refused: {what}"),
             Self::ReadOnly => write!(f, "this connection may only read"),
+            Self::AddressInUse(address) => write!(
+                f,
+                "another device has the address {} already",
+                format_address(*address)
+            ),
+            Self::SeveralDevices(count) => write!(
+                f,
+                "{count} devices are in programming mode, but only one may be"
+            ),
+            Self::NotNew(address) => write!(
+                f,
+                "the device in programming mode has the address {} already, so it is not a new one",
+                format_address(*address)
+            ),
         }
     }
 }

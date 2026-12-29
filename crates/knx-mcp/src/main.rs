@@ -2,6 +2,7 @@
 //!
 //! Standard output only carries messages of the protocol.
 
+mod commission;
 mod devices;
 mod groups;
 mod protocol;

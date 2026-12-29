@@ -1,0 +1,239 @@
+//! Loads everything into a device that has no application yet, as ETS does with
+//! "Program (all)".
+
+use std::thread;
+use std::time::{Duration, Instant};
+
+use knx_ip::{Access, Device, Tunnel};
+use knx_project::{DeviceImage, SegmentKind};
+
+use crate::{
+    ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Job, LOAD_COMPLETED,
+    LOAD_STATES, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, UNLOAD, UNLOADED, address_table,
+    association_table, load_control, load_event, number, reserve, set_verify_mode, task,
+};
+
+/// Kind of memory that keeps its content without power.
+const PERMANENT: u16 = 3;
+
+/// The complete content of one device.
+#[derive(Debug, Clone)]
+pub struct FullDownload {
+    /// For the checks of the device. Its areas are not used.
+    job: Job,
+    steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone)]
+enum Step {
+    Event {
+        machine: u8,
+        event: u8,
+        expected: u8,
+    },
+    Control {
+        machine: u8,
+        value: [u8; 10],
+    },
+    Memory(Area),
+}
+
+impl FullDownload {
+    pub fn new(image: &DeviceImage) -> Result<Self, Error> {
+        let unsupported = |what: &str| Error::Unsupported(what.to_owned());
+        let job = Job::new(image)?;
+        let tables = image.tables.clone().map_err(Error::Unsupported)?;
+        let mut steps = Vec::new();
+        for (name, attributes) in &image.load_steps {
+            let invalid = || unsupported(&format!("the load step {name}"));
+            if matches!(
+                name.as_str(),
+                "LdCtrlConnect" | "LdCtrlCompareProp" | "LdCtrlRestart" | "LdCtrlDisconnect"
+            ) {
+                continue;
+            }
+            let machine = number(attributes, "LsmIdx").and_then(|n| u8::try_from(n).ok());
+            let machine = machine
+                .filter(|n| (ADDRESSES..=APPLICATION).contains(n))
+                .ok_or_else(invalid)?;
+            let event = |event, expected| Step::Event {
+                machine,
+                event,
+                expected,
+            };
+            match name.as_str() {
+                "LdCtrlUnload" => steps.push(event(UNLOAD, UNLOADED)),
+                "LdCtrlLoad" => steps.push(event(START_LOADING, LOADING)),
+                "LdCtrlLoadCompleted" => steps.push(event(LOAD_COMPLETED, LOADED)),
+                "LdCtrlTaskSegment" => {
+                    let value = task(attributes, job.application).ok_or_else(invalid)?;
+                    steps.push(Step::Control { machine, value });
+                }
+                "LdCtrlAbsSegment" => {
+                    let value = reserve(attributes).ok_or_else(invalid)?;
+                    steps.push(Step::Control { machine, value });
+                    if number(attributes, "MemType") != Some(PERMANENT) {
+                        continue;
+                    }
+                    let start = number(attributes, "Address").ok_or_else(invalid)?;
+                    let size = number(attributes, "Size").ok_or_else(invalid)?;
+                    let segment = image.segments.iter().find(|segment| {
+                        segment.kind == SegmentKind::Absolute(start.into())
+                            && segment.data.len() == usize::from(size)
+                    });
+                    let mut data = match (machine, start) {
+                        (ADDRESSES, start) if start == tables.addresses_at => {
+                            address_table(&tables)
+                        }
+                        (ASSOCIATIONS, start) if start == tables.associations_at => {
+                            association_table(&tables)
+                        }
+                        (APPLICATION, _) => segment.ok_or_else(invalid)?.data.clone(),
+                        _ => return Err(invalid()),
+                    };
+                    if data.len() > size.into() {
+                        return Err(invalid());
+                    }
+                    if start == tables.objects_at {
+                        // Here ETS keeps the number of objects of the product.
+                        data[1..tables.objects.len()].copy_from_slice(&tables.objects[1..]);
+                    }
+                    let mut is_written = vec![true; data.len()];
+                    if machine == ADDRESSES {
+                        // The address of the device itself.
+                        is_written[1..3].fill(false);
+                    }
+                    steps.push(Step::Memory(Area {
+                        machine,
+                        block: Block {
+                            address: start,
+                            data,
+                        },
+                        is_written,
+                    }));
+                }
+                _ => return Err(invalid()),
+            }
+        }
+        // Each table and the settings have to be there.
+        let is_loaded = |start: u16| {
+            let mut areas = steps.iter().filter_map(|step| match step {
+                Step::Memory(area) => Some(area.block.address),
+                _ => None,
+            });
+            areas.any(|address| address == start)
+        };
+        let tables = [
+            tables.addresses_at,
+            tables.associations_at,
+            tables.objects_at,
+        ];
+        let settings = job.areas.iter().map(|area| area.block.address);
+        if !tables.into_iter().chain(settings).all(is_loaded) {
+            return Err(unsupported("a part that the product does not load"));
+        }
+        Ok(Self { job, steps })
+    }
+
+    /// All memory that is written, in the order of the telegrams.
+    pub fn writes(&self) -> Vec<Block> {
+        let areas = self.steps.iter().filter_map(|step| match step {
+            Step::Memory(area) => Some(area),
+            _ => None,
+        });
+        areas.flat_map(Area::writes).collect()
+    }
+
+    /// Checks that the device is the right one, and that it has no application
+    /// or exactly this content. Nothing in the device can change.
+    pub fn check(&self, tunnel: &mut Tunnel) -> Result<(), Error> {
+        let state = {
+            let mut device = Device::connect(tunnel, self.job.address, Access::ReadOnly)?;
+            self.job.identify_hardware(&mut device)?;
+            device.read_memory(LOAD_STATES[0], 1)?[0]
+        };
+        if state != LOADED {
+            return Ok(());
+        }
+        // A download that was interrupted before the restart is complete.
+        self.verify(tunnel).map_err(|error| match error {
+            Error::NotStored(_) | Error::WrongDevice { .. } => Error::AlreadyLoaded,
+            error => error,
+        })
+    }
+
+    /// Loads the device, restarts it and reads everything again.
+    ///
+    /// After [`Error::Incomplete`] and [`Error::NotChecked`], call it again.
+    pub fn program(&self, tunnel: &mut Tunnel) -> Result<(), Error> {
+        self.check(tunnel)?;
+        let mut attempt = 1;
+        loop {
+            let mut started = false;
+            match self.write(tunnel, &mut started) {
+                Ok(()) => break,
+                Err(Error::Bus(_)) if attempt < ATTEMPTS && tunnel.is_alive() => attempt += 1,
+                Err(error) if started || attempt > 1 => {
+                    return Err(Error::Incomplete(error.into()));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let end = Instant::now() + RESTART_TIMEOUT;
+        loop {
+            thread::sleep(Duration::from_secs(1));
+            match self.verify(tunnel) {
+                // The device may still be starting.
+                Err(Error::Bus(_) | Error::NotLoaded(_))
+                    if Instant::now() < end && tunnel.is_alive() => {}
+                result => return result.map_err(|error| Error::NotChecked(error.into())),
+            }
+        }
+    }
+
+    fn write(&self, tunnel: &mut Tunnel, started: &mut bool) -> Result<(), Error> {
+        let mut device = Device::connect(tunnel, self.job.address, Access::ReadWrite)?;
+        self.job.identify_hardware(&mut device)?;
+        *started = true;
+        let mut is_verifying = false;
+        for step in &self.steps {
+            match step {
+                Step::Event {
+                    machine,
+                    event,
+                    expected,
+                } => load_event(&mut device, *machine, *event, *expected)?,
+                Step::Control { machine, value } => {
+                    load_control(&mut device, *machine, value, LOADING)?;
+                }
+                Step::Memory(area) => {
+                    if !is_verifying {
+                        set_verify_mode(&mut device)?;
+                        is_verifying = true;
+                    }
+                    for block in area.writes() {
+                        device.write_memory_verified(block.address, &block.data)?;
+                    }
+                }
+            }
+        }
+        device.restart()?;
+        Ok(())
+    }
+
+    fn verify(&self, tunnel: &mut Tunnel) -> Result<(), Error> {
+        let mut device = Device::connect(tunnel, self.job.address, Access::ReadOnly)?;
+        let state = self.job.identify(&mut device)?;
+        if state != LOADED {
+            return Err(Error::NotLoaded(state));
+        }
+        for block in self.writes() {
+            let found = device.read_memory(block.address, block.data.len())?;
+            let differs = found.iter().zip(&block.data).position(|(a, b)| a != b);
+            if let Some(offset) = differs {
+                return Err(Error::NotStored(block.address + offset as u16));
+            }
+        }
+        Ok(())
+    }
+}

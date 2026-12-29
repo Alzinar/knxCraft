@@ -11,7 +11,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::thread;
 
 use common::{DEVICE, LOADED_MEMORY, START, archive_with_code, button, project_archive, serve};
-use knx_sim::{Passwords, lock};
+use knx_sim::{Passwords, SimulatedDevice, lock};
 use serde_json::{Value, json};
 
 struct Client {
@@ -109,7 +109,7 @@ fn speaks_both_forms_of_the_protocol() {
     )
     .unwrap();
     let tools = client.request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 15);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 17);
     let unknown = client.request("tools/call", json!({ "name": "nothing" }));
     assert_eq!(unknown["error"]["code"], -32602);
     assert_eq!(
@@ -498,4 +498,69 @@ fn programs_links() {
     let planned = program(&mut client);
     assert_eq!(planned["group_objects"][0]["before"], json!(["1/2/3 Hall"]));
     assert_eq!((memory(0x4000, 1), memory(0x4201, 1)), (vec![1], vec![0]));
+}
+
+#[test]
+fn commissions_a_device() {
+    let simulator = button();
+    let mut device = SimulatedDevice::empty(0x0705);
+    let properties = &lock(&simulator).device.properties.clone();
+    for (key, value) in properties.iter().filter(|(key, _)| **key != (3, 13)) {
+        device.properties.insert(*key, value.clone());
+    }
+    device.programming_mode = false;
+    lock(&simulator).device = device;
+    let interface = json!({ "host": "127.0.0.1", "port": serve(&simulator).port() });
+    let mut client = Client::start();
+    let project = client.open("commission.knxproj");
+    let listed = client
+        .call("list_products", json!({ "project": project }))
+        .unwrap();
+    let new = json!({
+        "project": project, "address": "1.1.7", "name": "New",
+        "product": listed["products"][0]["product"]
+    });
+    client.call("add_device", new).unwrap();
+    let plan = json!({ "project": project, "address": "1.1.7", "interface": interface });
+
+    // Nobody has pressed the button yet.
+    let missing = client.call("plan_commissioning", plan.clone()).unwrap_err();
+    assert!(missing.contains("programming mode"), "{missing}");
+    lock(&simulator).device.programming_mode = true;
+    let old = client.call("plan_commissioning", plan.clone()).unwrap();
+    assert!(old["warning"].is_string());
+    let agreed = |planned: &Value| json!({ "plan": planned["plan"], "user_agreed": true });
+    let brighter = |value: &str| json!({ "project": project, "address": "1.1.7", "parameter": "P-2_R-2", "value": value });
+    client.call("set_parameter", brighter("5")).unwrap();
+    let outdated = client.call("commission_device", agreed(&old)).unwrap_err();
+    assert!(outdated.contains("changed in the project"), "{outdated}");
+    let planned = client.call("plan_commissioning", plan.clone()).unwrap();
+    let not_agreed = json!({ "plan": planned["plan"], "user_agreed": false });
+    assert!(client.call("commission_device", not_agreed).is_err());
+    assert_eq!(lock(&simulator).device.address, 0xFFFF);
+
+    client.call("commission_device", agreed(&planned)).unwrap();
+    {
+        let device = &lock(&simulator).device;
+        assert_eq!((device.address, device.programming_mode), (0x1107, false));
+        assert_eq!(device.memory[0x5007], 5);
+    }
+    // From now on, it is a device like the others, also after saving.
+    let path = file("commissioned.knxproj");
+    client
+        .call("save_project", json!({ "project": project, "path": path }))
+        .unwrap();
+    let opened = client
+        .call("open_project", json!({ "path": path }))
+        .unwrap();
+    for project in [&json!(project), &opened["project"]] {
+        let plan = json!({ "project": project, "address": "1.1.7", "interface": interface });
+        assert!(client.call("plan_commissioning", plan.clone()).is_err());
+        let same = client.call("plan_programming", plan).unwrap();
+        assert_eq!(same["changed_bytes"], json!([]));
+    }
+    client.call("set_parameter", brighter("6")).unwrap();
+    let planned = client.call("plan_programming", plan).unwrap();
+    client.call("program_device", agreed(&planned)).unwrap();
+    assert_eq!(lock(&simulator).device.memory[0x5007], 6);
 }

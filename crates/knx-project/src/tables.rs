@@ -19,7 +19,9 @@ const READ: u8 = 1 << 3;
 const WRITE: u8 = 1 << 4;
 const TRANSMIT: u8 = 1 << 6;
 const UPDATE: u8 = 1 << 7;
-/// Priority in the lowest two bits.
+/// Priorities in the lowest two bits.
+const HIGH: u8 = 1;
+const ALERT: u8 = 2;
 const LOW: u8 = 3;
 
 /// Sizes in the order of their codes, which start at 0.
@@ -146,13 +148,12 @@ pub(crate) fn build(
         if object.flags.read_on_init {
             return Err(format!("the object {number} reads its value after a start"));
         }
-        if !has_low_priority(object, element, program, visible) {
-            return Err(format!("the object {number} has another priority than low"));
-        }
+        let priority = priority(object, element, program, visible)
+            .ok_or_else(|| format!("the priority of the object {number}"))?;
         let flags = object.flags;
         // An object without links does not communicate.
         let communicates = flags.communication && !object.links.is_empty();
-        entry[2] = LOW;
+        entry[2] = priority;
         for (is_set, bit) in [
             (communicates, COMMUNICATION),
             (flags.read, READ),
@@ -178,12 +179,12 @@ pub(crate) fn build(
     })
 }
 
-fn has_low_priority(
+fn priority(
     object: &GroupObject,
     device: &Element,
     program: &Program,
     visible: &Visible,
-) -> bool {
+) -> Option<u8> {
     let mut instances = Vec::new();
     collect(device, "ComObjectInstanceRef", &mut instances);
     let instance = instances.into_iter().find(|e| {
@@ -194,5 +195,11 @@ fn has_low_priority(
     let product = known.map(|o| [o.reference, o.base]);
     let mut elements = instance.into_iter().chain(product.into_iter().flatten());
     let priority = elements.find_map(|e| e.attribute("Priority"));
-    matches!(priority, None | Some("Low"))
+    match priority {
+        None | Some("Low") => Some(LOW),
+        Some("High") => Some(HIGH),
+        Some("Alert") => Some(ALERT),
+        // Only for the management of devices.
+        Some(_) => None,
+    }
 }

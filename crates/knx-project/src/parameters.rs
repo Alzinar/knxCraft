@@ -154,15 +154,32 @@ impl ProjectFile {
         self.set_loaded(device_id, "CommunicationPartLoaded")
     }
 
-    fn set_loaded(&mut self, device_id: &str, part: &str) -> Result<(), Error> {
+    /// Notes that a new device has its address and everything else now.
+    pub fn set_all_loaded(&mut self, device_id: &str) -> Result<(), Error> {
+        let device = self.device_mut(device_id)?;
+        for part in [
+            "ApplicationProgramLoaded",
+            "CommunicationPartLoaded",
+            "IndividualAddressLoaded",
+            "MediumConfigLoaded",
+            "ParametersLoaded",
+        ] {
+            set_part_loaded(device, part);
+        }
+        Ok(())
+    }
+
+    fn device_mut(&mut self, device_id: &str) -> Result<&mut Element, Error> {
         let (root, _) = self.groups_mut().root_mut();
         let is_device =
             |e: &Element| e.name == "DeviceInstance" && e.attribute("Id") == Some(device_id);
-        let (device, _) =
-            find_mut(root, 0, &is_device).ok_or_else(|| Error::NotFound(device_id.to_owned()))?;
-        if device.attribute(part).is_some() {
-            device.set_attribute(part, "true", "");
-        }
+        let found = find_mut(root, 0, &is_device);
+        let (device, _) = found.ok_or_else(|| Error::NotFound(device_id.to_owned()))?;
+        Ok(device)
+    }
+
+    fn set_loaded(&mut self, device_id: &str, part: &str) -> Result<(), Error> {
+        set_part_loaded(self.device_mut(device_id)?, part);
         Ok(())
     }
 
@@ -175,6 +192,25 @@ impl ProjectFile {
         self.document(&format!("{manufacturer}/{application_id}.xml"))?
             .ok_or_else(missing)
     }
+}
+
+/// ETS leaves the attribute out if the part is not loaded.
+fn set_part_loaded(device: &mut Element, part: &str) {
+    // ETS writes the parts in the order of the alphabet, in front of these.
+    let next = [
+        "CommunicationPartLoaded",
+        "IndividualAddressLoaded",
+        "MediumConfigLoaded",
+        "ParametersLoaded",
+        "IsActivityCalculated",
+        "LastModified",
+        "Puid",
+    ];
+    let next = next
+        .into_iter()
+        .skip_while(|n| n.ends_with("Loaded") && *n <= part);
+    let next = next.into_iter().find(|n| device.attribute(n).is_some());
+    device.set_attribute(part, "true", next.unwrap_or_default());
 }
 
 impl GroupAddresses {
