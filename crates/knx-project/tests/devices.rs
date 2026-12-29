@@ -129,6 +129,22 @@ fn conditions_on_hidden_parameters_are_ignored() {
 }
 
 #[test]
+fn a_page_can_get_another_title() {
+    // Channel 1 uses the delay, channel 2 does not. The new title comes after
+    // the start of the page that it belongs to.
+    let below = r#"<when test="1"><ParameterRefRef RefId="M-00FA_A-AF01-10-0000_MD-1_P-3_R-1" />"#;
+    let rename = r#"<Rename Id="M-00FA_A-AF01-10-0000_MD-1_PR-1" RefId="M-00FA_A-AF01-10-0000_MD-1_PB-1" Text="Delay {{No}}" />"#;
+    let program = replace(PROGRAM, below, &format!("{below}{rename}"));
+    let devices = open(&program, DEVICES).devices("en").unwrap();
+    let mut pages: Vec<_> = parameters(&devices[1]).into_iter().map(|p| p.0).collect();
+    pages.dedup();
+    assert_eq!(
+        pages,
+        ["General", "Channel 1/Delay 1", "Channel 2/Function"]
+    );
+}
+
+#[test]
 fn compares_with_a_reference() {
     let project = open(PROGRAM, DEVICES);
     let old = replace(DEVICES, "Aktor Flur", "Aktor");
