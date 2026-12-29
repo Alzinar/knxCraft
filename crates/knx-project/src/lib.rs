@@ -6,6 +6,7 @@
 mod address;
 mod archive;
 mod compare;
+mod dependents;
 mod devices;
 mod groups;
 mod image;
@@ -29,7 +30,7 @@ pub use groups::{Group, GroupAddresses, GroupRange};
 pub use image::{DeviceImage, Location, Segment, SegmentKind};
 pub use interfaces::SecureTunnel;
 pub use links::Link;
-pub use parameters::ParameterEdit;
+pub use parameters::{Effects, ParameterEdit};
 pub use program::Parameter;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,8 +96,9 @@ pub enum Error {
         /// The allowed range or choices. Empty if unknown.
         allowed: String,
     },
-    /// Other settings are calculated from this one, which is not supported yet.
-    HasDependents(String),
+    /// Another setting is calculated from this one, and the calculation with this
+    /// ID in the product data fails or is of a kind that is not supported.
+    NotCalculated(String),
     /// All numbers for new IDs are used up.
     IdsExhausted,
 }
@@ -155,9 +157,9 @@ impl fmt::Display for Error {
                 f,
                 "{parameter} does not allow the value {value:?} (allowed: {allowed})"
             ),
-            Self::HasDependents(name) => write!(
+            Self::NotCalculated(id) => write!(
                 f,
-                "other settings are calculated from this one, which is not supported yet: {name}"
+                "other settings depend on this one and cannot be calculated: {id}"
             ),
             Self::IdsExhausted => write!(f, "no free ID is left"),
         }

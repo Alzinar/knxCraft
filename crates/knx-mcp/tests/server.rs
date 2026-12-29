@@ -327,14 +327,15 @@ fn edits_group_addresses_and_links() {
     let unlink = |group: &str| json!({ "project": project, "address": "1.1.5", "object": "1", "group_address": group });
     let hidden = client.call("link_group_object", link("1", "1/2/3", false));
     assert!(hidden.unwrap_err().contains("no visible group object 1"));
-    client
-        .call(
-            "set_parameter",
-            json!({
-                "project": project, "address": "1.1.5", "parameter": "P-4_R-4", "value": "Yes"
-            }),
-        )
-        .unwrap();
+    let lock = |value: &str| {
+        json!({
+            "project": project, "address": "1.1.5", "parameter": "P-4_R-4", "value": value
+        })
+    };
+    let shown = client.call("set_parameter", lock("Yes")).unwrap();
+    assert_eq!(shown["now_shown"][0]["name"], "Lock value");
+    assert_eq!(shown["group_objects_now_shown"][0]["number"], 1);
+    assert!(shown.get("now_hidden").is_none() && shown.get("warning").is_none());
     client
         .call("link_group_object", link("1", "1/2/3", false))
         .unwrap();
@@ -345,6 +346,14 @@ fn edits_group_addresses_and_links() {
         linked["group_addresses"],
         json!(["1/2/4 Lock all", "1/2/3 Lock"])
     );
+    let hidden = client.call("set_parameter", lock("No")).unwrap();
+    assert_eq!(hidden["now_hidden"][0]["name"], "Lock value");
+    assert_eq!(
+        hidden["group_objects_now_hidden"][0]["group_addresses"],
+        json!(["1/2/4 Lock all", "1/2/3 Lock"])
+    );
+    assert!(hidden["warning"].is_string());
+    client.call("set_parameter", lock("Yes")).unwrap();
     let missing = client.call("link_group_object", link("1", "1/2/5", false));
     assert!(missing.unwrap_err().contains("does not exist"));
 

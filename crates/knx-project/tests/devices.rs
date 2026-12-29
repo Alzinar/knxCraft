@@ -4,7 +4,7 @@
 
 use std::io::{Cursor, Write};
 
-use knx_project::{Device, DeviceState, ParameterChange, ProjectFile, compare};
+use knx_project::{Device, DeviceState, Error, ParameterChange, ProjectFile, compare};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -227,4 +227,88 @@ fn a_module_that_contains_itself_is_an_error() {
         r#"<Module Id="M-00FA_A-AF01-10-0000_MD-1_M-9" RefId="M-00FA_A-AF01-10-0000_MD-1" />"#;
     let program = replace(PROGRAM, own, &format!("{own}{module}"));
     assert!(open(&program, DEVICES).devices("de").is_err());
+}
+
+fn stored(project: &ProjectFile, id: &str) -> Option<String> {
+    let xml = project.groups().to_xml();
+    let rest = xml.split_once(&format!(r#"{id}" Value=""#))?.1;
+    Some(rest.split('"').next()?.to_owned())
+}
+
+#[test]
+fn an_assigned_value_is_stored_with_the_setting() {
+    let mut project = open(PROGRAM, DEVICES);
+    let edit = project
+        .set_parameter("P-0001-0_DI-2", "P-1_R-1", "2", "en")
+        .unwrap();
+    assert_eq!(stored(&project, "P-2_R-1").as_deref(), Some("1"));
+    let effects = edit.effects;
+    // The user does not see the assigned setting itself.
+    assert!(effects.changed.is_empty() && effects.hidden.is_empty());
+    let names: Vec<_> = effects.shown.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Name", "Off delay"]);
+    let numbers = |objects: &[knx_project::GroupObject]| -> Vec<_> {
+        objects.iter().filter_map(|o| o.number).collect()
+    };
+    assert_eq!(numbers(&effects.shown_objects), [2, 20]);
+
+    let edit = project
+        .set_parameter("P-0001-0_DI-1", "P-1_R-1", "0", "en")
+        .unwrap();
+    let hidden = edit.effects.hidden_objects;
+    assert_eq!(numbers(&hidden), [1, 2, 10, 20]);
+    assert_eq!(hidden[2].links.len(), 2);
+}
+
+/// `PROGRAM` with a calculation between two settings of a channel.
+fn with_calculation(forward: &str, backward: &str) -> String {
+    let id = "M-00FA_A-AF01-10-0000_MD-1";
+    let calculation = format!(
+        r#"</ParameterRefs><ParameterCalculations><ParameterCalculation Id="{id}_PC-1" Language="JavaScript" Name="Delay">
+        <RLTransformation>{backward}</RLTransformation><LRTransformation>{forward}</LRTransformation>
+        <LParameters><ParameterRefRef RefId="{id}_P-2_R-1" AliasName="use" /></LParameters>
+        <RParameters><ParameterRefRef RefId="{id}_P-3_R-1" AliasName="delay" /></RParameters>
+        </ParameterCalculation></ParameterCalculations><ComObjects>"#
+    );
+    let (start, end) = PROGRAM.split_once("<ComObjects>").unwrap();
+    let start = start.trim_end().strip_suffix("</ParameterRefs>").unwrap();
+    format!("{start}{calculation}{end}")
+}
+
+#[test]
+fn a_calculated_value_is_stored_with_the_setting() {
+    let program = with_calculation(
+        "if (use &gt; 0) delay = 120\nelse delay = 0",
+        "use = delay &gt; 0 ? 1 : 0",
+    );
+    let mut project = open(&program, DEVICES);
+    let mut set = |parameter: &str, value: &str| {
+        let id = format!("MD-1_M-1_MI-2_{parameter}_R-1");
+        let edit = project.set_parameter("P-0001-0_DI-1", &id, value, "en");
+        (edit.unwrap().effects, project.groups().to_xml())
+    };
+    let (effects, _) = set("P-2", "On");
+    assert_eq!(effects.shown[0].value_text(), "00:02:00");
+    // Only the channel of the setting is calculated.
+    assert!(effects.shown.len() == 1 && effects.changed.is_empty());
+
+    // The other direction, which must not start the first one again.
+    let (effects, _) = set("P-3", "30");
+    assert!(effects.changed.is_empty());
+    let (effects, xml) = set("P-3", "0");
+    let (parameter, before) = &effects.changed[0];
+    assert_eq!((parameter.name.as_str(), &**before), ("Off delay", "On"));
+    assert_eq!(parameter.value_text(), "Off");
+    assert!(xml.contains(r#"MD-1_M-1_MI-1_P-2_R-1" Value="1""#));
+}
+
+#[test]
+fn an_impossible_result_changes_nothing() {
+    for script in ["delay = 70000", "delay = ", "delay = use / 0"] {
+        let mut project = open(&with_calculation(script, ""), DEVICES);
+        let before = project.groups().to_xml();
+        let result = project.set_parameter("P-0001-0_DI-1", "MD-1_M-1_MI-2_P-2_R-1", "1", "en");
+        assert!(matches!(result, Err(Error::NotCalculated(id)) if id == "MD-1_PC-1"));
+        assert_eq!(project.groups().to_xml(), before);
+    }
 }

@@ -2,6 +2,7 @@
 
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Error, Identity, SecureUser, Tunnel, crypto};
 use knx_sim::{LOADED, LOADING, Passwords, Shared, SimulatedDevice, Simulator, lock};
@@ -143,4 +144,36 @@ fn a_missing_device_is_reported() {
     let mut tunnel = Tunnel::connect(udp(&simulator())).unwrap();
     let result = Device::connect(&mut tunnel, 0x1106, Access::ReadOnly);
     assert!(matches!(result, Err(Error::Timeout(_))));
+}
+
+/// Sends to all devices and returns the answer.
+fn broadcast(tunnel: &mut Tunnel, tpdu: &[u8]) -> Option<String> {
+    let mut cemi = vec![0x11, 0, 0xB0, 0xE0, 0, 0, 0, 0, tpdu.len() as u8 - 1];
+    cemi.extend(tpdu);
+    tunnel.send(&cemi).unwrap();
+    let end = Instant::now() + Duration::from_millis(300);
+    while let Some(cemi) = tunnel.receive(end).unwrap() {
+        // Without the confirmation of the own telegram.
+        if cemi[0] == 0x29 {
+            return Some(knx_ip::describe(&cemi));
+        }
+    }
+    None
+}
+
+#[test]
+fn a_new_device_takes_an_address_until_it_restarts() {
+    const READ: [u8; 2] = [0x01, 0x00];
+    let simulator = Simulator::new(SimulatedDevice::empty(0x0705));
+    let mut tunnel = Tunnel::connect(udp(&simulator)).unwrap();
+    let answer = broadcast(&mut tunnel, &READ).unwrap();
+    assert_eq!(answer, "all AddressResponse");
+    assert_eq!(broadcast(&mut tunnel, &[0x00, 0xC0, 0x11, 0x05]), None);
+
+    let mut device = Device::connect(&mut tunnel, DEVICE, Access::ReadWrite).unwrap();
+    assert_eq!(device.descriptor().unwrap(), 0x0705);
+    device.restart().unwrap();
+    assert_eq!(broadcast(&mut tunnel, &READ), None);
+    assert_eq!(broadcast(&mut tunnel, &[0x00, 0xC0, 0x11, 0x06]), None);
+    assert_eq!(lock(&simulator).device.address, DEVICE);
 }

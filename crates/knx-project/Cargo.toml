@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 base64 = "0.23.1"
+boa_engine = { version = "0.22", default-features = false }
 pbkdf2 = { version = "0.13.0", features = ["hmac"] }
 quick-xml = "0.43.0"
 sha2 = "0.11.3"

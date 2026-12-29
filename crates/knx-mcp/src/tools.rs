@@ -9,7 +9,10 @@ use std::path::Path;
 
 use knx_ip::{Direction, Identity, SecureUser, Tunnel, describe};
 use knx_load::{Block, Change, Job, differences};
-use knx_project::{Device, DeviceImage, Error as ProjectError, Parameter, ProjectFile};
+use knx_project::{
+    Device, DeviceImage, Error as ProjectError, GroupAddressStyle, GroupObject, Parameter,
+    ProjectFile,
+};
 use serde_json::{Value, json};
 
 use crate::{groups, secret};
@@ -139,8 +142,9 @@ pub fn list() -> Value {
         ),
         tool(
             "set_parameter",
-            "Changes a setting of a device in the opened project. Neither the file nor the \
-             device changes.",
+            "Changes a setting of a device in the opened project, and others that the product \
+             calculates from it. The answer lists what else changes, and which settings and \
+             group objects appear or disappear. Neither the file nor the device changes.",
             [false, false],
             json!({
                 "project": project,
@@ -356,18 +360,7 @@ impl Server {
         let objects: Vec<Value> = device
             .objects
             .iter()
-            .map(|object| {
-                let links = object.links.iter();
-                json!({
-                    "id": object.id,
-                    "number": object.number,
-                    "name": object.name,
-                    "function": object.function,
-                    "group_addresses": links
-                        .map(|link| format!("{} {}", link.address.format(style), link.name))
-                        .collect::<Vec<_>>(),
-                })
-            })
+            .map(|object| group_object(object, style))
             .filter(|object| object.to_string().to_lowercase().contains(&search))
             .collect();
         Ok(json!({
@@ -394,12 +387,51 @@ impl Server {
                 language,
             )
             .map_err(text)?;
-        Ok(json!({
+        let style = project.file.groups().style();
+        let effects = &edit.effects;
+        let mut answer = json!({
             "parameter": edit.name,
             "before": edit.before,
             "after": edit.after,
             "note": "The device keeps the old value until it is programmed.",
-        }))
+        });
+        let mut add = |name: &str, entries: Vec<Value>| {
+            if !entries.is_empty() {
+                answer[name] = entries.into();
+            }
+        };
+        let setting = |p: &Parameter| json!({ "id": p.id, "page": page(p), "name": p.name });
+        let changed = effects.changed.iter().map(|(parameter, before)| {
+            let mut entry = setting(parameter);
+            entry["before"] = json!(before);
+            entry["after"] = parameter.value_text().into();
+            entry
+        });
+        add("also_changed", changed.collect());
+        let shown = effects.shown.iter().map(|parameter| {
+            let mut entry = setting(parameter);
+            entry["value"] = parameter.value_text().into();
+            entry
+        });
+        add("now_shown", shown.collect());
+        add("now_hidden", effects.hidden.iter().map(setting).collect());
+        let object = |object: &GroupObject| group_object(object, style);
+        let hidden = &effects.hidden_objects;
+        add(
+            "group_objects_now_shown",
+            effects.shown_objects.iter().map(object).collect(),
+        );
+        add(
+            "group_objects_now_hidden",
+            hidden.iter().map(object).collect(),
+        );
+        if hidden.iter().any(|object| !object.links.is_empty()) {
+            answer["warning"] = json!(
+                "A group object with links is hidden now. Its links stay in the project, but the \
+                 object no longer works. Tell the user."
+            );
+        }
+        Ok(answer)
     }
 
     fn save_project(&mut self, arguments: &Arguments) -> Outcome {
@@ -605,6 +637,19 @@ fn page(parameter: &Parameter) -> String {
 }
 
 /// The settings that differ, with their places in the memory of the device.
+fn group_object(object: &GroupObject, style: GroupAddressStyle) -> Value {
+    let links = object.links.iter();
+    json!({
+        "id": object.id,
+        "number": object.number,
+        "name": object.name,
+        "function": object.function,
+        "group_addresses": links
+            .map(|link| format!("{} {}", link.address.format(style), link.name))
+            .collect::<Vec<_>>(),
+    })
+}
+
 fn changed_settings(
     project: &ProjectFile,
     device: &Device,
