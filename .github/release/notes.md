@@ -8,17 +8,16 @@ Work on copies of your ETS projects.
 ## macOS
 
 The download runs on Macs with Apple silicon and with Intel processors. It is not
-notarized by Apple, so macOS blocks it until you remove the download mark. In the
-Terminal:
+notarized by Apple, so macOS blocks it until you remove the download mark.
+
+1. Download the `macos-universal` file. If Safari has not unpacked it, double-click it.
+2. Run this in the Terminal, with the path of your project copy:
 
 ```
-cd ~/Downloads
-tar -xzf knxcraft-*-macos-universal.tar.gz
-xattr -dr com.apple.quarantine knxcraft-*-macos-universal
-cd knxcraft-*-macos-universal
-./knx-report my-project.knxproj --language en --output settings.html
+cd ~/Downloads/knxcraft-*-macos-universal
+xattr -dr com.apple.quarantine .
+./knx-report ~/Downloads/my-project.knxproj --language en --output settings.html
 open settings.html
 ```
 
-If Safari has already unpacked the download, use `tar -xf` with the `.tar` file, or skip
-that line if there is only a folder.
+The page can contain passwords and PINs that are set in devices.

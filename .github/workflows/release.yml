@@ -98,11 +98,11 @@ jobs:
           code=0
           "$folder/knx-report" || code=$?
           [[ $code == 2 ]]
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            7z a "dist/$folder.zip" "$folder"
-          else
-            tar -czf "dist/$folder.tar.gz" "$folder"
-          fi
+          case "$RUNNER_OS" in
+            macOS) zip -r "dist/$folder.zip" "$folder" ;;
+            Windows) 7z a "dist/$folder.zip" "$folder" ;;
+            *) tar -czf "dist/$folder.tar.gz" "$folder" ;;
+          esac
 
       - uses: actions/upload-artifact@v7
         with:
