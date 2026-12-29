@@ -1,0 +1,42 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<KNX xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" CreatedBy="ETS6" ToolVersion="6.4.8718.0" xmlns="http://knx.org/xml/project/23">
+  <Project Id="P-04EE">
+    <Installations>
+      <Installation Name="" BCUKey="4294967295" IPRoutingLatencyTolerance="2000">
+        <Topology>
+          <Area Id="P-04EE-0_A-1" Address="0" Puid="1">
+            <Line Id="P-04EE-0_L-1" Address="0" Puid="2">
+              <Segment Id="P-04EE-0_S-1" Number="0" MediumTypeRefId="MT-5" Puid="3">
+                <BusAccess Name="" Parameter="Type=IpTunneling;HostAddress=127.0.0.1;ProtocolType=Udp;Name=&quot;KnxCraft Simulator&quot;" />
+              </Segment>
+            </Line>
+          </Area>
+          <Area Id="P-04EE-0_A-2" Address="1" Puid="4">
+            <Line Id="P-04EE-0_L-2" Address="0" Puid="5">
+              <Segment Id="P-04EE-0_S-2" Number="0" MediumTypeRefId="MT-5" Puid="6" />
+            </Line>
+            <Line Id="P-04EE-0_L-3" Address="1" Puid="7">
+              <Segment Id="P-04EE-0_S-3" Number="0" MediumTypeRefId="MT-0" Puid="8" />
+            </Line>
+          </Area>
+        </Topology>
+        <Locations>
+          <Space Type="Building" DefaultLine="P-04EE-0_L-3" Id="P-04EE-0_BP-1" Name="KnxCraft-Test" Puid="9" />
+        </Locations>
+        <GroupAddresses>
+          <GroupRanges>
+            <GroupRange Id="P-04EE-0_GR-1" RangeStart="1" RangeEnd="2047" Name="Testgruppe" Puid="10">
+              <GroupRange Id="P-04EE-0_GR-2" RangeStart="1" RangeEnd="255" Name="Mitte A" Puid="11">
+                <GroupAddress Id="P-04EE-0_GA-1" Address="1" Name="Licht" DatapointType="DPST-1-1" Puid="13" />
+                <GroupAddress Id="P-04EE-0_GA-5" Address="2" Name="Neu2" Puid="17" />
+              </GroupRange>
+              <GroupRange Id="P-04EE-0_GR-3" RangeStart="256" RangeEnd="511" Name="Küche &amp; &lt;B&gt; &quot;x&quot;" Puid="12">
+                <GroupAddress Id="P-04EE-0_GA-3" Address="265" Name="Flur" Puid="15" />
+              </GroupRange>
+            </GroupRange>
+          </GroupRanges>
+        </GroupAddresses>
+      </Installation>
+    </Installations>
+  </Project>
+</KNX>

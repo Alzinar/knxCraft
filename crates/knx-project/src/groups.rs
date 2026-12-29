@@ -61,6 +61,9 @@ pub struct GroupAddresses {
     style: GroupAddressStyle,
     installation_id: String,
     last_used_puid: u32,
+    /// Highest numbers given to new ranges and addresses since opening.
+    last_range: u32,
+    last_group: u32,
 }
 
 impl GroupAddresses {
@@ -93,6 +96,8 @@ impl GroupAddresses {
             style,
             installation_id: installation_id.to_owned(),
             last_used_puid,
+            last_range: 0,
+            last_group: 0,
         };
         this.ranges()?;
         Ok(this)
@@ -328,11 +333,17 @@ impl GroupAddresses {
     }
 
     /// Numbers that a link still mentions count as used. Otherwise a new group
-    /// address could silently take over the links of a deleted one.
-    fn new_ids(&self, kind: &str) -> Result<(String, u32), Error> {
+    /// address could silently take over the links of a deleted one. Like ETS,
+    /// this does not give out the number of a deleted element again.
+    fn new_ids(&mut self, kind: &str) -> Result<(String, u32), Error> {
         let short = format!("{kind}-");
         let prefix = format!("{}_{short}", self.installation_id);
-        let mut last = 0u32;
+        let range = kind == "GR";
+        let mut last = if range {
+            self.last_range
+        } else {
+            self.last_group
+        };
         let mut puid = self.last_used_puid;
         self.doc.root.any(&mut |element| {
             for (name, value) in element.attributes().filter(|(name, _)| *name != "Name") {
@@ -349,7 +360,14 @@ impl GroupAddresses {
             false
         });
         match (last.checked_add(1), puid.checked_add(1)) {
-            (Some(number), Some(puid)) => Ok((format!("{prefix}{number}"), puid)),
+            (Some(number), Some(puid)) => {
+                if range {
+                    self.last_range = number;
+                } else {
+                    self.last_group = number;
+                }
+                Ok((format!("{prefix}{number}"), puid))
+            }
             _ => Err(Error::IdsExhausted),
         }
     }

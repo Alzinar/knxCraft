@@ -8,3 +8,5 @@ repository.workspace = true
 
 [dependencies]
 quick-xml = "0.43.0"
+# From version 9, zip needs a dlltool that Rust's Windows GNU toolchain lacks.
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }

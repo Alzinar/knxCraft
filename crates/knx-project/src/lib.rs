@@ -4,17 +4,26 @@
 //! Their `Display` text is English and meant for logs.
 
 mod address;
+mod archive;
 mod groups;
 mod xml;
 
 use std::fmt;
 
 pub use address::{DatapointType, GroupAddress, GroupAddressStyle};
+pub use archive::ProjectFile;
 pub use groups::{Group, GroupAddresses, GroupRange};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
+    Io(String),
+    /// The ZIP archive is damaged or uses an unsupported feature.
+    Archive(String),
+    /// The archive does not contain exactly one project.
+    NotAProject,
+    /// The project was exported with a password, which is not supported yet.
+    PasswordProtected,
     Xml(String),
     /// The document has no place for group addresses, or more than one.
     NoGroupAddressList,
@@ -51,6 +60,10 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Io(message) => write!(f, "file access failed: {message}"),
+            Self::Archive(message) => write!(f, "cannot read the archive: {message}"),
+            Self::NotAProject => write!(f, "the archive does not contain exactly one project"),
+            Self::PasswordProtected => write!(f, "the project is protected with a password"),
             Self::Xml(message) => write!(f, "invalid XML: {message}"),
             Self::NoGroupAddressList => {
                 write!(
