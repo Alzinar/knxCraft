@@ -3,15 +3,20 @@
 //! Real products only use assignments, arithmetic, comparisons, `if` and
 //! `switch`, so this is all there is. Everything else is refused. A script
 //! cannot hang or fill the memory: there are no loops and no functions, each part
-//! runs at most once, and texts and nesting are limited. The meaning is that of
+//! runs at most once, and the length of scripts and texts, the number of
+//! variables and the nesting are limited. The meaning is that of
 //! JavaScript, or the script is refused.
 
 use std::collections::HashMap;
 
 /// For parentheses, blocks and other nested parts.
 const MAX_DEPTH: usize = 100;
-/// In bytes, for every text that a script puts together.
+/// In bytes, for every text in a script or a variable.
 const MAX_TEXT: usize = 10_000;
+/// Together with `MAX_TEXT`, this limits the memory for all variables.
+const MAX_VARIABLES: usize = 1_000;
+/// In bytes. The longest one in the products at hand has less than 2,000.
+const MAX_CODE: usize = 64_000;
 
 /// Words with a meaning in JavaScript that is not supported here.
 const RESERVED: [&str; 38] = [
@@ -74,6 +79,10 @@ use Value::{Bool, Number, Text};
 /// Runs `code`, which can read and change the variables. `None` if it fails or
 /// uses something that is not supported. Then the variables may have changed.
 pub(crate) fn run(code: &str, variables: &mut HashMap<String, Value>) -> Option<()> {
+    let is_long = |value: &Value| matches!(value, Text(text) if text.len() > MAX_TEXT);
+    if code.len() > MAX_CODE || variables.len() > MAX_VARIABLES || variables.values().any(is_long) {
+        return None;
+    }
     let mut script = Script {
         tokens: tokens(code)?,
         position: 0,
@@ -337,6 +346,9 @@ impl Script<'_> {
         }
         if runs {
             self.variables.insert(name, value.clone());
+            if self.variables.len() > MAX_VARIABLES {
+                return None;
+            }
         }
         self.depth -= 1;
         Some(value)
@@ -610,7 +622,7 @@ mod tests {
     fn hostile_scripts_end_quickly() {
         // Would need 2^1000 bytes.
         assert_eq!(run(&"t = t + t;".repeat(1000)), None);
-        assert_eq!(run(&format!("t = '{}'", "x".repeat(1_000_000))), None);
+        assert_eq!(run(&format!("t = '{}'", "x".repeat(20_000))), None);
         for nested in [
             "(",
             "{",
@@ -621,11 +633,25 @@ mod tests {
             "if (a) ",
             "switch (a) { case 5: ",
         ] {
-            assert_eq!(run(&nested.repeat(100_000)), None, "{nested}");
+            assert_eq!(run(&nested.repeat(1_000)), None, "{nested}");
         }
         for list in ["a = 1;", "a;\n", ";"] {
-            assert!(run(&list.repeat(100_000)).is_some(), "{list}");
+            assert!(run(&list.repeat(10_000)).is_some(), "{list}");
+            assert_eq!(run(&list.repeat(100_000)), None, "{list}");
         }
-        assert!(run(&format!("a = 1{}", " + 1".repeat(100_000))).is_some());
+        assert!(run(&format!("a = 1{}", " + 1".repeat(10_000))).is_some());
+    }
+
+    #[test]
+    fn variables_cannot_fill_the_memory() {
+        let copies = |count: usize| -> String { (0..count).map(|i| format!("v{i}=t;")).collect() };
+        let run = |code: &str, length: usize| {
+            let mut variables = HashMap::from([("t".to_owned(), Text("x".repeat(length)))]);
+            super::run(code, &mut variables).map(|()| variables.len())
+        };
+        assert_eq!(run(&copies(999), MAX_TEXT), Some(1_000));
+        assert_eq!(run(&copies(1_000), MAX_TEXT), None);
+        assert_eq!(run(&copies(100_000), 1), None);
+        assert_eq!(run("a = 1", MAX_TEXT + 1), None);
     }
 }
