@@ -2,9 +2,11 @@ use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
+use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::password::Password;
 use crate::xml::{Document, Element};
 use crate::{Error, GroupAddressStyle, GroupAddresses};
 
@@ -19,9 +21,13 @@ const MAX_UNPACKED: u64 = 1 << 30;
 ///
 /// ETS signs exported projects. The signature is copied unchanged and does not
 /// match an edited project, so ETS 6.4.1 refuses to import the result.
+///
+/// A project that was opened with a password is saved with the same password.
 #[derive(Debug, Clone)]
 pub struct ProjectFile {
     archive: Vec<u8>,
+    /// Set if the project is protected.
+    protection: Option<Protection>,
     id: String,
     name: String,
     info_path: String,
@@ -31,17 +37,70 @@ pub struct ProjectFile {
     groups: GroupAddresses,
 }
 
+/// A protected project is an encrypted archive inside the exported one.
+#[derive(Debug, Clone)]
+struct Protection {
+    /// Path of the encrypted archive, for example `P-04EE.zip`.
+    path: String,
+    password: Password,
+}
+
 impl ProjectFile {
+    /// Opens a project without a password. A protected project gives
+    /// [`Error::PasswordProtected`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         Self::from_bytes(fs::read(path).map_err(io_error)?)
     }
 
-    pub fn from_bytes(archive: Vec<u8>) -> Result<Self, Error> {
-        let mut zip = ZipArchive::new(Cursor::new(archive.as_slice())).map_err(zip_error)?;
-        let (info_path, id) = find_project(&zip)?;
-        let installation_path = format!("{id}/0.xml");
+    /// Opens a project with the password chosen in ETS. The password is not
+    /// used if the project is not protected.
+    pub fn open_with_password(path: impl AsRef<Path>, password: &str) -> Result<Self, Error> {
+        Self::from_bytes_with_password(fs::read(path).map_err(io_error)?, password)
+    }
 
-        let info = Document::parse(&read_text(&mut zip, &info_path)?)?;
+    pub fn from_bytes(archive: Vec<u8>) -> Result<Self, Error> {
+        Self::read(archive, None)
+    }
+
+    pub fn from_bytes_with_password(archive: Vec<u8>, password: &str) -> Result<Self, Error> {
+        Self::read(archive, Some(password))
+    }
+
+    fn read(archive: Vec<u8>, password: Option<&str>) -> Result<Self, Error> {
+        let mut zip = open_zip(&archive)?;
+        let location = find_project(&zip)?;
+        let id = location.id;
+        let (protection, info_path, installation_path, info, installation_xml);
+        if location.protected {
+            // An empty password cannot protect a project in ETS.
+            let password = password
+                .filter(|password| !password.is_empty())
+                .ok_or(Error::PasswordProtected)?;
+            let password = Password::new(password);
+            let inner = read_file(&mut zip, &location.path, None)?;
+            let mut inner = open_zip(&inner)?;
+            info_path = inner
+                .file_names()
+                .find(|name| name.eq_ignore_ascii_case("project.xml"))
+                .ok_or(Error::NotAProject)?
+                .to_owned();
+            installation_path = "0.xml".to_owned();
+            info = read_text(&mut inner, &info_path, Some(&password))?;
+            installation_xml = read_text(&mut inner, &installation_path, Some(&password))?;
+            protection = Some(Protection {
+                path: location.path,
+                password,
+            });
+        } else {
+            info_path = location.path;
+            installation_path = format!("{id}/0.xml");
+            info = read_text(&mut zip, &info_path, None)?;
+            installation_xml = read_text(&mut zip, &installation_path, None)?;
+            protection = None;
+        }
+        drop(zip);
+
+        let info = Document::parse(&info)?;
         let information = information(&info.root)?;
         let name = required(information, "Name")?.to_owned();
         let style: GroupAddressStyle = required(information, "GroupAddressStyle")?.parse()?;
@@ -52,12 +111,11 @@ impl ProjectFile {
             None => 0,
         };
 
-        let installation_xml = read_text(&mut zip, &installation_path)?;
         let groups =
             GroupAddresses::open(&installation_xml, &format!("{id}-0"), style, last_used_puid)?;
-        drop(zip);
         Ok(Self {
             archive,
+            protection,
             id,
             name,
             info_path,
@@ -75,6 +133,11 @@ impl ProjectFile {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Whether the project is protected with a password.
+    pub fn is_protected(&self) -> bool {
+        self.protection.is_some()
     }
 
     pub fn groups(&self) -> &GroupAddresses {
@@ -99,29 +162,18 @@ impl ProjectFile {
         }
         let info = info.to_xml();
 
-        let mut source =
-            ZipArchive::new(Cursor::new(self.archive.as_slice())).map_err(zip_error)?;
-        let mut target = ZipWriter::new(Cursor::new(Vec::new()));
-        for index in 0..source.len() {
-            let entry = source.by_index_raw(index).map_err(zip_error)?;
-            let name = entry.name().to_owned();
-            let content = if name == self.installation_path {
-                &installation
-            } else if name == self.info_path {
-                &info
-            } else {
-                target.raw_copy_file(entry).map_err(zip_error)?;
-                continue;
-            };
-            let mut options =
-                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-            if let Some(time) = entry.last_modified() {
-                options = options.last_modified_time(time);
+        let edited = [
+            (self.installation_path.as_str(), installation.as_bytes()),
+            (self.info_path.as_str(), info.as_bytes()),
+        ];
+        match &self.protection {
+            None => replace_files(&self.archive, &edited, None),
+            Some(Protection { path, password }) => {
+                let inner = read_file(&mut open_zip(&self.archive)?, path, None)?;
+                let inner = replace_files(&inner, &edited, Some(password))?;
+                replace_files(&self.archive, &[(path, &inner)], None)
             }
-            target.start_file(name, options).map_err(zip_error)?;
-            target.write_all(content.as_bytes()).map_err(io_error)?;
         }
-        Ok(target.finish().map_err(zip_error)?.into_inner())
     }
 
     /// Saves the project. An existing file is replaced only after everything
@@ -145,47 +197,127 @@ impl ProjectFile {
     }
 }
 
-/// Finds the path of the project information and the project ID.
-fn find_project<R: Read + std::io::Seek>(zip: &ZipArchive<R>) -> Result<(String, String), Error> {
-    let mut found = None;
-    let mut locked = false;
-    for name in zip.file_names() {
-        match name.split_once('/') {
-            Some((folder, file))
-                if folder.starts_with("P-") && file.eq_ignore_ascii_case("project.xml") =>
-            {
-                if found.is_some() {
-                    return Err(Error::NotAProject);
-                }
-                found = Some((name.to_owned(), folder.to_owned()));
-            }
-            None if name.starts_with("P-") && name.to_ascii_lowercase().ends_with(".zip") => {
-                locked = true;
-            }
-            _ => {}
-        }
-    }
-    match found {
-        Some(found) => Ok(found),
-        None if locked => Err(Error::PasswordProtected),
-        None => Err(Error::NotAProject),
-    }
+struct Location {
+    id: String,
+    /// The project information or, if protected, the encrypted archive.
+    path: String,
+    protected: bool,
 }
 
-fn read_text<R: Read + std::io::Seek>(
-    zip: &mut ZipArchive<R>,
-    path: &str,
-) -> Result<String, Error> {
-    let entry = zip.by_name(path).map_err(zip_error)?;
-    let mut text = String::new();
+fn find_project(zip: &Zip) -> Result<Location, Error> {
+    let mut found = None;
+    for name in zip.file_names() {
+        let (id, protected) = match name.split_once('/') {
+            Some((folder, file)) if file.eq_ignore_ascii_case("project.xml") => (folder, false),
+            None if name.to_ascii_lowercase().ends_with(".zip") => (&name[..name.len() - 4], true),
+            _ => continue,
+        };
+        if !id.starts_with("P-") {
+            continue;
+        }
+        if found.is_some() {
+            return Err(Error::NotAProject);
+        }
+        found = Some(Location {
+            id: id.to_owned(),
+            path: name.to_owned(),
+            protected,
+        });
+    }
+    found.ok_or(Error::NotAProject)
+}
+
+type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
+
+fn open_zip(archive: &[u8]) -> Result<Zip<'_>, Error> {
+    ZipArchive::new(Cursor::new(archive)).map_err(zip_error)
+}
+
+/// Copies an archive and replaces the content of some files. With a password,
+/// the new content is encrypted.
+fn replace_files(
+    archive: &[u8],
+    replacements: &[(&str, &[u8])],
+    password: Option<&Password>,
+) -> Result<Vec<u8>, Error> {
+    let mut source = open_zip(archive)?;
+    let mut target = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..source.len() {
+        let aes = is_aes(&mut source, index)?;
+        let entry = source.by_index_raw(index).map_err(zip_error)?;
+        let name = entry.name().to_owned();
+        let time = entry.last_modified();
+        let encrypted = entry.encrypted();
+        let replacement = replacements.iter().find(|(path, _)| *path == name);
+        let decrypted;
+        let content = match replacement {
+            Some((_, content)) => *content,
+            // ETS 5 used an encryption that zip cannot copy.
+            None if encrypted && !aes => {
+                drop(entry);
+                decrypted = read_file(&mut source, &name, password)?;
+                &decrypted
+            }
+            None => {
+                target.raw_copy_file(entry).map_err(zip_error)?;
+                continue;
+            }
+        };
+        let mut options =
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        if let Some(time) = time {
+            options = options.last_modified_time(time);
+        }
+        if let Some(password) = password {
+            options = options.with_aes_encryption_bytes(AesMode::Aes256, password.aes_key());
+        }
+        target.start_file(name, options).map_err(zip_error)?;
+        target.write_all(content).map_err(io_error)?;
+    }
+    Ok(target.finish().map_err(zip_error)?.into_inner())
+}
+
+/// ETS 6 encrypts with AES, ETS 4 and 5 with the older ZipCrypto.
+fn is_aes(zip: &mut Zip, index: usize) -> Result<bool, Error> {
+    let info = zip
+        .get_aes_verification_key_and_salt(index)
+        .map_err(zip_error)?;
+    Ok(info.is_some())
+}
+
+fn read_file(zip: &mut Zip, path: &str, password: Option<&Password>) -> Result<Vec<u8>, Error> {
+    let index = zip
+        .index_for_name(path)
+        .ok_or_else(|| Error::Archive(format!("{path} is missing")))?;
+    let aes = is_aes(zip, index)?;
+    let encrypted = zip.by_index_raw(index).map_err(zip_error)?.encrypted();
+    let key = match password {
+        Some(password) if encrypted => Some(if aes {
+            password.aes_key()
+        } else {
+            password.zip_crypto_key()
+        }),
+        _ => None,
+    };
+    let entry = match key {
+        Some(key) => zip.by_index_decrypt(index, key),
+        None => zip.by_index(index),
+    }
+    .map_err(zip_error)?;
+    let mut content = Vec::new();
     entry
         .take(MAX_UNPACKED + 1)
-        .read_to_string(&mut text)
+        .read_to_end(&mut content)
         .map_err(io_error)?;
-    if text.len() as u64 > MAX_UNPACKED {
+    if content.len() as u64 > MAX_UNPACKED {
         return Err(Error::Archive(format!("{path} is too large")));
     }
-    Ok(text)
+    Ok(content)
+}
+
+fn read_text(zip: &mut Zip, path: &str, password: Option<&Password>) -> Result<String, Error> {
+    String::from_utf8(read_file(zip, path, password)?)
+        .map_err(|_| Error::Archive(format!("{path} is not valid UTF-8")))
 }
 
 fn information(root: &Element) -> Result<&Element, Error> {
@@ -217,8 +349,11 @@ fn invalid(element: &Element, attribute: &'static str) -> Error {
     }
 }
 
-fn zip_error(error: zip::result::ZipError) -> Error {
-    Error::Archive(error.to_string())
+fn zip_error(error: ZipError) -> Error {
+    match error {
+        ZipError::InvalidPassword => Error::WrongPassword,
+        error => Error::Archive(error.to_string()),
+    }
 }
 
 fn io_error(error: std::io::Error) -> Error {

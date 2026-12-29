@@ -6,6 +6,7 @@
 mod address;
 mod archive;
 mod groups;
+mod password;
 mod xml;
 
 use std::fmt;
@@ -22,8 +23,9 @@ pub enum Error {
     Archive(String),
     /// The archive does not contain exactly one project.
     NotAProject,
-    /// The project was exported with a password, which is not supported yet.
+    /// The project is protected and no password was given.
     PasswordProtected,
+    WrongPassword,
     Xml(String),
     /// The document has no place for group addresses, or more than one.
     NoGroupAddressList,
@@ -64,6 +66,7 @@ impl fmt::Display for Error {
             Self::Archive(message) => write!(f, "cannot read the archive: {message}"),
             Self::NotAProject => write!(f, "the archive does not contain exactly one project"),
             Self::PasswordProtected => write!(f, "the project is protected with a password"),
+            Self::WrongPassword => write!(f, "the password is wrong"),
             Self::Xml(message) => write!(f, "invalid XML: {message}"),
             Self::NoGroupAddressList => {
                 write!(

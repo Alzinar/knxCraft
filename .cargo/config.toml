@@ -1,0 +1,4 @@
+# getrandom, which zip needs for encryption, uses a dlltool by default on Windows.
+# Rust's Windows GNU toolchain lacks one, so use the older system call there.
+[target.'cfg(all(windows, target_env = "gnu"))']
+rustflags = ['--cfg', 'getrandom_backend="windows_legacy"']
