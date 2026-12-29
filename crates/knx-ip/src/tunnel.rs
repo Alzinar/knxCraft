@@ -33,6 +33,8 @@ pub struct Tunnel {
     last_heartbeat: Instant,
     recording: Vec<Telegram>,
     is_open: bool,
+    /// The interface does not answer any more.
+    is_lost: bool,
 }
 
 impl Tunnel {
@@ -81,6 +83,7 @@ impl Tunnel {
             last_heartbeat: now,
             recording: Vec::new(),
             is_open: false,
+            is_lost: false,
         };
         // Zeros let the interface answer to the sender of the request.
         let endpoint = tunnel.endpoint();
@@ -104,6 +107,12 @@ impl Tunnel {
         format_address(self.address)
     }
 
+    /// Whether it still makes sense to send something. If not, only a new tunnel
+    /// helps.
+    pub fn is_alive(&self) -> bool {
+        self.is_open && !self.is_lost
+    }
+
     /// All telegrams so far.
     pub fn recording(&self) -> &[Telegram] {
         &self.recording
@@ -111,6 +120,9 @@ impl Tunnel {
 
     /// Sends a telegram in the cEMI format.
     pub fn send(&mut self, cemi: &[u8]) -> Result<(), Error> {
+        if !self.is_alive() {
+            return Err(Error::Closed);
+        }
         self.heartbeat()?;
         let sequence = self.sent;
         self.sent = self.sent.wrapping_add(1);
@@ -137,6 +149,7 @@ impl Tunnel {
                 }
             }
         }
+        self.is_lost = true;
         Err(Error::Timeout("tunnelling acknowledgement"))
     }
 
@@ -240,10 +253,12 @@ impl Tunnel {
     }
 
     fn send_frame(&mut self, frame: &[u8]) -> Result<(), Error> {
-        match &mut self.session {
+        let result = match &mut self.session {
             Some(session) => self.socket.send(&session.wrap(frame)),
             None => self.socket.send(frame),
-        }
+        };
+        self.is_lost |= result.is_err();
+        result
     }
 
     fn record(&mut self, direction: Direction, cemi: &[u8]) {

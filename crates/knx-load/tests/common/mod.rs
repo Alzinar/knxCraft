@@ -2,12 +2,13 @@
 
 use std::io::{Cursor, Write};
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use knx_ip::crypto;
-use knx_sim::{Shared, SimulatedDevice, Simulator};
+use knx_sim::{Shared, SimulatedDevice, Simulator, lock};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -99,4 +100,57 @@ pub fn serve(simulator: &Shared) -> SocketAddr {
     let simulator = simulator.clone();
     thread::spawn(move || knx_sim::serve_udp(&simulator, &socket));
     address
+}
+
+/// A connection to the simulator that breaks down.
+#[allow(dead_code)]
+pub struct Cut {
+    pub address: SocketAddr,
+    /// The device after each datagram: load states, first byte of the address
+    /// table, and restarts.
+    pub states: Arc<Mutex<Vec<State>>>,
+}
+
+pub type State = ([u8; 4], u8, usize);
+
+/// Passes on this many datagrams, counted in both directions, and loses all
+/// that follow.
+#[allow(dead_code)]
+pub fn serve_cut(simulator: &Shared, limit: usize) -> Cut {
+    let front = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let back = UdpSocket::bind("127.0.0.1:0").unwrap();
+    back.connect(serve(simulator)).unwrap();
+    let address = front.local_addr().unwrap();
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let client = Arc::new(Mutex::new(None));
+    let may_pass = {
+        let (simulator, states) = (simulator.clone(), states.clone());
+        move || {
+            let device = &lock(&simulator).device;
+            let mut states = states.lock().unwrap();
+            states.push((device.load_states, device.memory[0x4000], device.restarts));
+            states.len() <= limit
+        }
+    };
+    let (front2, back2) = (front.try_clone().unwrap(), back.try_clone().unwrap());
+    let (client2, may_pass2) = (client.clone(), may_pass.clone());
+    thread::spawn(move || {
+        let mut buffer = [0; 2048];
+        while let Ok((length, sender)) = front.recv_from(&mut buffer) {
+            *client.lock().unwrap() = Some(sender);
+            if may_pass() {
+                back.send(&buffer[..length]).unwrap();
+            }
+        }
+    });
+    thread::spawn(move || {
+        let mut buffer = [0; 2048];
+        while let Ok(length) = back2.recv(&mut buffer) {
+            if may_pass2() {
+                let client = client2.lock().unwrap().expect("the client asks first");
+                front2.send_to(&buffer[..length], client).unwrap();
+            }
+        }
+    });
+    Cut { address, states }
 }

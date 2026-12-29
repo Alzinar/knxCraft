@@ -41,6 +41,8 @@ struct Plan {
     job: Job,
     /// Memory of the device when the plan was made.
     before: Vec<Block>,
+    /// An earlier attempt may have changed the device.
+    started: bool,
     interface: Interface,
     /// State of the project that the plan was made from.
     device: Device,
@@ -557,6 +559,7 @@ impl Server {
             device_id: device.id.clone(),
             job,
             before,
+            started: false,
             interface,
             device,
             image,
@@ -571,7 +574,7 @@ impl Server {
         let handle = arguments.text("plan")?;
         let plan = self
             .plans
-            .get(handle)
+            .get_mut(handle)
             .ok_or_else(|| format!("no plan {handle}, call plan_programming first"))?;
         if arguments.0.get("user_agreed") != Some(&Value::Bool(true)) {
             return Err("show the changes of the plan to the user and ask first".into());
@@ -582,7 +585,9 @@ impl Server {
             None => None,
         };
         let mut tunnel = connect(&plan.interface)?;
-        let result = plan.job.program(&mut tunnel, &plan.before);
+        let result = plan
+            .job
+            .program(&mut tunnel, &plan.before, &mut plan.started);
         let log_error = log.and_then(|log| write_log(log, &tunnel).err());
         let after = result.map_err(text)?;
 

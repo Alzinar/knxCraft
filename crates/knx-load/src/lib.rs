@@ -68,6 +68,9 @@ pub enum Error {
     /// Programming failed after writing had started. The device does not work
     /// until it is programmed again. The same job can be repeated.
     Incomplete(Box<Error>),
+    /// Everything was written, but the device could not be read again. The same
+    /// job can be repeated.
+    NotChecked(Box<Error>),
     Bus(knx_ip::Error),
 }
 
@@ -94,6 +97,11 @@ impl fmt::Display for Error {
             Self::Incomplete(error) => write!(
                 f,
                 "programming was interrupted, repeat it because the device does not work now: {error}"
+            ),
+            Self::NotChecked(error) => write!(
+                f,
+                "the device was written and restarted, but it could not be checked, so repeat it: \
+                 {error}"
             ),
             Self::Bus(error) => write!(f, "{error}"),
         }
@@ -505,16 +513,24 @@ impl Job {
     ///
     /// `expected` is the result of [`Job::read`] that the changes were
     /// calculated from. If the device has other memory now, nothing is written.
-    /// After [`Error::Incomplete`], call it again with the same `expected`.
-    pub fn program(&self, tunnel: &mut Tunnel, expected: &[Block]) -> Result<Vec<Block>, Error> {
-        self.check_memory(tunnel, expected)?;
+    ///
+    /// `started` is false at first. This sets it as soon as the device may have
+    /// changed. After [`Error::Incomplete`] and [`Error::NotChecked`], call it
+    /// again with the same `expected` and `started`. Then each byte may have its
+    /// old or its new content.
+    pub fn program(
+        &self,
+        tunnel: &mut Tunnel,
+        expected: &[Block],
+        started: &mut bool,
+    ) -> Result<Vec<Block>, Error> {
+        self.check_memory(tunnel, expected, *started)?;
         let mut attempt = 1;
         loop {
-            let mut started = false;
-            match self.write(tunnel, &mut started) {
+            match self.write(tunnel, started) {
                 Ok(()) => break,
-                Err(Error::Bus(_)) if attempt < ATTEMPTS => attempt += 1,
-                Err(error) if started || attempt > 1 => {
+                Err(Error::Bus(_)) if attempt < ATTEMPTS && tunnel.is_alive() => attempt += 1,
+                Err(error) if *started => {
                     return Err(Error::Incomplete(error.into()));
                 }
                 Err(error) => return Err(error),
@@ -525,17 +541,24 @@ impl Job {
             thread::sleep(Duration::from_secs(1));
             match self.read(tunnel) {
                 // The device may still be starting.
-                Err(Error::Bus(_) | Error::NotLoaded(_)) if Instant::now() < end => {}
-                result => return result,
+                Err(Error::Bus(_) | Error::NotLoaded(_))
+                    if Instant::now() < end && tunnel.is_alive() => {}
+                Err(error) => return Err(Error::NotChecked(error.into())),
+                Ok(memory) => return Ok(memory),
             }
         }
     }
 
-    fn check_memory(&self, tunnel: &mut Tunnel, expected: &[Block]) -> Result<(), Error> {
+    fn check_memory(
+        &self,
+        tunnel: &mut Tunnel,
+        expected: &[Block],
+        started: bool,
+    ) -> Result<(), Error> {
         let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
         let state = self.identify(&mut device)?;
         let is_interrupted =
-            state == LOADING || self.states_of_tables(&mut device)?.any(|s| s != LOADED);
+            started || state == LOADING || self.states_of_tables(&mut device)?.any(|s| s != LOADED);
         let memory = self.read_memory(&mut device)?;
         if state != LOADED && state != LOADING {
             return Err(Error::NotLoaded(state));

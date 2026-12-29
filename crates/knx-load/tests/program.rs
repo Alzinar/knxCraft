@@ -4,7 +4,11 @@
 
 mod common;
 
-use common::{DEVICE, LOADED_MEMORY, START, archive_with_program, button, project_archive, serve};
+use std::thread;
+
+use common::{
+    DEVICE, LOADED_MEMORY, START, archive_with_program, button, project_archive, serve, serve_cut,
+};
 use knx_ip::{Direction, Telegram, Tunnel, describe};
 use knx_load::{Change, Error, Job};
 use knx_project::{Error as ProjectError, GroupAddress, ProjectFile};
@@ -83,7 +87,7 @@ fn programs_like_ets() {
     assert_eq!(memory(&simulator), LOADED_MEMORY);
 
     let already_sent = tunnel.recording().len();
-    let after = job.program(&mut tunnel, &before).unwrap();
+    let after = job.program(&mut tunnel, &before, &mut false).unwrap();
     let mut expected = LOADED_MEMORY;
     expected[3] = 0x29;
     assert_eq!(after[0].data, expected);
@@ -184,7 +188,7 @@ fn programs_links_like_ets() {
     assert_eq!(old.unexpected(&before), []);
 
     let already_sent = tunnel.recording().len();
-    let after = new.program(&mut tunnel, &before).unwrap();
+    let after = new.program(&mut tunnel, &before, &mut false).unwrap();
     assert_eq!(new.changes(&after), []);
     let control = |object: u8, value: &str| {
         format!("PropertyWrite object {object} property 5 start 1 count 1 {value}")
@@ -225,7 +229,7 @@ fn programs_links_like_ets() {
     let before = new.read(&mut tunnel).unwrap();
     assert_eq!(new.unexpected(&before), []);
     let already_sent = tunnel.recording().len();
-    old.program(&mut tunnel, &before).unwrap();
+    old.program(&mut tunnel, &before, &mut false).unwrap();
     let sent = written(&tunnel.recording()[already_sent..]);
     let sent: Vec<_> = sent.iter().filter(|t| t.contains("Write 0x4")).collect();
     assert_eq!(
@@ -284,7 +288,7 @@ fn finishes_an_interrupted_download_of_links() {
         new.read(&mut tunnel),
         Err(Error::NotLoaded(LOADING))
     ));
-    let after = new.program(&mut tunnel, &before).unwrap();
+    let after = new.program(&mut tunnel, &before, &mut false).unwrap();
     assert_eq!(new.changes(&after), []);
     assert_eq!(lock(&simulator).device.load_states[..3], [LOADED; 3]);
 }
@@ -340,7 +344,7 @@ fn refuses_unexpected_memory() {
     lock(&simulator).device.memory[START + 1] = 9;
     let changed = START as u16 + 1;
     assert!(matches!(
-        job.program(&mut tunnel, &before),
+        job.program(&mut tunnel, &before, &mut false),
         Err(Error::MemoryChanged(address)) if address == changed
     ));
     assert_eq!(lock(&simulator).device.restarts, 0);
@@ -383,7 +387,7 @@ fn finishes_an_interrupted_download() {
         device.load_states[2] = LOADING;
         device.memory[START + 3] = 0x29;
     }
-    let after = job.program(&mut tunnel, &before).unwrap();
+    let after = job.program(&mut tunnel, &before, &mut false).unwrap();
     assert_eq!(job.changes(&after), []);
     assert_eq!(lock(&simulator).device.load_states[2], LOADED);
 }
@@ -401,4 +405,78 @@ fn keys_of_tunnels_are_found_but_not_shown() {
     assert_eq!(format!("{:?}", tunnels[0]), "SecureTunnel(1, ..)");
     assert!(!open().has_device_key());
     assert_eq!(DEVICE, 0x1105);
+}
+
+/// Loses the connection after so many datagrams, and repeats the job with a new
+/// connection. Returns the error of the first attempt.
+fn repeat_after_cut(limit: usize) -> Option<Error> {
+    let [old, new] = link_jobs(&open(), &linked(), true);
+    let simulator = button();
+    let direct = serve(&simulator);
+    let before = old.read(&mut Tunnel::connect(direct).unwrap()).unwrap();
+    let mut started = false;
+    let error = {
+        let mut tunnel = Tunnel::connect(serve_cut(&simulator, limit).address).unwrap();
+        new.program(&mut tunnel, &before, &mut started).err()
+    };
+    let mut tunnel = Tunnel::connect(direct).unwrap();
+    let after = new.program(&mut tunnel, &before, &mut started);
+    let after = after.unwrap_or_else(|again| panic!("{limit}: {error:?}, then {again:?}"));
+    assert_eq!(new.changes(&after), [], "{limit}");
+    assert_eq!(lock(&simulator).device.load_states[..3], [LOADED; 3]);
+    error
+}
+
+/// The number of datagrams until the connection is lost at three places.
+fn places_to_cut() -> [usize; 3] {
+    let [old, new] = link_jobs(&open(), &linked(), true);
+    let simulator = button();
+    let before = old
+        .read(&mut Tunnel::connect(serve(&simulator)).unwrap())
+        .unwrap();
+    let cut = serve_cut(&simulator, usize::MAX);
+    let mut tunnel = Tunnel::connect(cut.address).unwrap();
+    new.program(&mut tunnel, &before, &mut false).unwrap();
+    drop(tunnel);
+    let states = cut.states.lock().unwrap();
+    let first = |test: &dyn Fn(&common::State) -> bool| states.iter().position(test).unwrap();
+    // The new tables are loaded, but the application is still the old one.
+    let tables = first(&|(loaded, addresses, ..)| {
+        loaded[..3] == [LOADED; 3] && *addresses == new.writes()[0].data[0]
+    });
+    // Everything is loaded, but the restart is not confirmed.
+    let restart = first(&|(.., restarts)| *restarts == 1);
+    // The device has restarted and is being read again.
+    let end = states.len() - 20;
+    assert!(tables < restart && restart < end);
+    [tables, restart, end]
+}
+
+#[test]
+fn a_lost_connection_can_be_repeated_everywhere() {
+    let [tables, restart, end] = places_to_cut();
+    let cuts = [tables, restart, end].map(|limit| thread::spawn(move || repeat_after_cut(limit)));
+    let errors = cuts.map(|cut| cut.join().unwrap());
+    assert!(
+        matches!(
+            errors,
+            [
+                Some(Error::Incomplete(_)),
+                Some(Error::Incomplete(_)),
+                Some(Error::NotChecked(_))
+            ]
+        ),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_repeated_job_still_refuses_other_content() {
+    let simulator = button();
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let job = blue();
+    let before = job.read(&mut tunnel).unwrap();
+    lock(&simulator).device.memory[START + 1] = 9;
+    let result = job.program(&mut tunnel, &before, &mut true);
+    assert!(matches!(result, Err(Error::MemoryChanged(_))), "{result:?}");
 }
