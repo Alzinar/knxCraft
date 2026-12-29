@@ -17,7 +17,7 @@ It supports the protocol version 2026-07-28 and the older ones with `initialize`
 | `open_project` | Opens a `.knxproj` file and returns a handle | nothing |
 | `list_devices` | Lists the devices | nothing |
 | `get_device` | Shows settings, allowed values and group objects | nothing |
-| `set_parameter` | Changes a setting | the project in memory |
+| `set_parameter` | Changes a setting and those that the product calculates from it, and lists what else appears, disappears or changes | the project in memory |
 | `list_group_addresses` | Lists groups and group addresses with the linked group objects | nothing |
 | `add_group_address` | Adds a group address, or a main or middle group | the project in memory |
 | `edit_group_address` | Changes name, address or datapoint type | the project in memory |
@@ -73,7 +73,11 @@ connection, unless the user agrees to `skip_identity_check`.
 - Programming writes only settings. It is refused if the edits show, hide or change group
   objects of the device, their links, or a linked group address.
 - No devices with KNX Data Secure or with a BCU key.
-- Settings that others are calculated from cannot be changed.
+- If a product calculates settings from others, `set_parameter` does the same. This follows
+  the product data and was not compared with ETS. The change is refused if a script fails,
+  or if the result would have to be rounded or is out of range.
+- A group object that a setting hides keeps its links in the project. Whether ETS does the
+  same is not known yet.
 
 ## Recording what ETS sends
 

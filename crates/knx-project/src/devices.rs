@@ -279,7 +279,7 @@ fn fill_device(
         let links = read_links(instance, groups);
         if !links.is_empty() {
             let text = |name| instance.attribute(name).unwrap_or_default().to_owned();
-            let known = program.and_then(|program| program.object(&id));
+            let known = program.and_then(|program| program.reference(&id));
             let (flags, default_flags) = match known {
                 Some((reference, base)) => (
                     Flags::read(&[instance, reference, base]),

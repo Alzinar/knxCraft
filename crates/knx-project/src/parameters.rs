@@ -1,24 +1,74 @@
 //! Changes the settings of devices.
 
+use std::collections::{HashMap, HashSet};
+
+use crate::devices;
 use crate::groups::find_mut;
-use crate::program::{Program, same_value};
+use crate::program::{Parameter, Program, same_value};
 use crate::xml::Element;
-use crate::{Error, GroupAddresses, ProjectFile};
+use crate::{Device, Error, GroupAddresses, GroupObject, ProjectFile};
 
 const LIST: &str = "ParameterInstanceRefs";
 const ENTRY: &str = "ParameterInstanceRef";
 
 /// A change that was made, with the values as ETS shows them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ParameterEdit {
     pub name: String,
     pub before: String,
     pub after: String,
+    pub effects: Effects,
+}
+
+/// What else an edit changed for the user.
+#[derive(Debug, Clone, Default)]
+pub struct Effects {
+    /// Visible settings with a new value, with the old one as ETS shows it.
+    pub changed: Vec<(Parameter, String)>,
+    pub shown: Vec<Parameter>,
+    pub hidden: Vec<Parameter>,
+    pub shown_objects: Vec<GroupObject>,
+    /// As they were before. Their links stay in the project.
+    pub hidden_objects: Vec<GroupObject>,
+}
+
+impl Effects {
+    /// Leaves out the setting `edited`, which the user knows about.
+    fn between(old: &Device, new: &Device, edited: &str) -> Self {
+        let before: HashMap<_, _> = old.parameters.iter().map(|p| (&p.id, p)).collect();
+        let after: HashSet<_> = new.parameters.iter().map(|p| &p.id).collect();
+        let mut effects = Self::default();
+        for parameter in new.parameters.iter().filter(|p| p.id != edited) {
+            match before.get(&parameter.id) {
+                None => effects.shown.push(parameter.clone()),
+                Some(old) if !same_value(&old.value, &parameter.value) => {
+                    effects.changed.push((parameter.clone(), old.value_text()));
+                }
+                Some(_) => {}
+            }
+        }
+        let hidden = old.parameters.iter().filter(|p| !after.contains(&p.id));
+        effects.hidden = hidden.cloned().collect();
+
+        let only_in = |device: &Device, other: &Device| -> Vec<GroupObject> {
+            let others = other.objects.iter().filter(|o| o.number.is_some());
+            let others: HashSet<_> = others.map(|o| &o.id).collect();
+            let objects = device.objects.iter();
+            objects
+                .filter(|o| o.number.is_some() && !others.contains(&o.id))
+                .cloned()
+                .collect()
+        };
+        effects.shown_objects = only_in(new, old);
+        effects.hidden_objects = only_in(old, new);
+        effects
+    }
 }
 
 impl ProjectFile {
-    /// Changes a visible setting. `value` is the stored value or the text of a
-    /// choice, in the product language `language`.
+    /// Changes a visible setting, and all others that the product calculates
+    /// from it. `value` is the stored value or the text of a choice, in the
+    /// product language `language`.
     ///
     /// The device itself keeps the old value until it is programmed.
     pub fn set_parameter(
@@ -45,10 +95,11 @@ impl ProjectFile {
             value: value.to_owned(),
             allowed: parameter.allowed(),
         })?;
-        let edit = ParameterEdit {
+        let mut edit = ParameterEdit {
             name: parameter.name.clone(),
             before: parameter.value_text(),
             after: parameter.kind.show(&new),
+            effects: Effects::default(),
         };
         if same_value(&parameter.value, &new) {
             return Ok(edit);
@@ -58,11 +109,18 @@ impl ProjectFile {
         let document = self.program_document(application)?;
         let program = Program::new(&document.root, application, language)
             .ok_or_else(|| Error::NoProductData(application.clone()))?;
-        if program.has_dependents(parameter_id) {
-            return Err(Error::HasDependents(parameter.name.clone()));
+        let element = self.device_element(device_id)?;
+        let changes = program.with_dependents(
+            &devices::stored(&element, Some(&program)),
+            parameter_id,
+            &new,
+        )?;
+        for (id, value) in changes {
+            self.groups_mut()
+                .store_parameter(device_id, &id, &value, &program)?;
         }
-        self.groups_mut()
-            .store_parameter(device_id, parameter_id, &new, &program)?;
+        let after = self.device(device_id, language)?;
+        edit.effects = Effects::between(&device, &after, parameter_id);
         Ok(edit)
     }
 
@@ -133,30 +191,5 @@ impl GroupAddresses {
             device.set_attribute("ParametersLoaded", "false", "");
         }
         Ok(())
-    }
-}
-
-impl Program<'_> {
-    /// Whether an `Assign` calculates other settings from this one. ETS stores
-    /// their results, which would have to be updated as well.
-    fn has_dependents(&self, parameter_id: &str) -> bool {
-        // Module instances have longer IDs, so compare the end only. That may
-        // find too many, never too few.
-        let last = |id: &str| -> Option<String> {
-            let parameter = self.get(id)?.attribute("RefId")?;
-            parameter.rsplit('_').next().map(str::to_owned)
-        };
-        let mut parts = parameter_id.rsplit('_').skip(1);
-        let Some(own) = parts.next() else {
-            return true;
-        };
-        let is_own = |id: Option<&str>| id.and_then(last).as_deref() == Some(own);
-        self.root().any(&mut |e| match e.name.as_str() {
-            "Assign" => is_own(e.attribute("SourceParamRefRef")),
-            "choose" => {
-                is_own(e.attribute("ParamRefId")) && e.any(&mut |inner| inner.name == "Assign")
-            }
-            _ => false,
-        })
     }
 }

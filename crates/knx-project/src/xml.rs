@@ -132,13 +132,22 @@ impl Element {
         })
     }
 
-    /// Text directly in this element. Entities are not resolved.
+    /// Text directly in this element, without comments.
     pub fn text(&self) -> String {
-        let parts = self.children.iter().filter_map(|node| match node {
-            Node::Raw(raw) if !raw.starts_with('<') => Some(raw.as_str()),
-            _ => None,
-        });
-        parts.collect()
+        let mut text = String::new();
+        for node in &self.children {
+            let Node::Raw(raw) = node else { continue };
+            let cdata = raw.strip_prefix("<![CDATA[");
+            if let Some(cdata) = cdata.and_then(|raw| raw.strip_suffix("]]>")) {
+                text.push_str(cdata);
+            } else if !raw.starts_with('<') {
+                match quick_xml::escape::unescape(raw) {
+                    Ok(resolved) => text.push_str(&resolved),
+                    Err(_) => text.push_str(raw),
+                }
+            }
+        }
+        text
     }
 
     /// Depth-first search through this element and everything below it.
@@ -403,6 +412,13 @@ mod tests {
         ] {
             assert_eq!(Document::parse(source).unwrap().to_xml(), source);
         }
+    }
+
+    #[test]
+    fn text_is_resolved() {
+        let source = "<a>1 &lt; 2<!-- c --> &amp;&amp; <![CDATA[3 > &lt;]]></a>";
+        let doc = Document::parse(source).unwrap();
+        assert_eq!(doc.root.text(), "1 < 2 && 3 > &lt;");
     }
 
     #[test]

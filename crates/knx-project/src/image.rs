@@ -103,7 +103,7 @@ impl ProjectFile {
         Ok(found)
     }
 
-    fn device_element(&self, device_id: &str) -> Result<Element, Error> {
+    pub(crate) fn device_element(&self, device_id: &str) -> Result<Element, Error> {
         let mut copy = self.groups().clone();
         let (root, _) = copy.root_mut();
         let is_device =

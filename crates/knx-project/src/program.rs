@@ -155,6 +155,10 @@ pub(crate) struct Visible<'a> {
     /// ID of the parameter in the device. Includes those that ETS never shows.
     pub values: HashMap<String, String>,
     pub modules: Vec<ModuleInstance>,
+    /// Result of every visible `Assign` by ID of its target, in tree order.
+    pub assignments: Vec<(String, String)>,
+    /// Results that take effect because the project stores no value.
+    pub assigned: HashMap<String, String>,
 }
 
 /// A module that is in use, with the result of its arguments.
@@ -169,7 +173,7 @@ pub(crate) struct ModuleInstance {
 }
 
 /// The settings that a project stores for one device.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Stored {
     /// Values by ID of the parameter.
     pub values: HashMap<String, String>,
@@ -308,10 +312,10 @@ impl<'a> Program<'a> {
         self.get(reference.attribute("RefId")?)
     }
 
-    /// The reference and the group object behind the ID of an object in a
+    /// The reference and the group object or parameter behind an ID in a
     /// device. That ID also names the module instances: `MD-2_M-1_MI-3_O-2-1_R-1`
     /// is `MD-2_O-2-1_R-1` in the program.
-    pub fn object(&self, id: &str) -> Option<(&'a Element, &'a Element)> {
+    pub fn reference(&self, id: &str) -> Option<(&'a Element, &'a Element)> {
         let mut parts: Vec<_> = id
             .split('_')
             .filter(|part| !part.starts_with("M-") && !part.starts_with("MI-"))
@@ -387,6 +391,7 @@ impl<'a> Program<'a> {
             // Conditions that contradict each other never settle.
             if pass == MAX_PASSES || (!run.changed && run.active == before && run.renamed == titles)
             {
+                run.visible.assigned = run.assigned;
                 return Ok(run.visible);
             }
             (assigned, before, titles) = (run.assigned, run.active, run.renamed);
@@ -797,10 +802,12 @@ impl<'a> Run<'_, 'a> {
             None => element.attribute("Value").map(str::to_owned),
         };
         let key = self.key(target);
+        let Some(value) = value else {
+            return;
+        };
+        self.visible.assignments.push((key.clone(), value.clone()));
         // ETS has stored the result of the assignments it carried out.
-        if let Some(value) = value
-            && !self.stored.values.contains_key(&key)
-            && self.own_value(target).as_ref() != Some(&value)
+        if !self.stored.values.contains_key(&key) && self.own_value(target).as_ref() != Some(&value)
         {
             self.assigned.insert(key, value);
             self.changed = true;
