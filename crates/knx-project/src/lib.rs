@@ -1,0 +1,77 @@
+//! Reads and edits KNX project data without losing content it does not know.
+//!
+//! Errors are typed so that a user interface can show them in any language.
+//! Their `Display` text is English and meant for logs.
+
+mod address;
+mod groups;
+mod xml;
+
+use std::fmt;
+
+pub use address::{DatapointType, GroupAddress, GroupAddressStyle};
+pub use groups::{Group, GroupAddresses, GroupRange};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    Xml(String),
+    /// The document has no place for group addresses, or more than one.
+    NoGroupAddressList,
+    /// An element lacks an attribute, or its value is not valid.
+    InvalidAttribute {
+        element: String,
+        attribute: &'static str,
+    },
+    InvalidStyle(String),
+    InvalidAddress(String),
+    InvalidDatapointType(String),
+    InvalidRange {
+        start: u16,
+        end: u16,
+    },
+    /// XML cannot store this name.
+    InvalidName(String),
+    NotFound(String),
+    AddressInUse(u16),
+    /// The range overlaps the existing range with this ID.
+    RangeOverlaps(String),
+    /// No group of the required level contains the address.
+    NoRangeFor(u16),
+    RangeNotEmpty(String),
+    /// Something else in the project, such as a device, uses this address.
+    StillReferenced(String),
+    /// All numbers for new IDs are used up.
+    IdsExhausted,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Xml(message) => write!(f, "invalid XML: {message}"),
+            Self::NoGroupAddressList => {
+                write!(
+                    f,
+                    "the document does not have exactly one group address list"
+                )
+            }
+            Self::InvalidAttribute { element, attribute } => {
+                write!(f, "missing or invalid attribute {attribute} in {element}")
+            }
+            Self::InvalidStyle(text) => write!(f, "unknown group address style: {text}"),
+            Self::InvalidAddress(text) => write!(f, "invalid group address: {text}"),
+            Self::InvalidDatapointType(text) => write!(f, "invalid datapoint type: {text}"),
+            Self::InvalidRange { start, end } => write!(f, "invalid range: {start} to {end}"),
+            Self::InvalidName(name) => write!(f, "invalid name: {name:?}"),
+            Self::NotFound(id) => write!(f, "not found: {id}"),
+            Self::AddressInUse(raw) => write!(f, "group address already exists: {raw}"),
+            Self::RangeOverlaps(id) => write!(f, "the range overlaps {id}"),
+            Self::NoRangeFor(raw) => write!(f, "no group contains the address {raw}"),
+            Self::RangeNotEmpty(id) => write!(f, "the group is not empty: {id}"),
+            Self::StillReferenced(id) => write!(f, "the group address is still in use: {id}"),
+            Self::IdsExhausted => write!(f, "no free ID is left"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
