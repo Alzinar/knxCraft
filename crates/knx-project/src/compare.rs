@@ -36,7 +36,8 @@ pub enum DeviceState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParameterChange {
-    /// Same value as in the reference, or as in a newly added device.
+    /// Same value as in the reference, or as in a newly added device. Also for
+    /// settings that ETS only displays.
     None,
     /// The value has to be set. Holds the text of the value before.
     Changed(String),
@@ -59,7 +60,8 @@ impl ObjectChange {
 /// Compares the devices of `project` with those of `reference`.
 ///
 /// The question behind it is what a user has to enter in ETS to get from the
-/// reference to the project. A setting that was hidden in the reference counts
+/// reference to the project. For new and replaced devices, that is everything
+/// that differs from a newly added device. A setting that was hidden in the reference counts
 /// as changed only if its value there, though hidden, was another one.
 pub fn compare(
     project: &ProjectFile,
@@ -148,6 +150,10 @@ fn compare_device(device: Device, old: Option<&Device>) -> DeviceComparison {
 }
 
 fn compare_parameter(parameter: &Parameter, old: Option<&Device>) -> ParameterChange {
+    // Nobody can enter these. They follow from other settings.
+    if parameter.read_only {
+        return ParameterChange::None;
+    }
     let visible = old.and_then(|old| old.parameters.iter().find(|p| p.id == parameter.id));
     let old_value = visible
         .map(|old| old.value.as_str())
