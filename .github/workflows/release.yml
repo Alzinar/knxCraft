@@ -69,7 +69,7 @@ jobs:
       - name: Build
         run: |
           for target in $TARGETS; do
-            cargo build --release --locked --target "$target" -p knx-report
+            cargo build --release --locked --target "$target" -p knx-report -p knx-app
             cargo build --release --locked --target "$target" -p knx-project --example export_groups
           done
 
@@ -79,7 +79,7 @@ jobs:
         run: |
           folder="knxcraft-$TAG-$NAME"
           mkdir -p "$folder" dist
-          for tool in knx-report examples/export_groups; do
+          for tool in knxcraft knx-report examples/export_groups; do
             case "$RUNNER_OS" in
               macOS)
                 output="$folder/$(basename "$tool")"
@@ -95,13 +95,23 @@ jobs:
               *) cp "target/$TARGETS/release/$tool" "$folder/" ;;
             esac
           done
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            app="$folder/KnxCraft.app"
+            mkdir -p "$app/Contents/MacOS"
+            mv "$folder/knxcraft" "$app/Contents/MacOS/"
+            version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "knx-app") | .version')
+            sed "s/@VERSION@/$version/" .github/release/Info.plist > "$app/Contents/Info.plist"
+            plutil -lint "$app/Contents/Info.plist"
+            codesign --force --sign - "$app"
+            codesign --verify --strict "$app"
+          fi
           cp LICENSE docs/back-to-ets.md "$folder/"
           # Without arguments, the tool shows its usage and ends with code 2
           code=0
           "$folder/knx-report" || code=$?
           [[ $code == 2 ]]
           case "$RUNNER_OS" in
-            macOS) zip -r "dist/$folder.zip" "$folder" ;;
+            macOS) zip -ry "dist/$folder.zip" "$folder" ;;
             Windows) 7z a "dist/$folder.zip" "$folder" ;;
             *) tar -czf "dist/$folder.tar.gz" "$folder" ;;
           esac

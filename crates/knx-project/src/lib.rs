@@ -14,6 +14,8 @@ mod links;
 mod parameters;
 mod password;
 mod program;
+mod rtf;
+mod structure;
 mod values;
 mod xml;
 
@@ -31,6 +33,7 @@ pub use interfaces::SecureTunnel;
 pub use links::Link;
 pub use parameters::ParameterEdit;
 pub use program::Parameter;
+pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

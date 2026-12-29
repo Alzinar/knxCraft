@@ -1,0 +1,23 @@
+[package]
+name = "knx-app"
+description = "KnxCraft, the graphical app for viewing KNX projects"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "knxcraft"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38.1", features = ["persistence"] }
+egui_extras = { version = "0.38.1", default-features = false }
+knx-project = { path = "../knx-project" }
+pollster = "1.0.3"
+rfd = "0.18.0"
+sys-locale = "0.3.2"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38.1", features = ["eframe"] }
+zip = { version = "8", default-features = false, features = ["aes-crypto"] }

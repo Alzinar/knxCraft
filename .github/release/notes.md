@@ -1,5 +1,7 @@
-Test build of the KnxCraft command-line tools. There is no graphical app yet.
+Test build of KnxCraft.
 
+- `KnxCraft` (`knxcraft` on Windows and Linux) is the graphical app. It opens an ETS project, also with a
+  password, and shows its devices, group addresses and parameters. It cannot edit them yet.
 - `knx-report` writes the device settings of an ETS project as a searchable HTML page
 - `export_groups` writes the group addresses of an ETS project as a file that ETS can import
 
@@ -11,11 +13,19 @@ The download runs on Macs with Apple silicon and with Intel processors. It is no
 notarized by Apple, so macOS blocks it until you remove the download mark.
 
 1. Download the `macos-universal` file. If Safari has not unpacked it, double-click it.
-2. Run this in the Terminal, with the path of your project copy:
+2. Run this in the Terminal:
 
 ```
 cd ~/Downloads/knxcraft-*-macos-universal
 xattr -dr com.apple.quarantine .
+open KnxCraft.app
+```
+
+After that, you can also start the app with a double-click.
+
+The command-line tools run in the same folder, with the path of your project copy:
+
+```
 ./knx-report ~/Downloads/my-project.knxproj --language en --output settings.html
 open settings.html
 ```
