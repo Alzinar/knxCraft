@@ -107,6 +107,10 @@ impl GroupAddresses {
         self.doc.to_xml()
     }
 
+    pub(crate) fn root(&self) -> &Element {
+        &self.doc.root
+    }
+
     /// The group addresses as a file for "Import group addresses" in ETS.
     ///
     /// ETS does not ask for a signature here. The format has no place for

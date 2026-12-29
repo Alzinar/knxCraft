@@ -1,0 +1,13 @@
+[package]
+name = "knx-report"
+description = "Writes the device settings of a KNX project as a searchable HTML page"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+knx-project = { path = "../knx-project" }
+
+[dev-dependencies]
+zip = { version = "8", default-features = false }
