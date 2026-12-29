@@ -97,9 +97,11 @@ impl Flags {
 type ReadFile<'a> = dyn FnMut(&str) -> Result<Option<Document>, Error> + 'a;
 
 /// `file` reads a file of the archive, or gives `None` if it is missing.
+/// With `only`, just the device with this ID is read.
 pub(crate) fn read(
     groups: &GroupAddresses,
     language: &str,
+    only: Option<&str>,
     file: &mut ReadFile,
 ) -> Result<Vec<Device>, Error> {
     let root = groups.root();
@@ -109,6 +111,9 @@ pub(crate) fn read(
     find_locations(root, &mut Vec::new(), &mut locations);
     let mut found = Vec::new();
     find_devices(root, ["-", "-"], &mut found);
+    if let Some(only) = only {
+        found.retain(|(_, element)| element.attribute("Id") == Some(only));
+    }
 
     let mut catalog = Catalog::default();
     let master = if found.is_empty() {
@@ -191,33 +196,46 @@ pub(crate) fn read(
     Ok(devices)
 }
 
+/// ETS shortens some of the IDs, but not all of them.
+fn short(program: Option<&Program>, id: &str) -> String {
+    program.map_or(id, |program| program.short(id)).to_owned()
+}
+
+fn entries<'a>(
+    device: &'a Element,
+    list: &'static str,
+    name: &'static str,
+) -> impl Iterator<Item = &'a Element> {
+    device
+        .elements()
+        .filter(move |e| e.name == list)
+        .flat_map(Element::elements)
+        .filter(move |e| e.name == name)
+}
+
+/// The settings in a `DeviceInstance`.
+pub(crate) fn stored(device: &Element, program: Option<&Program>) -> Stored {
+    let mut stored = Stored::default();
+    for value in entries(device, "ParameterInstanceRefs", "ParameterInstanceRef") {
+        if let (Some(id), Some(value)) = (value.attribute("RefId"), value.attribute("Value")) {
+            stored.values.insert(short(program, id), value.to_owned());
+        }
+    }
+    for module in entries(device, "ModuleInstances", "ModuleInstance") {
+        let id = module.attribute("Id");
+        stored.modules.extend(id.map(|id| short(program, id)));
+    }
+    stored
+}
+
 fn fill_device(
     device: &mut Device,
     element: &Element,
     program: Option<&Program>,
     groups: &HashMap<String, LinkedGroup>,
 ) -> Result<(), Error> {
-    let short = |id: &str| -> String {
-        // ETS shortens some of the IDs, but not all of them.
-        program.map_or(id, |program| program.short(id)).to_owned()
-    };
-    let list = |list: &str, name: &'static str| {
-        element
-            .elements()
-            .filter(move |e| e.name == list)
-            .flat_map(Element::elements)
-            .filter(move |e| e.name == name)
-            .collect::<Vec<_>>()
-    };
-    let mut stored = Stored::default();
-    for value in list("ParameterInstanceRefs", "ParameterInstanceRef") {
-        if let (Some(id), Some(value)) = (value.attribute("RefId"), value.attribute("Value")) {
-            stored.values.insert(short(id), value.to_owned());
-        }
-    }
-    for module in list("ModuleInstances", "ModuleInstance") {
-        stored.modules.extend(module.attribute("Id").map(short));
-    }
+    let short = |id: &str| short(program, id);
+    let stored = stored(element, program);
     let visible = match program {
         Some(program) => {
             device.has_product_data = true;
@@ -231,8 +249,7 @@ fn fill_device(
     device.parameters = visible.parameters;
 
     let mut instances: Vec<(String, &Element)> =
-        list("ComObjectInstanceRefs", "ComObjectInstanceRef")
-            .into_iter()
+        entries(element, "ComObjectInstanceRefs", "ComObjectInstanceRef")
             .filter_map(|e| Some((short(e.attribute("RefId")?), e)))
             .collect();
     for object in &visible.objects {
@@ -318,7 +335,7 @@ fn datapoint_type(elements: &[&Element]) -> Option<String> {
 }
 
 /// `position` holds the numbers of the area and the line.
-fn find_devices<'a>(
+pub(crate) fn find_devices<'a>(
     element: &'a Element,
     position: [&'a str; 2],
     found: &mut Vec<(String, &'a Element)>,

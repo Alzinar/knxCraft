@@ -132,6 +132,15 @@ impl Element {
         })
     }
 
+    /// Text directly in this element. Entities are not resolved.
+    pub fn text(&self) -> String {
+        let parts = self.children.iter().filter_map(|node| match node {
+            Node::Raw(raw) if !raw.starts_with('<') => Some(raw.as_str()),
+            _ => None,
+        });
+        parts.collect()
+    }
+
     /// Depth-first search through this element and everything below it.
     pub fn any(&self, test: &mut dyn FnMut(&Element) -> bool) -> bool {
         test(self) || self.elements().any(|child| child.any(test))

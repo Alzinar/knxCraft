@@ -17,3 +17,8 @@ Want to use a new KNX device with knxCraft, or build your own? See [CONTRIBUTING
 
 You can continue a project in ETS, with some manual work. See
 [Switching back to ETS](docs/back-to-ets.md).
+
+## Use with an AI assistant
+
+`knx-mcp` is an MCP server for editing projects and programming devices. See
+[The MCP server](docs/mcp-server.md).

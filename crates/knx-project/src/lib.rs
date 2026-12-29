@@ -8,9 +8,13 @@ mod archive;
 mod compare;
 mod devices;
 mod groups;
+mod image;
+mod interfaces;
 mod links;
+mod parameters;
 mod password;
 mod program;
+mod values;
 mod xml;
 
 use std::fmt;
@@ -22,7 +26,10 @@ pub use compare::{
 };
 pub use devices::{Device, Flags, GroupObject, LinkedGroup};
 pub use groups::{Group, GroupAddresses, GroupRange};
+pub use image::{DeviceImage, Location, Segment, SegmentKind};
+pub use interfaces::SecureTunnel;
 pub use links::Link;
+pub use parameters::ParameterEdit;
 pub use program::Parameter;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +84,19 @@ pub enum Error {
     /// The product data of this device type cannot be evaluated in reasonable
     /// time, for example because it refers to itself.
     ProductTooComplex(String),
+    /// The project lacks the product data of this device.
+    NoProductData(String),
+    /// The setting is hidden or cannot be changed by the user.
+    NotEditable(String),
+    /// The setting does not allow this value.
+    InvalidValue {
+        parameter: String,
+        value: String,
+        /// The allowed range or choices. Empty if unknown.
+        allowed: String,
+    },
+    /// Other settings are calculated from this one, which is not supported yet.
+    HasDependents(String),
     /// All numbers for new IDs are used up.
     IdsExhausted,
 }
@@ -125,6 +145,20 @@ impl fmt::Display for Error {
             Self::ProductTooComplex(id) => {
                 write!(f, "the product data is too complex to evaluate: {id}")
             }
+            Self::NoProductData(id) => write!(f, "the product data is missing: {id}"),
+            Self::NotEditable(name) => write!(f, "the setting cannot be changed: {name}"),
+            Self::InvalidValue {
+                parameter,
+                value,
+                allowed,
+            } => write!(
+                f,
+                "{parameter} does not allow the value {value:?} (allowed: {allowed})"
+            ),
+            Self::HasDependents(name) => write!(
+                f,
+                "other settings are calculated from this one, which is not supported yet: {name}"
+            ),
             Self::IdsExhausted => write!(f, "no free ID is left"),
         }
     }

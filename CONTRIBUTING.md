@@ -37,13 +37,15 @@ then, and do not add a special case for one device.
 
 Every crate has its own folder in `crates/`. `knx-project` holds the project data
 and its editing rules, without user interface or network. `knx-report` writes the device
-settings as an HTML page. Before a pull request, run
+settings as an HTML page. `knx-ip` talks to devices through a KNXnet/IP interface,
+also with KNX IP Secure, and `knx-load` writes settings to them. `knx-sim` is a
+simulated interface with one device, for tests and for recording what ETS sends.
+`knx-mcp` is the MCP server; see [docs/mcp-server.md](docs/mcp-server.md). Before a pull request, run
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`.
 
 **OPEN:**
 
 - How a product file is imported, and where it is stored
-- Names and arguments of the MCP tools
 - Which ETS schema versions are supported
 - How test files are shared (see [Rules](#7-rules-for-every-contribution))
 - Whether and how KnxCraft handles product files that are not registered with KNX
@@ -175,9 +177,9 @@ object is visible only if the delay is enabled. It is not a complete product fil
 
    Generated IDs and time stamps may differ. Every other difference needs an
    explanation.
-6. **Compare the network traffic**, once KnxCraft can program devices. A simulated
-   KNX IP interface that records what a program sends is in development. **OPEN:**
-   it is not in this repository, and whether ETS accepts it is still being tested.
+6. **Compare the network traffic.** Record what ETS sends to a simulated device and
+   compare it with the telegrams of KnxCraft; see
+   [Recording what ETS sends](docs/mcp-server.md#recording-what-ets-sends).
 
 ## 5. Path B: develop your own device
 

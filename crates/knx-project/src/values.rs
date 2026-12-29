@@ -1,0 +1,278 @@
+//! How the value of a setting is checked and written to device memory.
+
+use crate::program::{ValueKind, same_value};
+use crate::xml::Element;
+
+/// The type of a setting, from the `ParameterType` of the product data.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValueType {
+    /// `bits` wide, with the lowest and highest value.
+    Integer {
+        bits: usize,
+        signed: bool,
+        min: i64,
+        max: i64,
+    },
+    /// Each choice is stored as a number.
+    Choice {
+        bits: usize,
+        values: Vec<i64>,
+    },
+    /// Two bytes in the form of datapoint type 9, with the limits.
+    Float16 {
+        min: f64,
+        max: f64,
+    },
+    /// IEEE 754 with 32 or 64 bits.
+    Float {
+        bits: usize,
+        min: f64,
+        max: f64,
+    },
+    Text {
+        bits: usize,
+    },
+    /// A label or picture without a value.
+    None,
+    /// A type whose stored form has not been checked against ETS.
+    Unknown {
+        name: String,
+        bits: usize,
+    },
+}
+
+impl ValueType {
+    pub fn read(parameter_type: &Element) -> Self {
+        let Some(element) = parameter_type.elements().next() else {
+            return Self::Unknown {
+                name: String::new(),
+                bits: 0,
+            };
+        };
+        let bits = element.attribute("SizeInBit").and_then(|b| b.parse().ok());
+        let unknown = || Self::Unknown {
+            name: element.name.clone(),
+            bits: bits.unwrap_or(0),
+        };
+        let limit = |name| -> Option<f64> { element.attribute(name)?.parse().ok() };
+        let (min, max) = (limit("minInclusive"), limit("maxInclusive"));
+        match element.name.as_str() {
+            "TypeNone" | "TypePicture" => Self::None,
+            // Times are stored in their unit. The packed ones are different.
+            "TypeNumber" | "TypeTime" => {
+                let packed = element
+                    .attribute("Unit")
+                    .is_some_and(|unit| unit.starts_with("Packed"));
+                let (Some(bits @ 1..=32), false) = (bits, packed) else {
+                    return unknown();
+                };
+                let signed = element.attribute("Type") == Some("signedInt");
+                let (lowest, highest) = if signed {
+                    (-(1_i64 << (bits - 1)), (1_i64 << (bits - 1)) - 1)
+                } else {
+                    (0, (1_i64 << bits) - 1)
+                };
+                Self::Integer {
+                    bits,
+                    signed,
+                    min: min.map_or(lowest, |v| (v as i64).max(lowest)),
+                    max: max.map_or(highest, |v| (v as i64).min(highest)),
+                }
+            }
+            "TypeRestriction" if element.attribute("Base") == Some("Value") => {
+                let values: Option<Vec<i64>> = element
+                    .elements()
+                    .filter(|e| e.name == "Enumeration")
+                    .map(|e| e.attribute("Value")?.parse().ok())
+                    .collect();
+                match (bits, values) {
+                    (Some(bits @ 1..=32), Some(values)) => Self::Choice { bits, values },
+                    _ => unknown(),
+                }
+            }
+            "TypeFloat" => {
+                let min = min.unwrap_or(f64::NEG_INFINITY);
+                let max = max.unwrap_or(f64::INFINITY);
+                match element.attribute("Encoding") {
+                    Some("DPT 9") => Self::Float16 { min, max },
+                    Some("IEEE-754 Single") => Self::Float { bits: 32, min, max },
+                    Some("IEEE-754 Double") => Self::Float { bits: 64, min, max },
+                    _ => unknown(),
+                }
+            }
+            // One byte for each of the three parts.
+            "TypeColor" if matches!(element.attribute("Space"), Some("RGB" | "HSV")) => {
+                Self::Unknown {
+                    name: element.name.clone(),
+                    bits: 24,
+                }
+            }
+            "TypeText" => bits.map_or_else(unknown, |bits| Self::Text { bits }),
+            _ => unknown(),
+        }
+    }
+
+    /// Whether ETS would accept the value.
+    pub fn allows(&self, value: &str) -> bool {
+        match self {
+            Self::Integer { min, max, .. } => {
+                whole_number(value).is_some_and(|v| (*min..=*max).contains(&v))
+            }
+            Self::Choice { values, .. } => whole_number(value).is_some_and(|v| values.contains(&v)),
+            Self::Float16 { min, max } | Self::Float { min, max, .. } => value
+                .parse::<f64>()
+                .is_ok_and(|v| v.is_finite() && (*min..=*max).contains(&v)),
+            Self::Text { .. } => self.encode(value).is_some(),
+            Self::None | Self::Unknown { .. } => false,
+        }
+    }
+
+    pub fn bits(&self) -> usize {
+        match self {
+            Self::Integer { bits, .. }
+            | Self::Choice { bits, .. }
+            | Self::Float { bits, .. }
+            | Self::Text { bits }
+            | Self::Unknown { bits, .. } => *bits,
+            Self::Float16 { .. } => 16,
+            Self::None => 0,
+        }
+    }
+
+    /// The value as it stands in memory, highest byte first. Sizes that are not
+    /// whole bytes are aligned to the right. `None` if the form is not known.
+    pub fn encode(&self, value: &str) -> Option<Vec<u8>> {
+        let bytes = self.bits().div_ceil(8);
+        match self {
+            Self::Integer { bits, .. } | Self::Choice { bits, .. } => {
+                let number = whole_number(value)?;
+                let mask = (1_u64 << bits) - 1;
+                let raw = (number as u64) & mask;
+                Some(raw.to_be_bytes()[8 - bytes..].to_vec())
+            }
+            Self::Float16 { .. } => encode_float16(value.parse().ok()?).map(|v| v.to_vec()),
+            Self::Float { bits: 32, .. } => Some(value.parse::<f32>().ok()?.to_be_bytes().to_vec()),
+            Self::Float { .. } => Some(value.parse::<f64>().ok()?.to_be_bytes().to_vec()),
+            Self::Text { .. } => {
+                // ETS writes texts in Latin-1 and fills the rest with zeros.
+                let mut text: Vec<u8> = value
+                    .chars()
+                    .map(|c| u8::try_from(u32::from(c)).ok())
+                    .collect::<Option<_>>()?;
+                if text.len() > bytes {
+                    return None;
+                }
+                text.resize(bytes, 0);
+                Some(text)
+            }
+            Self::None | Self::Unknown { .. } => None,
+        }
+    }
+
+    /// Finds the stored value for what a user typed: a stored value, or the
+    /// text of a choice.
+    pub fn parse(&self, input: &str, kind: &ValueKind) -> Option<String> {
+        let input = input.trim();
+        if self.allows(input) {
+            return Some(match self {
+                Self::Integer { .. } | Self::Choice { .. } => whole_number(input)?.to_string(),
+                _ => input.to_owned(),
+            });
+        }
+        match kind {
+            ValueKind::Choice(choices) => choices
+                .iter()
+                .find(|(_, text)| text.eq_ignore_ascii_case(input))
+                .map(|(value, _)| value.clone()),
+            _ => None,
+        }
+    }
+
+    /// The allowed values in words, for error messages.
+    pub fn describe(&self, kind: &ValueKind) -> String {
+        match (self, kind) {
+            (Self::Integer { min, max, .. }, _) => format!("{min}..{max}"),
+            (Self::Choice { .. }, ValueKind::Choice(choices)) => choices
+                .iter()
+                .map(|(value, text)| format!("{value} = {text}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            (Self::Float16 { min, max } | Self::Float { min, max, .. }, _) => {
+                format!("{min}..{max}")
+            }
+            (Self::Text { bits }, _) => format!("text up to {} characters", bits / 8),
+            _ => String::new(),
+        }
+    }
+}
+
+/// Numbers can be stored as `2.100000000000000E+001`.
+fn whole_number(value: &str) -> Option<i64> {
+    if let Ok(number) = value.parse() {
+        return Some(number);
+    }
+    let number: f64 = value.parse().ok()?;
+    let whole = number as i64;
+    same_value(&whole.to_string(), value).then_some(whole)
+}
+
+/// Sign, four bits exponent and eleven bits mantissa in hundredths.
+fn encode_float16(value: f64) -> Option<[u8; 2]> {
+    let mut mantissa = (value * 100.0).round();
+    let mut exponent = 0_u16;
+    while !(-2048.0..=2047.0).contains(&mantissa) {
+        exponent += 1;
+        if exponent > 15 {
+            return None;
+        }
+        mantissa = (value * 100.0 / f64::from(1_u32 << exponent)).round();
+    }
+    let mantissa = mantissa as i16 as u16;
+    Some(((mantissa & 0x8000) | (exponent << 11) | (mantissa & 0x07FF)).to_be_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xml::Document;
+
+    fn value_type(inner: &str) -> ValueType {
+        ValueType::read(&Document::parse(&format!("<T>{inner}</T>")).unwrap().root)
+    }
+
+    #[test]
+    fn numbers() {
+        let number = value_type(
+            r#"<TypeNumber SizeInBit="16" Type="unsignedInt" minInclusive="5" maxInclusive="90"/>"#,
+        );
+        assert!(number.allows("5") && number.allows("9.000000000000000E+001"));
+        assert!(!number.allows("4") && !number.allows("91") && !number.allows("5.5"));
+        assert_eq!(number.encode("90"), Some(vec![0, 90]));
+        let signed = value_type(r#"<TypeNumber SizeInBit="4" Type="signedInt"/>"#);
+        assert!(signed.allows("-8") && !signed.allows("8"));
+        assert_eq!(signed.encode("-1"), Some(vec![0x0F]));
+    }
+
+    #[test]
+    fn choices_are_found_by_text() {
+        let choice = value_type(
+            r#"<TypeRestriction Base="Value" SizeInBit="8"><Enumeration Text="0 s" Value="0"/><Enumeration Text="Off" Value="7"/></TypeRestriction>"#,
+        );
+        let kind = ValueKind::Choice(vec![("0".into(), "0 s".into()), ("7".into(), "Off".into())]);
+        assert_eq!(choice.parse("off", &kind).as_deref(), Some("7"));
+        assert_eq!(choice.parse("0", &kind).as_deref(), Some("0"));
+        assert_eq!(choice.parse("3", &kind), None);
+    }
+
+    #[test]
+    fn floats_and_texts() {
+        // Examples from the definition of datapoint type 9.
+        assert_eq!(encode_float16(0.0), Some([0, 0]));
+        assert_eq!(encode_float16(21.0), Some([0x0C, 0x1A]));
+        assert_eq!(encode_float16(-30.0), Some([0x8A, 0x24]));
+        assert_eq!(encode_float16(1e9), None);
+        let text = value_type(r#"<TypeText SizeInBit="32"/>"#);
+        assert_eq!(text.encode("Tür"), Some(vec![b'T', 0xFC, b'r', 0]));
+        assert!(!text.allows("Küche") && !text.allows("€"));
+    }
+}

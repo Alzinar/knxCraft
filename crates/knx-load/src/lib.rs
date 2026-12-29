@@ -1,0 +1,428 @@
+//! Writes changed settings to a device, as ETS does with "Program (partial)".
+//!
+//! [`Job::read`] only reads. [`Job::program`] writes, and only if the device
+//! still has exactly the memory that the caller expects. So a caller can show
+//! what will change, ask, and be sure that nothing else changes.
+//!
+//! The order of the telegrams was taken from a recording of ETS 6.4.1 with a
+//! device of system type 0x0705. Other system types are refused.
+
+use std::fmt;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use knx_ip::{Access, Device, Tunnel, parse_address};
+use knx_project::{DeviceImage, SegmentKind};
+
+const SYSTEM_TYPE: u16 = 0x0705;
+/// Key of devices that are not protected.
+const DEFAULT_KEY: u32 = 0xFFFF_FFFF;
+/// Load states of the application and of the second application.
+const LOAD_STATES: [u16; 2] = [0xB6EC, 0xB6ED];
+/// Load state machine of the application, which is also its object index.
+const APPLICATION: u8 = 3;
+
+const PID_LOAD_CONTROL: u8 = 5;
+const PID_SERIAL_NUMBER: u8 = 11;
+const PID_MANUFACTURER: u8 = 12;
+const PID_PROGRAM_VERSION: u8 = 13;
+const PID_DEVICE_CONTROL: u8 = 14;
+const PID_MAX_APDU: u8 = 56;
+const VERIFY_MODE: u8 = 4;
+
+const START_LOADING: u8 = 1;
+const LOAD_COMPLETED: u8 = 2;
+const LOADED: u8 = 1;
+const LOADING: u8 = 2;
+
+const BLOCK: usize = 12;
+const ATTEMPTS: usize = 3;
+const RESTART_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// KnxCraft cannot program this device yet.
+    Unsupported(String),
+    /// The device on the bus is not the one of the project.
+    WrongDevice {
+        what: &'static str,
+        expected: String,
+        found: String,
+    },
+    /// The application is not loaded, so a partial download is not possible.
+    NotLoaded(u8),
+    /// The memory differs from what the caller expects, first at this address.
+    /// Nothing was written.
+    MemoryChanged(u16),
+    /// Programming failed after writing had started. The device does not work
+    /// until it is programmed again. The same job can be repeated.
+    Incomplete(Box<Error>),
+    Bus(knx_ip::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported(what) => write!(f, "programming is not supported: {what}"),
+            Self::WrongDevice {
+                what,
+                expected,
+                found,
+            } => write!(
+                f,
+                "the device does not match the project: {what} is {found}, expected {expected}"
+            ),
+            Self::NotLoaded(state) => write!(
+                f,
+                "the device has no loaded application (state {state}), so it needs a full download"
+            ),
+            Self::MemoryChanged(address) => write!(
+                f,
+                "the memory of the device is not as expected at 0x{address:04X}, nothing was written"
+            ),
+            Self::Incomplete(error) => write!(
+                f,
+                "programming was interrupted, repeat it because the device does not work now: {error}"
+            ),
+            Self::Bus(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<knx_ip::Error> for Error {
+    fn from(error: knx_ip::Error) -> Self {
+        Self::Bus(error)
+    }
+}
+
+/// The content of the memory that holds the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    pub address: u16,
+    pub data: Vec<u8>,
+}
+
+/// A byte of the device that programming changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change {
+    pub address: u16,
+    pub before: u8,
+    pub after: u8,
+}
+
+/// What is needed to bring the settings of one device into its memory.
+#[derive(Debug, Clone)]
+pub struct Job {
+    address: u16,
+    manufacturer: u16,
+    /// Manufacturer, number and version of the application.
+    application: [u8; 5],
+    /// Properties that the product wants to have checked: object, property and
+    /// value.
+    checks: Vec<(u8, u8, Vec<u8>)>,
+    /// Memory with settings, and which bytes belong to them.
+    segments: Vec<(Block, Vec<bool>)>,
+}
+
+impl Job {
+    pub fn new(image: &DeviceImage) -> Result<Self, Error> {
+        let unsupported = |what: String| Err(Error::Unsupported(what));
+        if image.mask_version != SYSTEM_TYPE {
+            return unsupported(format!("system type 0x{:04X}", image.mask_version));
+        }
+        if image.load_procedure_style != "ProductProcedure" {
+            return unsupported(format!("load procedure {}", image.load_procedure_style));
+        }
+        if let Some(problem) = image.problems.first() {
+            return unsupported(problem.clone());
+        }
+        let Some(address) = parse_address(&image.address) else {
+            return unsupported(format!("address {}", image.address));
+        };
+
+        let mut checks = Vec::new();
+        for (name, attributes) in &image.load_steps {
+            if name != "LdCtrlCompareProp" {
+                continue;
+            }
+            let get = |name| attributes.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+            let check = || {
+                let object = get("ObjIdx")?.parse().ok()?;
+                let property = get("PropId")?.parse().ok()?;
+                Some((object, property, parse_hex(get("InlineData")?)?))
+            };
+            match check() {
+                Some(check) => checks.push(check),
+                None => return unsupported("a check of the product".to_owned()),
+            }
+        }
+
+        let mut segments = Vec::new();
+        for segment in &image.segments {
+            if segment.settings.iter().all(|mask| *mask == 0) {
+                continue;
+            }
+            let start = match segment.kind {
+                SegmentKind::Absolute(start) => start,
+                SegmentKind::Relative(_) => return unsupported(segment.id.clone()),
+            };
+            let is_loaded = |(name, attributes): &(String, Vec<(String, String)>)| {
+                let is = |name: &str, value: u32| {
+                    let found = attributes.iter().find(|(n, _)| n == name);
+                    found.is_some_and(|(_, v)| *v == value.to_string())
+                };
+                name == "LdCtrlAbsSegment"
+                    && is("Address", start)
+                    && is("LsmIdx", APPLICATION.into())
+            };
+            let end = start as usize + segment.data.len();
+            if end > 0x1_0000 || !image.load_steps.iter().any(is_loaded) {
+                return unsupported(segment.id.clone());
+            }
+            segments.push((
+                Block {
+                    address: start as u16,
+                    data: segment.data.clone(),
+                },
+                segment.settings.iter().map(|mask| *mask != 0).collect(),
+            ));
+        }
+        if segments.is_empty() {
+            return unsupported("no settings in memory".to_owned());
+        }
+
+        let [m1, m2] = image.manufacturer.to_be_bytes();
+        let [n1, n2] = image.application_number.to_be_bytes();
+        Ok(Self {
+            address,
+            manufacturer: image.manufacturer,
+            application: [m1, m2, n1, n2, image.application_version],
+            checks,
+            segments,
+        })
+    }
+
+    /// The memory that this job writes, in the order of the telegrams.
+    pub fn writes(&self) -> Vec<Block> {
+        let mut found = Vec::new();
+        for (block, is_setting) in &self.segments {
+            let mut index = 0;
+            while index < block.data.len() {
+                let length = is_setting[index..]
+                    .iter()
+                    .take(BLOCK)
+                    .take_while(|is| **is)
+                    .count();
+                if length > 0 {
+                    found.push(Block {
+                        address: block.address + index as u16,
+                        data: block.data[index..index + length].to_vec(),
+                    });
+                }
+                index += length.max(1);
+            }
+        }
+        found
+    }
+
+    /// What the settings memory holds after the job, if it holds `memory` now.
+    pub fn result(&self, memory: &[Block]) -> Vec<Block> {
+        let mut result = memory.to_vec();
+        for write in self.writes() {
+            for block in &mut result {
+                let Some(start) = write.address.checked_sub(block.address) else {
+                    continue;
+                };
+                let range = usize::from(start)..usize::from(start) + write.data.len();
+                if let Some(target) = block.data.get_mut(range) {
+                    target.copy_from_slice(&write.data);
+                }
+            }
+        }
+        result
+    }
+
+    /// The bytes that will differ after the job.
+    pub fn changes(&self, memory: &[Block]) -> Vec<Change> {
+        differences(memory, &self.result(memory))
+    }
+
+    /// Checks that it is the right device and reads its settings memory.
+    /// Nothing in the device can change.
+    pub fn read(&self, tunnel: &mut Tunnel) -> Result<Vec<Block>, Error> {
+        let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
+        let state = self.identify(&mut device)?;
+        if state != LOADED {
+            return Err(Error::NotLoaded(state));
+        }
+        self.read_memory(&mut device)
+    }
+
+    fn read_memory(&self, device: &mut Device) -> Result<Vec<Block>, Error> {
+        let read = |(block, _): &(Block, Vec<bool>)| {
+            Ok(Block {
+                address: block.address,
+                data: device.read_memory(block.address, block.data.len())?,
+            })
+        };
+        self.segments.iter().map(read).collect()
+    }
+
+    /// Writes the settings, restarts the device and reads the memory again.
+    ///
+    /// `expected` is the result of [`Job::read`] that the changes were
+    /// calculated from. If the device has other memory now, nothing is written.
+    /// After [`Error::Incomplete`], call it again with the same `expected`.
+    pub fn program(&self, tunnel: &mut Tunnel, expected: &[Block]) -> Result<Vec<Block>, Error> {
+        self.check_memory(tunnel, expected)?;
+        let mut attempt = 1;
+        loop {
+            let mut started = false;
+            match self.write(tunnel, &mut started) {
+                Ok(()) => break,
+                Err(Error::Bus(_)) if attempt < ATTEMPTS => attempt += 1,
+                Err(error) if started || attempt > 1 => {
+                    return Err(Error::Incomplete(error.into()));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let end = Instant::now() + RESTART_TIMEOUT;
+        loop {
+            thread::sleep(Duration::from_secs(1));
+            match self.read(tunnel) {
+                // The device may still be starting.
+                Err(Error::Bus(_) | Error::NotLoaded(_)) if Instant::now() < end => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn check_memory(&self, tunnel: &mut Tunnel, expected: &[Block]) -> Result<(), Error> {
+        let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
+        let state = self.identify(&mut device)?;
+        let memory = self.read_memory(&mut device)?;
+        if state != LOADED && state != LOADING {
+            return Err(Error::NotLoaded(state));
+        }
+        // After an interrupted attempt, a part has the new content already.
+        let target = self.result(expected);
+        for (index, block) in memory.iter().enumerate() {
+            let (Some(old), Some(new)) = (expected.get(index), target.get(index)) else {
+                return Err(Error::MemoryChanged(block.address));
+            };
+            for (offset, byte) in block.data.iter().enumerate() {
+                let is_new = state == LOADING && new.data.get(offset) == Some(byte);
+                if old.address != block.address || old.data.get(offset) != Some(byte) && !is_new {
+                    return Err(Error::MemoryChanged(block.address + offset as u16));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The part that changes the device, telegram by telegram like ETS.
+    fn write(&self, tunnel: &mut Tunnel, started: &mut bool) -> Result<(), Error> {
+        let mut device = Device::connect(tunnel, self.address, Access::ReadWrite)?;
+        let state = self.identify(&mut device)?;
+        if state != LOADED && state != LOADING {
+            return Err(Error::NotLoaded(state));
+        }
+        *started = true;
+        load_event(&mut device, START_LOADING, LOADING)?;
+        let control = device.read_property(0, PID_DEVICE_CONTROL, 1)?;
+        let control = control.first().copied().unwrap_or(0) | VERIFY_MODE;
+        device.write_property(0, PID_DEVICE_CONTROL, 1, &[control])?;
+        for block in self.writes() {
+            device.write_memory_verified(block.address, &block.data)?;
+        }
+        load_event(&mut device, LOAD_COMPLETED, LOADED)?;
+        device.restart()?;
+        Ok(())
+    }
+
+    /// Fails unless the device has the application of the project. Returns the
+    /// load state of the application.
+    fn identify(&self, device: &mut Device) -> Result<u8, Error> {
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+        let same = |what, expected: &[u8], found: &[u8]| {
+            if found == expected {
+                return Ok(());
+            }
+            Err(Error::WrongDevice {
+                what,
+                expected: hex(expected),
+                found: hex(found),
+            })
+        };
+        let descriptor = device.descriptor()?;
+        same(
+            "the system type",
+            &SYSTEM_TYPE.to_be_bytes(),
+            &descriptor.to_be_bytes(),
+        )?;
+        let length = device.read_property(0, PID_MAX_APDU, 1)?;
+        if length.iter().fold(0, |n, b| n << 8 | usize::from(*b)) < BLOCK + 3 {
+            return Err(Error::Unsupported("short telegrams".to_owned()));
+        }
+        device.authorize(DEFAULT_KEY)?;
+        device.read_property(0, PID_SERIAL_NUMBER, 1)?;
+        let [application, second] = LOAD_STATES;
+        let state = device.read_memory(application, 1)?[0];
+        if state == LOADED {
+            let found = device.read_property(APPLICATION, PID_PROGRAM_VERSION, 1)?;
+            same("the application", &self.application, &found)?;
+        }
+        device.read_memory(second, 1)?;
+        let found = device.read_property(0, PID_MANUFACTURER, 1)?;
+        same("the manufacturer", &self.manufacturer.to_be_bytes(), &found)?;
+        for (object, property, value) in &self.checks {
+            // ETS compares once for itself and once for the load procedure.
+            for _ in 0..2 {
+                let found = device.read_property(*object, *property, 1)?;
+                same("the hardware", value, &found)?;
+            }
+        }
+        Ok(state)
+    }
+}
+
+fn load_event(device: &mut Device, event: u8, expected: u8) -> Result<(), Error> {
+    let mut value = [0; 10];
+    value[0] = event;
+    let state = device.write_property(APPLICATION, PID_LOAD_CONTROL, 1, &value)?;
+    if state != [expected] {
+        return Err(Error::NotLoaded(state.first().copied().unwrap_or(0)));
+    }
+    Ok(())
+}
+
+/// The bytes that differ between two states of the same memory.
+pub fn differences(before: &[Block], after: &[Block]) -> Vec<Change> {
+    let pairs = before.iter().zip(after);
+    pairs
+        .flat_map(|(old, new)| {
+            let bytes = old.data.iter().zip(&new.data).enumerate();
+            bytes
+                .filter(|(_, (before, after))| before != after)
+                .map(|(offset, (before, after))| Change {
+                    address: old.address + offset as u16,
+                    before: *before,
+                    after: *after,
+                })
+        })
+        .collect()
+}
+
+fn parse_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.is_ascii() || !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}

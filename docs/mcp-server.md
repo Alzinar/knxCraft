@@ -1,0 +1,67 @@
+# The MCP server
+
+`knx-mcp` lets an AI assistant edit a KNX project and write changed settings to a
+device. Add it to the assistant as an MCP server with the transport `stdio`. It
+takes no arguments. For Claude Code:
+
+```sh
+claude mcp add knxcraft -- /path/to/knx-mcp
+```
+
+It supports the protocol version 2026-07-28 and the older ones with `initialize`.
+
+## Tools
+
+| Tool | What it does | Changes |
+|---|---|---|
+| `open_project` | Opens a `.knxproj` file and returns a handle | nothing |
+| `list_devices` | Lists the devices | nothing |
+| `get_device` | Shows settings, allowed values and group objects | nothing |
+| `set_parameter` | Changes a setting | the project in memory |
+| `save_project` | Saves the project as a new file | a new file |
+| `plan_programming` | Reads the device and shows which bytes would change | nothing |
+| `program_device` | Carries out a plan and reads the memory again | **the real device** |
+
+`program_device` needs a plan, and the consent of the user to it. It writes nothing
+if the memory of the device has changed since the plan was made. There is no plan if
+the device does not have the settings of the project file.
+
+To undo a change, set the old values and program again, or program the device from ETS.
+
+## Passwords
+
+The server never takes a password as an argument, because the assistant would see it.
+For a protected project on Windows, the user writes the password to a file that only
+their own account can decrypt, in PowerShell:
+
+```powershell
+Read-Host -AsSecureString | ConvertFrom-SecureString | Set-Content project.key
+```
+
+The path of this file goes into `password_file`. Other systems are not supported yet.
+
+For an interface with KNX IP Secure, `secure_device` is its individual address in the
+project. The keys come from the project. The interface has to prove its identity with
+the key in the project. If the project has none or it does not fit, there is no
+connection, unless the user agrees to `skip_identity_check`.
+
+## Limits
+
+- Only devices of system type 0x0705 whose product has its own load procedure, and
+  that are loaded already. The order of the telegrams was compared with a recording
+  of ETS 6.4.1 for one push button: it is the same.
+- Only settings. Changes that show, hide or change group objects are refused.
+- No devices with KNX Data Secure or with a BCU key.
+- Settings that others are calculated from cannot be changed.
+
+## Recording what ETS sends
+
+`knx-sim` simulates an interface with one device and writes all telegrams to a file:
+
+```sh
+cargo run -p knx-sim -- 1.1.2 0705 telegrams.log 0/78=000000000A01
+```
+
+In ETS, add a connection of the type KNXnet/IP Tunnelling (UDP) to 127.0.0.1, port 3671,
+and choose it before you program. Use a project made for tests. The recording contains
+data of the product, so do not commit it.

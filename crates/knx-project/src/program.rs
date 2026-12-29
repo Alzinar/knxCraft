@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::Error;
+use crate::values::ValueType;
 use crate::xml::Element;
 
 /// Limits the work for one device, so that damaged product data cannot make
@@ -40,6 +41,7 @@ pub struct Parameter {
     /// ETS shows the setting but does not let the user change it.
     pub read_only: bool,
     pub(crate) kind: Arc<ValueKind>,
+    pub(crate) value_type: Arc<ValueType>,
 }
 
 impl Parameter {
@@ -50,6 +52,17 @@ impl Parameter {
 
     pub fn default_text(&self) -> String {
         self.kind.show(&self.default)
+    }
+
+    /// The stored form of what a user typed: a value, or the text of a choice.
+    /// `None` if the setting does not allow it.
+    pub fn parse(&self, input: &str) -> Option<String> {
+        self.value_type.parse(input, &self.kind)
+    }
+
+    /// Range or choices, for example `5..90`. Empty if unknown.
+    pub fn allowed(&self) -> String {
+        self.value_type.describe(&self.kind)
     }
 
     pub fn is_default(&self) -> bool {
@@ -136,6 +149,21 @@ pub(crate) struct VisibleObject<'a> {
 pub(crate) struct Visible<'a> {
     pub parameters: Vec<Parameter>,
     pub objects: Vec<VisibleObject<'a>>,
+    /// Value of every parameter that a visible part of the tree refers to, by
+    /// ID of the parameter in the device. Includes those that ETS never shows.
+    pub values: HashMap<String, String>,
+    pub modules: Vec<ModuleInstance>,
+}
+
+/// A module that is in use, with the result of its arguments.
+#[derive(Debug, Clone)]
+pub(crate) struct ModuleInstance {
+    /// ID of the definition, for example `MD-1`.
+    pub definition: String,
+    /// ID in the device, for example `MD-1_M-2_MI-1`.
+    pub instance: String,
+    /// Arguments by their ID in the definition.
+    pub arguments: HashMap<String, String>,
 }
 
 /// The settings that a project stores for one device.
@@ -154,6 +182,7 @@ pub(crate) struct Program<'a> {
     /// Translated texts by element ID and attribute.
     translations: HashMap<(&'a str, &'a str), &'a str>,
     kinds: HashMap<&'a str, Arc<ValueKind>>,
+    value_types: HashMap<&'a str, Arc<ValueType>>,
     /// IDs of the parameters that have a place in the tree, visible or not.
     /// Places below a condition on the same parameter are left out.
     placed: HashSet<&'a str>,
@@ -171,6 +200,7 @@ impl<'a> Program<'a> {
             elements: HashMap::new(),
             translations: HashMap::new(),
             kinds: HashMap::new(),
+            value_types: HashMap::new(),
             placed: HashSet::new(),
         };
         this.index(root);
@@ -190,6 +220,13 @@ impl<'a> Program<'a> {
             .filter(|(_, e)| e.name == "ParameterType");
         this.kinds = types
             .map(|(key, element)| (*key, Arc::new(this.kind(element))))
+            .collect();
+        let types = this
+            .elements
+            .iter()
+            .filter(|(_, e)| e.name == "ParameterType");
+        this.value_types = types
+            .map(|(key, element)| (*key, Arc::new(ValueType::read(element))))
             .collect();
         Some(this)
     }
@@ -214,6 +251,19 @@ impl<'a> Program<'a> {
         for child in element.elements() {
             self.index(child);
         }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn root(&self) -> &'a Element {
+        self.root
+    }
+
+    pub fn value_type(&self, parameter: &Element) -> Option<&Arc<ValueType>> {
+        let id = parameter.attribute("ParameterType")?;
+        self.value_types.get(self.short(id))
     }
 
     /// The ID of the parameter behind the ID of a reference to it.
@@ -247,7 +297,7 @@ impl<'a> Program<'a> {
         }
     }
 
-    fn get(&self, id: &str) -> Option<&'a Element> {
+    pub fn get(&self, id: &str) -> Option<&'a Element> {
         self.elements.get(self.short(id)).copied()
     }
 
@@ -606,7 +656,11 @@ impl<'a> Run<'_, 'a> {
             return;
         };
         if let Some(parameter) = reference.attribute("RefId") {
-            self.active.entry(self.key(parameter)).or_insert(id);
+            let key = self.key(parameter);
+            if let Some(value) = self.own_value(id) {
+                self.visible.values.entry(key.clone()).or_insert(value);
+            }
+            self.active.entry(key).or_insert(id);
         }
         let access = reference
             .attribute("Access")
@@ -641,6 +695,11 @@ impl<'a> Run<'_, 'a> {
             default,
             read_only: place.read_only || access == Some("Read"),
             kind,
+            value_type: self
+                .program
+                .value_type(base)
+                .cloned()
+                .unwrap_or_else(|| Arc::new(ValueType::None)),
             id: key,
         });
     }
@@ -830,8 +889,14 @@ impl<'a> Run<'_, 'a> {
             }
         }
         let definition_id = definition.attribute("Id").unwrap_or_default();
+        let definition_id = self.program.short(definition_id).to_owned();
+        self.visible.modules.push(ModuleInstance {
+            definition: definition_id.clone(),
+            instance: instance.clone(),
+            arguments: arguments.clone(),
+        });
         self.scopes.push(Scope {
-            definition: self.program.short(definition_id).to_owned(),
+            definition: definition_id,
             instance,
             arguments,
         });

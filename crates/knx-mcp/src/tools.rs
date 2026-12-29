@@ -1,0 +1,689 @@
+//! The tools that the server offers.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+use std::fs::File;
+use std::io::Write as _;
+use std::net::ToSocketAddrs;
+use std::path::Path;
+
+use knx_ip::{Direction, Identity, SecureUser, Tunnel, describe};
+use knx_load::{Block, Change, Job, differences};
+use knx_project::{Device, DeviceImage, Error as ProjectError, Parameter, ProjectFile};
+use serde_json::{Value, json};
+
+use crate::secret;
+
+type Outcome = Result<Value, String>;
+
+#[derive(Default)]
+pub struct Server {
+    projects: HashMap<String, Project>,
+    plans: HashMap<String, Plan>,
+    last_handle: u32,
+}
+
+struct Project {
+    file: ProjectFile,
+    /// As it was opened, which is what the devices should have in memory.
+    original: ProjectFile,
+    /// What devices have in memory that were programmed since then, by ID.
+    programmed: HashMap<String, (Device, DeviceImage)>,
+}
+
+/// What `program_device` will do.
+struct Plan {
+    project: String,
+    device_id: String,
+    job: Job,
+    /// Memory of the device when the plan was made.
+    before: Vec<Block>,
+    interface: Interface,
+    /// State of the project that the plan was made from.
+    device: Device,
+    image: DeviceImage,
+}
+
+#[derive(Clone)]
+struct Interface {
+    host: String,
+    port: u16,
+    user: Option<SecureUser>,
+}
+
+pub fn list() -> Value {
+    let project = json!({ "type": "string", "description": "Handle from open_project" });
+    let address = json!({
+        "type": "string",
+        "description": "Individual address of the device, such as 1.1.5"
+    });
+    let language = json!({
+        "type": "string",
+        "description": "Language of the product texts, such as de or en. Default: en"
+    });
+    let interface = json!({
+        "type": "object",
+        "description": "The KNXnet/IP interface that connects to the bus",
+        "properties": {
+            "host": { "type": "string", "description": "IP address or name in the network" },
+            "port": { "type": "integer", "description": "Default: 3671" },
+            "secure_device": {
+                "type": "string",
+                "description": "For KNX IP Secure: individual address of the interface in the \
+                    project. Its keys are taken from the project."
+            },
+            "skip_identity_check": {
+                "type": "boolean",
+                "description": "For KNX IP Secure: connect although the interface does not prove \
+                    its identity. Only with the consent of the user, because another device in \
+                    the network could pretend to be the interface. Default: false"
+            },
+            "tunnel": {
+                "type": "integer",
+                "description": "For KNX IP Secure: number of the tunnel, from 1. Default: 1"
+            }
+        },
+        "required": ["host"],
+        "additionalProperties": false
+    });
+    let tool = |name: &str, description: &str, hints: [bool; 2], properties: Value, required| {
+        let [read_only, destructive] = hints;
+        json!({
+            "name": name,
+            "description": description,
+            "inputSchema": {
+                "type": "object",
+                "properties": properties,
+                "required": Value::from_iter::<Vec<&str>>(required),
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": read_only, "destructiveHint": destructive }
+        })
+    };
+    json!([
+        tool(
+            "open_project",
+            "Opens a project file (.knxproj) that ETS has exported. The file itself is never \
+             changed. Returns a handle for the other tools.",
+            [true, false],
+            json!({
+                "path": { "type": "string" },
+                "password_file": {
+                    "type": "string",
+                    "description": "For a protected project on Windows: file that the user has \
+                        written with PowerShell: Read-Host -AsSecureString | \
+                        ConvertFrom-SecureString | Set-Content FILE"
+                }
+            }),
+            vec!["path"]
+        ),
+        tool(
+            "list_devices",
+            "Lists the devices of the project with address, name, product and room.",
+            [true, false],
+            json!({
+                "project": project,
+                "search": { "type": "string", "description": "Only devices that contain this text" },
+                "language": language
+            }),
+            vec!["project"]
+        ),
+        tool(
+            "get_device",
+            "Shows the settings (parameters) of a device that are visible in ETS, with the \
+             values they allow, and its \
+             group objects with their group addresses.",
+            [true, false],
+            json!({
+                "project": project,
+                "address": address,
+                "search": {
+                    "type": "string",
+                    "description": "Only settings and group objects that contain this text"
+                },
+                "language": language
+            }),
+            vec!["project", "address"]
+        ),
+        tool(
+            "set_parameter",
+            "Changes a setting of a device in the opened project. Neither the file nor the \
+             device changes.",
+            [false, false],
+            json!({
+                "project": project,
+                "address": address,
+                "parameter": { "type": "string", "description": "ID from get_device" },
+                "value": { "type": "string", "description": "Value or text of a choice" },
+                "language": language
+            }),
+            vec!["project", "address", "parameter", "value"]
+        ),
+        tool(
+            "save_project",
+            "Saves the project with all edits as a new file. ETS cannot import it, because it \
+             has no valid signature any more.",
+            [false, false],
+            json!({
+                "project": project,
+                "path": { "type": "string", "description": "A file that does not exist yet" }
+            }),
+            vec!["project", "path"]
+        ),
+        tool(
+            "plan_programming",
+            "Connects to a device, checks that it is the one of the project, reads the memory \
+             with its settings and shows which bytes programming would change. Only reads. \
+             Returns a plan for program_device.",
+            [true, false],
+            json!({
+                "project": project,
+                "address": address,
+                "interface": interface,
+                "language": language
+            }),
+            vec!["project", "address", "interface"]
+        ),
+        tool(
+            "program_device",
+            "Writes the changed settings to the real device, restarts it and reads the memory \
+             again. Only call this after the user has seen the changes of the plan and has \
+             agreed to them. If it is interrupted, call it again with the same plan.",
+            [false, true],
+            json!({
+                "plan": { "type": "string", "description": "Handle from plan_programming" },
+                "user_agreed": {
+                    "type": "boolean",
+                    "description": "True if the user has agreed to the changes of this plan"
+                },
+                "telegram_log": {
+                    "type": "string",
+                    "description": "New file for all telegrams, to compare them with ETS"
+                }
+            }),
+            vec!["plan", "user_agreed"]
+        )
+    ])
+}
+
+impl Server {
+    /// `None` if there is no such tool.
+    pub fn call(&mut self, name: &str, arguments: &Value) -> Option<Outcome> {
+        let arguments = Arguments(arguments);
+        Some(match name {
+            "open_project" => self.open_project(&arguments),
+            "list_devices" => self.list_devices(&arguments),
+            "get_device" => self.get_device(&arguments),
+            "set_parameter" => self.set_parameter(&arguments),
+            "save_project" => self.save_project(&arguments),
+            "plan_programming" => self.plan_programming(&arguments),
+            "program_device" => self.program_device(&arguments),
+            _ => return None,
+        })
+    }
+
+    fn handle(&mut self, kind: &str) -> String {
+        self.last_handle += 1;
+        format!("{kind}-{}", self.last_handle)
+    }
+
+    fn project(&mut self, arguments: &Arguments) -> Result<&mut Project, String> {
+        let handle = arguments.text("project")?;
+        let project = self.projects.get_mut(handle);
+        project.ok_or_else(|| format!("no open project {handle}, call open_project first"))
+    }
+
+    fn open_project(&mut self, arguments: &Arguments) -> Outcome {
+        let path = arguments.text("path")?;
+        let open = || match arguments.optional("password_file")? {
+            Some(file) => {
+                let password = secret::read(Path::new(file))?;
+                ProjectFile::open_with_password(path, &password).map_err(text)
+            }
+            None => ProjectFile::open(path).map_err(|error| match error {
+                ProjectError::PasswordProtected => {
+                    "the project is protected, so password_file is needed. Let the user create \
+                     it and do not ask for the password"
+                        .to_owned()
+                }
+                error => text(error),
+            }),
+        };
+        let file = open()?;
+        let answer = json!({ "name": file.name(), "id": file.id() });
+        let project = Project {
+            original: open()?,
+            file,
+            programmed: HashMap::new(),
+        };
+        let handle = self.handle("project");
+        self.projects.insert(handle.clone(), project);
+        let mut answer = answer;
+        answer["project"] = json!(handle);
+        Ok(answer)
+    }
+
+    fn list_devices(&mut self, arguments: &Arguments) -> Outcome {
+        let search = arguments.optional("search")?.unwrap_or("").to_lowercase();
+        let devices = self
+            .project(arguments)?
+            .file
+            .devices(arguments.language()?)
+            .map_err(text)?;
+        let devices: Vec<Value> = devices
+            .iter()
+            .map(|device| {
+                json!({
+                    "address": device.address,
+                    "name": device.name,
+                    "description": device.description,
+                    "location": device.location.join(" / "),
+                    "manufacturer": device.manufacturer,
+                    "product": device.product,
+                    "order_number": device.order_number,
+                    "application": device.application,
+                })
+            })
+            .filter(|device| {
+                let mut values = device.as_object().into_iter().flat_map(|o| o.values());
+                values.any(|v| {
+                    v.as_str()
+                        .is_some_and(|v| v.to_lowercase().contains(&search))
+                })
+            })
+            .collect();
+        Ok(json!({ "devices": devices }))
+    }
+
+    fn get_device(&mut self, arguments: &Arguments) -> Outcome {
+        let search = arguments.optional("search")?.unwrap_or("").to_lowercase();
+        let language = arguments.language()?;
+        let project = self.project(arguments)?;
+        let device = find(&project.file, arguments.text("address")?, language)?;
+        let parameters: Vec<Value> = device
+            .parameters
+            .iter()
+            .filter(|p| {
+                let all = format!("{} / {} / {}", page(p), p.name, p.value_text());
+                all.to_lowercase().contains(&search)
+            })
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "page": page(p),
+                    "name": p.name,
+                    "value": p.value_text(),
+                    "unit": p.suffix,
+                    "allowed": p.allowed(),
+                    "read_only": p.read_only,
+                })
+            })
+            .collect();
+        let style = project.file.groups().style();
+        let objects: Vec<Value> = device
+            .objects
+            .iter()
+            .map(|object| {
+                let links = object.links.iter();
+                json!({
+                    "number": object.number,
+                    "name": object.name,
+                    "function": object.function,
+                    "group_addresses": links
+                        .map(|link| format!("{} {}", link.address.format(style), link.name))
+                        .collect::<Vec<_>>(),
+                })
+            })
+            .filter(|object| object.to_string().to_lowercase().contains(&search))
+            .collect();
+        Ok(json!({
+            "address": device.address,
+            "name": device.name,
+            "location": device.location.join(" / "),
+            "product": device.product,
+            "application": device.application,
+            "parameters": parameters,
+            "group_objects": objects,
+        }))
+    }
+
+    fn set_parameter(&mut self, arguments: &Arguments) -> Outcome {
+        let language = arguments.language()?;
+        let project = self.project(arguments)?;
+        let device = find(&project.file, arguments.text("address")?, language)?;
+        let edit = project
+            .file
+            .set_parameter(
+                &device.id,
+                arguments.text("parameter")?,
+                arguments.text("value")?,
+                language,
+            )
+            .map_err(text)?;
+        Ok(json!({
+            "parameter": edit.name,
+            "before": edit.before,
+            "after": edit.after,
+            "note": "The device keeps the old value until it is programmed.",
+        }))
+    }
+
+    fn save_project(&mut self, arguments: &Arguments) -> Outcome {
+        let path = arguments.text("path")?;
+        if Path::new(path).exists() {
+            return Err(format!("{path} exists already"));
+        }
+        self.project(arguments)?.file.save(path).map_err(text)?;
+        Ok(json!({ "saved": path }))
+    }
+
+    fn plan_programming(&mut self, arguments: &Arguments) -> Outcome {
+        let language = arguments.language()?;
+        let project = self.project(arguments)?;
+        let address = arguments.text("address")?;
+        let device = find(&project.file, address, language)?;
+        let image = project.file.device_image(&device.id).map_err(text)?;
+        let (old_device, old_image) = match project.programmed.get(&device.id) {
+            Some((_, image)) => {
+                // Read again for the texts in the right language.
+                let old = project.programmed[&device.id].0.clone();
+                (old, image.clone())
+            }
+            None => (
+                project
+                    .original
+                    .device(&device.id, language)
+                    .map_err(text)?,
+                project.original.device_image(&device.id).map_err(text)?,
+            ),
+        };
+        if project.file.has_device_key() {
+            return Err(
+                "the devices are locked with a key (BCU key), which is not supported".into(),
+            );
+        }
+        if device.objects != old_device.objects {
+            return Err(
+                "the edits change the group objects of the device. Programming them is not \
+                 supported yet, only settings"
+                    .into(),
+            );
+        }
+        let job = Job::new(&image).map_err(text)?;
+        let old_job = Job::new(&old_image).map_err(text)?;
+        let interface = interface(arguments, &project.file)?;
+        let settings = changed_settings(&project.file, &device, &old_device)?;
+
+        let mut tunnel = connect(&interface)?;
+        let before = job.read(&mut tunnel).map_err(text)?;
+        let unexpected = old_job.changes(&before);
+        let changes = job.changes(&before);
+        let answer = json!({
+            "device": format!("{} {}", device.address, device.name),
+            "settings": settings,
+            "changed_bytes": bytes(&changes),
+            "bytes_written": job.writes().iter().map(|b| b.data.len()).sum::<usize>(),
+            "memory_before": hex_blocks(&before),
+        });
+        if !unexpected.is_empty() {
+            let answer = json!({
+                "problem": "The device does not have the settings of the project file as it was \
+                    opened. Programming would also change the bytes below, so there is no plan. \
+                    Nothing was written.",
+                "unexpected_bytes": unexpected.iter().map(|c| json!({
+                    "address": format!("0x{:04X}", c.address),
+                    "device": format!("{:02X}", c.before),
+                    "project": format!("{:02X}", c.after),
+                })).collect::<Vec<_>>(),
+            });
+            return Err(format!("{answer:#}"));
+        }
+        let mut answer = answer;
+        if changes.is_empty() {
+            answer["note"] = json!("The device has all settings already. There is nothing to do.");
+            return Ok(answer);
+        }
+        answer["note"] = json!(
+            "Nothing was written. ETS and KnxCraft write all settings again, but only the changed \
+             bytes get a new content. The device restarts at the end. To undo it, set the old \
+             values and program again."
+        );
+        let plan = Plan {
+            project: arguments.text("project")?.to_owned(),
+            device_id: device.id.clone(),
+            job,
+            before,
+            interface,
+            device,
+            image,
+        };
+        let handle = self.handle("plan");
+        self.plans.insert(handle.clone(), plan);
+        answer["plan"] = json!(handle);
+        Ok(answer)
+    }
+
+    fn program_device(&mut self, arguments: &Arguments) -> Outcome {
+        let handle = arguments.text("plan")?;
+        let plan = self
+            .plans
+            .get(handle)
+            .ok_or_else(|| format!("no plan {handle}, call plan_programming first"))?;
+        if arguments.0.get("user_agreed") != Some(&Value::Bool(true)) {
+            return Err("show the changes of the plan to the user and ask first".into());
+        }
+        // Before anything is sent, so that a wrong path does no harm.
+        let log = match arguments.optional("telegram_log")? {
+            Some(path) => Some(File::create_new(path).map_err(|e| format!("{path}: {e}"))?),
+            None => None,
+        };
+        let mut tunnel = connect(&plan.interface)?;
+        let result = plan.job.program(&mut tunnel, &plan.before);
+        let log_error = log.and_then(|log| write_log(log, &tunnel).err());
+        let after = result.map_err(text)?;
+
+        let missing = plan.job.changes(&after);
+        if !missing.is_empty() {
+            return Err(format!(
+                "the device was programmed, but these bytes are not as planned: {:#}",
+                bytes(&missing)
+            ));
+        }
+        let mut answer = json!({
+            "result": "The device was programmed and restarted. Its memory was read again and \
+                holds the settings of the project.",
+            "changed_bytes": bytes(&differences(&plan.before, &after)),
+            "memory_after": hex_blocks(&after),
+        });
+        if let Some(error) = log_error {
+            answer["telegram_log_error"] = json!(error.to_string());
+        }
+        // A plan is good for one time.
+        if let Some(plan) = self.plans.remove(handle)
+            && let Some(project) = self.projects.get_mut(&plan.project)
+        {
+            let current = project.file.device(&plan.device_id, "en").map_err(text)?;
+            let planned = plan.device.parameters.iter().map(|p| (&p.id, &p.value));
+            if current
+                .parameters
+                .iter()
+                .map(|p| (&p.id, &p.value))
+                .eq(planned)
+            {
+                project
+                    .file
+                    .set_parameters_loaded(&plan.device_id)
+                    .map_err(text)?;
+            }
+            project
+                .programmed
+                .insert(plan.device_id, (plan.device, plan.image));
+        }
+        Ok(answer)
+    }
+}
+
+/// The arguments of a call.
+struct Arguments<'a>(&'a Value);
+
+impl<'a> Arguments<'a> {
+    fn text(&self, name: &str) -> Result<&'a str, String> {
+        self.optional(name)?
+            .ok_or_else(|| format!("the argument {name} is missing"))
+    }
+
+    fn optional(&self, name: &str) -> Result<Option<&'a str>, String> {
+        match self.0.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text)),
+            Some(_) => Err(format!("the argument {name} must be a text")),
+        }
+    }
+
+    fn language(&self) -> Result<&'a str, String> {
+        Ok(self.optional("language")?.unwrap_or("en"))
+    }
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn find(project: &ProjectFile, address: &str, language: &str) -> Result<Device, String> {
+    let id = project.device_id(address).map_err(text)?;
+    project.device(&id, language).map_err(text)
+}
+
+fn page(parameter: &Parameter) -> String {
+    let mut page = parameter.path.join(" / ");
+    if let Some(heading) = &parameter.heading {
+        let _ = write!(page, " / {heading}");
+    }
+    page
+}
+
+/// The settings that differ, with their places in the memory of the device.
+fn changed_settings(
+    project: &ProjectFile,
+    device: &Device,
+    old: &Device,
+) -> Result<Vec<Value>, String> {
+    let mut found = Vec::new();
+    for parameter in &device.parameters {
+        let before = old.parameters.iter().find(|p| p.id == parameter.id);
+        if before.is_some_and(|p| p.value == parameter.value) {
+            continue;
+        }
+        let location = project
+            .parameter_location(&device.id, &parameter.id)
+            .map_err(text)?;
+        found.push(json!({
+            "page": page(parameter),
+            "name": parameter.name,
+            "before": before.map_or_else(|| "(hidden)".to_owned(), Parameter::value_text),
+            "after": parameter.value_text(),
+            "location": location.map(|l| {
+                let (byte, bit) = (l.bit_offset / 8, l.bit_offset % 8);
+                format!("{} byte {byte} bit {bit}, {} bits", l.segment_id, l.bits)
+            }),
+        }));
+    }
+    Ok(found)
+}
+
+fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<Interface, String> {
+    let settings = arguments
+        .0
+        .get("interface")
+        .ok_or("the argument interface is missing")?;
+    let host = Arguments(settings).text("host")?.to_owned();
+    let number = |name: &str, default: u64| match settings.get(name) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .filter(|v| (1..=65535).contains(v))
+            .ok_or_else(|| format!("the argument {name} must be a positive number")),
+    };
+    let port = number("port", 3671)? as u16;
+    let number = number("tunnel", 1)?;
+    let user = match Arguments(settings).optional("secure_device")? {
+        None => None,
+        Some(address) => {
+            let tunnels = project.secure_tunnels(address).map_err(text)?;
+            let skips_check = settings.get("skip_identity_check") == Some(&Value::Bool(true));
+            let tunnel = tunnels
+                .into_iter()
+                .find(|tunnel| u64::from(tunnel.number) == number)
+                .ok_or_else(|| {
+                    format!("the project has no keys for tunnel {number} of {address}")
+                })?;
+            let identity = match tunnel.device_key {
+                _ if skips_check => Identity::Unchecked,
+                Some(key) => Identity::Checked(key),
+                None => {
+                    return Err(format!(
+                        "the project has no key to check the identity of {address}. Ask the user \
+                         whether to connect with skip_identity_check"
+                    ));
+                }
+            };
+            Some(SecureUser {
+                // User 1 is for management.
+                id: tunnel.number.saturating_add(1),
+                key: tunnel.user_key,
+                identity,
+            })
+        }
+    };
+    Ok(Interface { host, port, user })
+}
+
+fn connect(interface: &Interface) -> Result<Tunnel, String> {
+    let address = (interface.host.as_str(), interface.port)
+        .to_socket_addrs()
+        .map_err(|error| format!("{}: {error}", interface.host))?
+        // The interfaces only know IPv4.
+        .find(|address| address.is_ipv4())
+        .ok_or_else(|| format!("{}: no IPv4 address", interface.host))?;
+    match &interface.user {
+        Some(user) => Tunnel::connect_secure(address, user),
+        None => Tunnel::connect(address),
+    }
+    .map_err(text)
+}
+
+fn bytes(changes: &[Change]) -> Value {
+    let changes = changes.iter().map(|change| {
+        json!({
+            "address": format!("0x{:04X}", change.address),
+            "before": format!("{:02X}", change.before),
+            "after": format!("{:02X}", change.after),
+        })
+    });
+    changes.collect()
+}
+
+fn hex_blocks(blocks: &[Block]) -> Value {
+    let blocks = blocks.iter().map(|block| {
+        let data: String = block.data.iter().map(|b| format!("{b:02X}")).collect();
+        json!({ "address": format!("0x{:04X}", block.address), "data": data })
+    });
+    blocks.collect()
+}
+
+fn write_log(mut log: File, tunnel: &Tunnel) -> std::io::Result<()> {
+    for telegram in tunnel.recording() {
+        let direction = match telegram.direction {
+            Direction::Sent => ">",
+            Direction::Received => "<",
+        };
+        let hex: String = telegram.cemi.iter().map(|b| format!("{b:02X}")).collect();
+        writeln!(
+            log,
+            "{:9.3} {direction} {}  [{hex}]",
+            telegram.time.as_secs_f32(),
+            describe(&telegram.cemi)
+        )?;
+    }
+    log.sync_all()
+}

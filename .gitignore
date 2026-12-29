@@ -23,7 +23,10 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Private data: projects, settings pages and a folder for local files
+# Private data: projects, keys, product data, settings pages and a folder for
+# local files
 *.knxproj
 *.knxproj.html
+*.knxkeys
+*.knxprod
 /local/

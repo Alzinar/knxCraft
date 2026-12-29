@@ -154,8 +154,29 @@ impl ProjectFile {
     /// Texts of the products are given in `language`, a code such as `de`, if
     /// the manufacturer has translated them.
     pub fn devices(&self, language: &str) -> Result<Vec<Device>, Error> {
+        self.read_devices(language, None)
+    }
+
+    /// One device by its ID, for example `P-04EE-0_DI-3`. This is faster than
+    /// reading all of them.
+    pub fn device(&self, device_id: &str, language: &str) -> Result<Device, Error> {
+        let devices = self.read_devices(language, Some(device_id))?;
+        let device = devices.into_iter().next();
+        device.ok_or_else(|| Error::NotFound(device_id.to_owned()))
+    }
+
+    /// A file outside the protected part, such as product data.
+    pub(crate) fn document(&self, path: &str) -> Result<Option<Document>, Error> {
         let mut zip = open_zip(&self.archive)?;
-        devices::read(&self.groups, language, &mut |path| {
+        if zip.index_for_name(path).is_none() {
+            return Ok(None);
+        }
+        Document::parse(&read_text(&mut zip, path, None)?).map(Some)
+    }
+
+    fn read_devices(&self, language: &str, only: Option<&str>) -> Result<Vec<Device>, Error> {
+        let mut zip = open_zip(&self.archive)?;
+        devices::read(&self.groups, language, only, &mut |path| {
             if zip.index_for_name(path).is_none() {
                 return Ok(None);
             }

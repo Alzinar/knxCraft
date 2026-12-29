@@ -1,0 +1,16 @@
+[package]
+name = "knx-load"
+description = "Writes the settings of a KNX project to devices"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+knx-ip = { path = "../knx-ip" }
+knx-project = { path = "../knx-project" }
+
+[dev-dependencies]
+base64 = "0.23.1"
+zip = { version = "8", default-features = false }
+knx-sim = { path = "../knx-sim" }
