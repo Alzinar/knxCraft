@@ -14,6 +14,7 @@ mod interfaces;
 mod links;
 mod parameters;
 mod password;
+mod products;
 mod program;
 mod rtf;
 mod script;
@@ -34,6 +35,7 @@ pub use image::{DeviceImage, Location, Segment, SegmentKind};
 pub use interfaces::SecureTunnel;
 pub use links::Link;
 pub use parameters::{Effects, ParameterEdit};
+pub use products::Product;
 pub use program::Parameter;
 pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind};
 
@@ -79,8 +81,13 @@ pub enum Error {
     UsesUnknown(String),
     /// The document does not contain the devices.
     NoDevices,
-    /// Links can only be edited in projects of ETS 5.7 or later.
+    /// Links and devices can only be edited in projects of ETS 5.7 or later.
     OldFormat(String),
+    /// Not the individual address of a device, such as `1.1.5`.
+    InvalidDeviceAddress(String),
+    DeviceAddressInUse(String),
+    /// The product cannot be connected to the line of this address.
+    WrongMedium(String),
     /// The objects that share a group address must have the same size.
     SizeMismatch {
         object: String,
@@ -142,8 +149,21 @@ impl fmt::Display for Error {
             ),
             Self::NoDevices => write!(f, "this file does not contain the devices"),
             Self::OldFormat(schema) => {
-                write!(f, "links cannot be edited in this project format: {schema}")
+                write!(
+                    f,
+                    "devices cannot be edited in this project format: {schema}"
+                )
             }
+            Self::InvalidDeviceAddress(text) => {
+                write!(f, "not an individual address of a device: {text}")
+            }
+            Self::DeviceAddressInUse(address) => {
+                write!(f, "the project already uses the address {address}")
+            }
+            Self::WrongMedium(address) => write!(
+                f,
+                "the line of {address} has another bus medium than the product"
+            ),
             Self::SizeMismatch { object, group } => write!(
                 f,
                 "the object has {object}, but the group address is used with {group}"

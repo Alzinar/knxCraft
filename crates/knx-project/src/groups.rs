@@ -61,9 +61,10 @@ pub struct GroupAddresses {
     style: GroupAddressStyle,
     installation_id: String,
     last_used_puid: u32,
-    /// Highest numbers given to new ranges and addresses since opening.
+    /// Highest numbers given to new ranges, addresses and devices since opening.
     last_range: u32,
     last_group: u32,
+    last_device: u32,
 }
 
 impl GroupAddresses {
@@ -98,6 +99,7 @@ impl GroupAddresses {
             last_used_puid,
             last_range: 0,
             last_group: 0,
+            last_device: 0,
         };
         this.ranges()?;
         Ok(this)
@@ -426,15 +428,10 @@ impl GroupAddresses {
     /// Numbers that a link still mentions count as used. Otherwise a new group
     /// address could silently take over the links of a deleted one. Like ETS,
     /// this does not give out the number of a deleted element again.
-    fn new_ids(&mut self, kind: &str) -> Result<(String, u32), Error> {
+    pub(crate) fn new_ids(&mut self, kind: &str) -> Result<(String, u32), Error> {
         let short = format!("{kind}-");
         let prefix = format!("{}_{short}", self.installation_id);
-        let range = kind == "GR";
-        let mut last = if range {
-            self.last_range
-        } else {
-            self.last_group
-        };
+        let mut last = *self.last_number(kind);
         let mut puid = self.last_used_puid;
         self.doc.root.any(&mut |element| {
             for (name, value) in element.attributes().filter(|(name, _)| *name != "Name") {
@@ -452,15 +449,23 @@ impl GroupAddresses {
         });
         match (last.checked_add(1), puid.checked_add(1)) {
             (Some(number), Some(puid)) => {
-                if range {
-                    self.last_range = number;
-                } else {
-                    self.last_group = number;
-                }
+                *self.last_number(kind) = number;
                 Ok((format!("{prefix}{number}"), puid))
             }
             _ => Err(Error::IdsExhausted),
         }
+    }
+
+    fn last_number(&mut self, kind: &str) -> &mut u32 {
+        match kind {
+            "GR" => &mut self.last_range,
+            "DI" => &mut self.last_device,
+            _ => &mut self.last_group,
+        }
+    }
+
+    pub(crate) fn set_last_used_puid(&mut self, puid: u32) {
+        self.last_used_puid = puid;
     }
 
     fn list(&self) -> &Element {
@@ -504,7 +509,7 @@ impl GroupAddresses {
     }
 }
 
-fn check_name(name: &str) -> Result<(), Error> {
+pub(crate) fn check_name(name: &str) -> Result<(), Error> {
     let allowed = |c: char| {
         matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && c != '\u{fffe}' && c != '\u{ffff}')
     };
