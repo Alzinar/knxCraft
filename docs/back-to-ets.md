@@ -1,7 +1,5 @@
 # Switching back to ETS
 
-[Deutsche Fassung](zurueck-zu-ets.md)
-
 This guide shows how to continue a project in ETS after working on it in KnxCraft.
 
 > **As of December 2026, checked with ETS 6.4.1.** KnxCraft is still in development.
