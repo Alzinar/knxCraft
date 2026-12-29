@@ -2,6 +2,7 @@
 //!
 //! Standard output only carries messages of the protocol.
 
+mod groups;
 mod protocol;
 mod secret;
 mod tools;
