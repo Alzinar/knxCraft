@@ -19,6 +19,7 @@ mod program;
 mod rtf;
 mod script;
 mod structure;
+mod tables;
 mod values;
 mod xml;
 
@@ -38,6 +39,7 @@ pub use parameters::{Effects, ParameterEdit};
 pub use products::Product;
 pub use program::Parameter;
 pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind};
+pub use tables::Tables;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

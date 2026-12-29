@@ -346,7 +346,12 @@ fn edits_group_addresses_and_links() {
         linked["group_addresses"],
         json!(["1/2/4 Lock all", "1/2/3 Lock"])
     );
-    let hidden = client.call("set_parameter", lock("No")).unwrap();
+    // The links would be lost, so the user has to agree.
+    let refused = client.call("set_parameter", lock("No")).unwrap_err();
+    assert!(refused.contains("1/2/4 Lock all"), "{refused}");
+    let mut agreed = lock("No");
+    agreed["remove_links"] = json!(true);
+    let hidden = client.call("set_parameter", agreed).unwrap();
     assert_eq!(hidden["now_hidden"][0]["name"], "Lock value");
     assert_eq!(
         hidden["group_objects_now_hidden"][0]["group_addresses"],
@@ -354,6 +359,11 @@ fn edits_group_addresses_and_links() {
     );
     assert!(hidden["warning"].is_string());
     client.call("set_parameter", lock("Yes")).unwrap();
+    for group in ["1/2/4", "1/2/3"] {
+        client
+            .call("link_group_object", link("1", group, false))
+            .unwrap();
+    }
     let missing = client.call("link_group_object", link("1", "1/2/5", false));
     assert!(missing.unwrap_err().contains("does not exist"));
 
@@ -444,4 +454,48 @@ fn adds_a_device() {
         let refused = client.call("plan_programming", plan).unwrap_err();
         assert!(refused.contains("the device is new"), "{refused}");
     }
+}
+
+#[test]
+fn programs_links() {
+    let simulator = button();
+    let interface = json!({ "host": "127.0.0.1", "port": serve(&simulator).port() });
+    let mut client = Client::start();
+    let project = client.open("links.knxproj");
+    for (group, name) in [("1", "Lights"), ("1/2", "Upstairs"), ("1/2/3", "Hall")] {
+        let group = json!({ "project": project, "group": group, "name": name });
+        client.call("add_group_address", group).unwrap();
+    }
+    let link = json!({
+        "project": project, "address": "1.1.5", "object": "0", "group_address": "1/2/3"
+    });
+    client.call("link_group_object", link.clone()).unwrap();
+    let plan = json!({ "project": project, "address": "1.1.5", "interface": interface });
+    let program = |client: &mut Client| {
+        let planned = client.call("plan_programming", plan.clone()).unwrap();
+        let agreed = json!({ "plan": planned["plan"], "user_agreed": true });
+        client.call("program_device", agreed).unwrap();
+        planned
+    };
+    let planned = program(&mut client);
+    assert_eq!(planned["settings"], json!([]));
+    assert!(planned["warning"].is_string());
+    assert_eq!(
+        planned["group_objects"],
+        json!([{
+            "number": 0, "name": "Button", "function": "Switch",
+            "before": [], "after": ["1/2/3 Hall"]
+        }])
+    );
+    let memory = |address: usize, length: usize| {
+        lock(&simulator).device.memory[address..address + length].to_vec()
+    };
+    assert_eq!(memory(0x4000, 5), [2, 0x11, 0x05, 0x0A, 0x03]);
+    assert_eq!(memory(0x4201, 3), [1, 1, 0]);
+
+    // The next plan starts from what the device has now.
+    client.call("unlink_group_object", link).unwrap();
+    let planned = program(&mut client);
+    assert_eq!(planned["group_objects"][0]["before"], json!(["1/2/3 Hall"]));
+    assert_eq!((memory(0x4000, 1), memory(0x4201, 1)), (vec![1], vec![0]));
 }

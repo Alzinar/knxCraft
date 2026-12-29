@@ -28,7 +28,7 @@ pub struct Effects {
     pub shown: Vec<Parameter>,
     pub hidden: Vec<Parameter>,
     pub shown_objects: Vec<GroupObject>,
-    /// As they were before. Their links stay in the project.
+    /// As they were before. Their links are gone, as in ETS.
     pub hidden_objects: Vec<GroupObject>,
 }
 
@@ -69,6 +69,9 @@ impl ProjectFile {
     /// Changes a visible setting, and all others that the product calculates
     /// from it. `value` is the stored value or the text of a choice, in the
     /// product language `language`.
+    ///
+    /// Group objects that the change hides lose their links. ETS asks the user
+    /// before it does that, and the links do not come back with the setting.
     ///
     /// The device itself keeps the old value until it is programmed.
     pub fn set_parameter(
@@ -115,24 +118,50 @@ impl ProjectFile {
             parameter_id,
             &new,
         )?;
-        for (id, value) in changes {
-            self.groups_mut()
-                .store_parameter(device_id, &id, &value, &program)?;
+        let backup = self.groups().clone();
+        let store = || {
+            for (id, value) in changes {
+                self.groups_mut()
+                    .store_parameter(device_id, &id, &value, &program)?;
+            }
+            let after = self.device(device_id, language)?;
+            let effects = Effects::between(&device, &after, parameter_id);
+            for object in &effects.hidden_objects {
+                for link in &object.links {
+                    self.groups_mut()
+                        .remove_link(device_id, &object.id, &link.id)?;
+                }
+            }
+            Ok(effects)
+        };
+        match store() {
+            Ok(effects) => edit.effects = effects,
+            Err(error) => {
+                *self.groups_mut() = backup;
+                return Err(error);
+            }
         }
-        let after = self.device(device_id, language)?;
-        edit.effects = Effects::between(&device, &after, parameter_id);
         Ok(edit)
     }
 
     /// Notes that the device has all settings now, after programming it.
     pub fn set_parameters_loaded(&mut self, device_id: &str) -> Result<(), Error> {
+        self.set_loaded(device_id, "ParametersLoaded")
+    }
+
+    /// Notes that the device has all links now, after programming it.
+    pub fn set_links_loaded(&mut self, device_id: &str) -> Result<(), Error> {
+        self.set_loaded(device_id, "CommunicationPartLoaded")
+    }
+
+    fn set_loaded(&mut self, device_id: &str, part: &str) -> Result<(), Error> {
         let (root, _) = self.groups_mut().root_mut();
         let is_device =
             |e: &Element| e.name == "DeviceInstance" && e.attribute("Id") == Some(device_id);
         let (device, _) =
             find_mut(root, 0, &is_device).ok_or_else(|| Error::NotFound(device_id.to_owned()))?;
-        if device.attribute("ParametersLoaded").is_some() {
-            device.set_attribute("ParametersLoaded", "true", "");
+        if device.attribute(part).is_some() {
+            device.set_attribute(part, "true", "");
         }
         Ok(())
     }

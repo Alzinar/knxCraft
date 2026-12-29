@@ -1,7 +1,7 @@
 # The MCP server
 
-`knx-mcp` lets an AI assistant edit a KNX project and write changed settings to a
-device. Add it to the assistant as an MCP server with the transport `stdio`. It
+`knx-mcp` lets an AI assistant edit a KNX project and write changed settings and links
+to a device. Add it to the assistant as an MCP server with the transport `stdio`. It
 takes no arguments. For Claude Code:
 
 ```sh
@@ -72,8 +72,11 @@ connection, unless the user agrees to `skip_identity_check`.
 - Only devices of system type 0x0705 whose product has its own load procedure, and
   that are loaded already. The order of the telegrams was compared with a recording
   of ETS 6.4.1 for one push button: it is the same.
-- Programming writes only settings. It is refused if the edits show, hide or change group
-  objects of the device, their links, or a linked group address.
+- Changed links, and settings that show or hide group objects, are programmed too. In four
+  recordings of ETS 6.4.1 with one push button, KnxCraft sends the same telegrams. This has
+  only been tried with the simulator. It is refused for products with modules, for objects
+  with another priority than low or that read their value after a start, and if a hidden
+  object still has links.
 - A new device needs a product that the project has data for already. It exists only in the
   project: programming a device for the first time is not supported yet. This applies to every
   device whose application ETS has not loaded yet according to the project.
@@ -81,8 +84,8 @@ connection, unless the user agrees to `skip_identity_check`.
 - If a product calculates settings from others, `set_parameter` does the same. This follows
   the product data and was not compared with ETS. The change is refused if a script fails,
   or if the result would have to be rounded or is out of range.
-- A group object that a setting hides keeps its links in the project. Whether ETS does the
-  same is not known yet.
+- A group object that a setting hides loses its links, as in ETS. `set_parameter` refuses
+  this until the user has agreed to it.
 
 ## Recording what ETS sends
 

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::tools::{Arguments, Outcome, Server, find, text, tool};
 
 const NOT_PROGRAMMED: &str = "Only the project in memory has changed. The devices keep their old \
-    group addresses. Programming changed links is not supported yet.";
+    group addresses until they are programmed, each device with its own plan.";
 
 pub fn list() -> Vec<Value> {
     let project = json!({ "type": "string", "description": "Handle from open_project" });

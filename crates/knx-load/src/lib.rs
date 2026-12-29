@@ -1,4 +1,5 @@
-//! Writes changed settings to a device, as ETS does with "Program (partial)".
+//! Writes changed settings and links to a device, as ETS does with "Program
+//! (partial)".
 //!
 //! [`Job::read`] only reads. [`Job::program`] writes, and only if the device
 //! still has exactly the memory that the caller expects. So a caller can show
@@ -12,14 +13,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel, parse_address};
-use knx_project::{DeviceImage, SegmentKind};
+use knx_project::{DeviceImage, SegmentKind, Tables};
 
 const SYSTEM_TYPE: u16 = 0x0705;
 /// Key of devices that are not protected.
 const DEFAULT_KEY: u32 = 0xFFFF_FFFF;
 /// Load states of the application and of the second application.
 const LOAD_STATES: [u16; 2] = [0xB6EC, 0xB6ED];
-/// Load state machine of the application, which is also its object index.
+/// Load state machines, which are also the object indexes.
+const ADDRESSES: u8 = 1;
+const ASSOCIATIONS: u8 = 2;
 const APPLICATION: u8 = 3;
 
 const PID_LOAD_CONTROL: u8 = 5;
@@ -34,6 +37,11 @@ const VERIFY_MODE: u8 = 4;
 
 const START_LOADING: u8 = 1;
 const LOAD_COMPLETED: u8 = 2;
+const LOAD_CONTROL: u8 = 3;
+const UNLOAD: u8 = 4;
+/// Kinds of `LOAD_CONTROL`.
+const TASK_SEGMENT: u8 = 2;
+const UNLOADED: u8 = 0;
 const LOADED: u8 = 1;
 const LOADING: u8 = 2;
 
@@ -60,6 +68,9 @@ pub enum Error {
     /// Programming failed after writing had started. The device does not work
     /// until it is programmed again. The same job can be repeated.
     Incomplete(Box<Error>),
+    /// Everything was written, but the device could not be read again. The same
+    /// job can be repeated.
+    NotChecked(Box<Error>),
     Bus(knx_ip::Error),
 }
 
@@ -86,6 +97,11 @@ impl fmt::Display for Error {
             Self::Incomplete(error) => write!(
                 f,
                 "programming was interrupted, repeat it because the device does not work now: {error}"
+            ),
+            Self::NotChecked(error) => write!(
+                f,
+                "the device was written and restarted, but it could not be checked, so repeat it: \
+                 {error}"
             ),
             Self::Bus(error) => write!(f, "{error}"),
         }
@@ -115,7 +131,26 @@ pub struct Change {
     pub after: u8,
 }
 
-/// What is needed to bring the settings of one device into its memory.
+/// A part of the memory that a job is about.
+#[derive(Debug, Clone)]
+struct Area {
+    /// Load state machine that the memory belongs to.
+    machine: u8,
+    block: Block,
+    /// Which bytes the job writes.
+    is_written: Vec<bool>,
+}
+
+/// What a job for links needs besides the memory.
+#[derive(Debug, Clone)]
+struct Links {
+    tables: Tables,
+    /// Load state machine, and what reserves the memory of its table and names
+    /// the application.
+    controls: [(u8, [u8; 10], [u8; 10]); 2],
+}
+
+/// What is needed to bring the settings or links of one device into its memory.
 #[derive(Debug, Clone)]
 pub struct Job {
     address: u16,
@@ -125,11 +160,35 @@ pub struct Job {
     /// Properties that the product wants to have checked: object, property and
     /// value.
     checks: Vec<(u8, u8, Vec<u8>)>,
-    /// Memory with settings, and which bytes belong to them.
-    segments: Vec<(Block, Vec<bool>)>,
+    /// In the order of the telegrams.
+    areas: Vec<Area>,
+    links: Option<Links>,
+}
+
+impl Area {
+    fn writes(&self) -> Vec<Block> {
+        let mut found = Vec::new();
+        let mut index = 0;
+        while index < self.block.data.len() {
+            let length = self.is_written[index..]
+                .iter()
+                .take(BLOCK)
+                .take_while(|is| **is)
+                .count();
+            if length > 0 {
+                found.push(Block {
+                    address: self.block.address + index as u16,
+                    data: self.block.data[index..index + length].to_vec(),
+                });
+            }
+            index += length.max(1);
+        }
+        found
+    }
 }
 
 impl Job {
+    /// A job for the settings.
     pub fn new(image: &DeviceImage) -> Result<Self, Error> {
         let unsupported = |what: String| Err(Error::Unsupported(what));
         if image.mask_version != SYSTEM_TYPE {
@@ -162,7 +221,7 @@ impl Job {
             }
         }
 
-        let mut segments = Vec::new();
+        let mut areas = Vec::new();
         for segment in &image.segments {
             if segment.settings.iter().all(|mask| *mask == 0) {
                 continue;
@@ -184,15 +243,16 @@ impl Job {
             if end > 0x1_0000 || !image.load_steps.iter().any(is_loaded) {
                 return unsupported(segment.id.clone());
             }
-            segments.push((
-                Block {
+            areas.push(Area {
+                machine: APPLICATION,
+                block: Block {
                     address: start as u16,
                     data: segment.data.clone(),
                 },
-                segment.settings.iter().map(|mask| *mask != 0).collect(),
-            ));
+                is_written: segment.settings.iter().map(|mask| *mask != 0).collect(),
+            });
         }
-        if segments.is_empty() {
+        if areas.is_empty() {
             return unsupported("no settings in memory".to_owned());
         }
 
@@ -203,34 +263,172 @@ impl Job {
             manufacturer: image.manufacturer,
             application: [m1, m2, n1, n2, image.application_version],
             checks,
-            segments,
+            areas,
+            links: None,
         })
+    }
+
+    /// A job for the group objects and their links, and for the settings too if
+    /// `with_settings` is set.
+    ///
+    /// The tables of the device have different lengths before and after. `other`
+    /// is the other state, so that a job for each of them is about the same part
+    /// of the memory.
+    pub fn with_links(
+        image: &DeviceImage,
+        other: &DeviceImage,
+        with_settings: bool,
+    ) -> Result<Self, Error> {
+        let unsupported = |what: &str| Error::Unsupported(what.to_owned());
+        let tables = |image: &DeviceImage| image.tables.clone().map_err(Error::Unsupported);
+        let mut job = Self::new(image)?;
+        let (own, other) = (tables(image)?, tables(other)?);
+        // Partial downloads were only recorded with products that load like this.
+        let known = |(name, _): &(String, _)| {
+            matches!(
+                name.as_str(),
+                "LdCtrlConnect"
+                    | "LdCtrlCompareProp"
+                    | "LdCtrlUnload"
+                    | "LdCtrlLoad"
+                    | "LdCtrlAbsSegment"
+                    | "LdCtrlTaskSegment"
+                    | "LdCtrlLoadCompleted"
+                    | "LdCtrlRestart"
+                    | "LdCtrlDisconnect"
+            )
+        };
+        if let Some((name, _)) = image.load_steps.iter().find(|step| !known(step)) {
+            return Err(unsupported(&format!("links with the load step {name}")));
+        }
+        let control = |machine: u8, table: u16, length: usize| {
+            job.controls(image, machine, table, length)
+                .ok_or_else(|| unsupported("the memory for the links"))
+        };
+        let addresses = |tables: &Tables| {
+            let count = tables.addresses.len() as u8 + 1;
+            // The address of the device itself is not written.
+            let raw = tables.addresses.iter().flat_map(|raw| raw.to_be_bytes());
+            [count, 0, 0].into_iter().chain(raw).collect::<Vec<u8>>()
+        };
+        let associations = |tables: &Tables| {
+            let pairs = tables.associations.iter().flat_map(|(a, o)| [*a, *o]);
+            let count = tables.associations.len() as u8;
+            [count].into_iter().chain(pairs).collect::<Vec<u8>>()
+        };
+        let area = |machine: u8, address: u16, mut data: Vec<u8>, other: Vec<u8>| {
+            let mut is_written = vec![true; data.len()];
+            let length = data.len().max(other.len());
+            data.resize(length, 0);
+            is_written.resize(length, false);
+            Area {
+                machine,
+                block: Block { address, data },
+                is_written,
+            }
+        };
+        let mut areas = vec![
+            area(
+                ADDRESSES,
+                own.addresses_at,
+                addresses(&own),
+                addresses(&other),
+            ),
+            area(
+                ASSOCIATIONS,
+                own.associations_at,
+                associations(&own),
+                associations(&other),
+            ),
+            area(
+                APPLICATION,
+                own.objects_at,
+                own.objects.clone(),
+                other.objects,
+            ),
+        ];
+        areas[0].is_written[1..3].fill(false);
+        let controls = [
+            control(ADDRESSES, own.addresses_at, areas[0].block.data.len())?,
+            control(ASSOCIATIONS, own.associations_at, areas[1].block.data.len())?,
+        ];
+        if with_settings {
+            areas.append(&mut job.areas);
+        }
+        job.areas = areas;
+        job.links = Some(Links {
+            tables: own,
+            controls,
+        });
+        Ok(job)
+    }
+
+    /// What the product says about the memory of a table.
+    fn controls(
+        &self,
+        image: &DeviceImage,
+        machine: u8,
+        table: u16,
+        length: usize,
+    ) -> Option<(u8, [u8; 10], [u8; 10])> {
+        let number = |attributes: &[(String, String)], name: &str| -> Option<u16> {
+            let found = attributes.iter().find(|(n, _)| n == name);
+            found.and_then(|(_, v)| v.parse().ok())
+        };
+        let steps = |name: &'static str| {
+            let steps = image.load_steps.iter().filter(move |(n, _)| n == name);
+            let attributes = steps.map(|(_, attributes)| attributes);
+            attributes.filter(move |a| number(a, "LsmIdx") == Some(machine.into()))
+        };
+        let mut segments = steps("LdCtrlAbsSegment");
+        let mut tasks = steps("LdCtrlTaskSegment");
+        let (segment, task) = (segments.next()?, tasks.next()?);
+        if segments.next().is_some() || tasks.next().is_some() {
+            return None;
+        }
+        let byte = |name| number(segment, name).and_then(|v| u8::try_from(v).ok());
+        let size = number(segment, "Size")?;
+        if number(segment, "Address")? != table || usize::from(size) < length {
+            return None;
+        }
+        let [a1, a2] = table.to_be_bytes();
+        let [s1, s2] = size.to_be_bytes();
+        let reserve = [
+            LOAD_CONTROL,
+            byte("SegType")?,
+            a1,
+            a2,
+            s1,
+            s2,
+            byte("Access")?,
+            byte("MemType")?,
+            byte("SegFlags")?,
+            0,
+        ];
+        let [t1, t2] = number(task, "Address")?.to_be_bytes();
+        let [m1, m2, n1, n2, version] = self.application;
+        let name = [
+            LOAD_CONTROL,
+            TASK_SEGMENT,
+            t1,
+            t2,
+            0,
+            m1,
+            m2,
+            n1,
+            n2,
+            version,
+        ];
+        Some((machine, reserve, name))
     }
 
     /// The memory that this job writes, in the order of the telegrams.
     pub fn writes(&self) -> Vec<Block> {
-        let mut found = Vec::new();
-        for (block, is_setting) in &self.segments {
-            let mut index = 0;
-            while index < block.data.len() {
-                let length = is_setting[index..]
-                    .iter()
-                    .take(BLOCK)
-                    .take_while(|is| **is)
-                    .count();
-                if length > 0 {
-                    found.push(Block {
-                        address: block.address + index as u16,
-                        data: block.data[index..index + length].to_vec(),
-                    });
-                }
-                index += length.max(1);
-            }
-        }
-        found
+        self.areas.iter().flat_map(Area::writes).collect()
     }
 
-    /// What the settings memory holds after the job, if it holds `memory` now.
+    /// What the memory from [`Job::read`] holds after the job, if it is `memory`
+    /// now.
     pub fn result(&self, memory: &[Block]) -> Vec<Block> {
         let mut result = memory.to_vec();
         for write in self.writes() {
@@ -252,41 +450,87 @@ impl Job {
         differences(memory, &self.result(memory))
     }
 
-    /// Checks that it is the right device and reads its settings memory.
-    /// Nothing in the device can change.
+    /// The bytes that show that the device was not programmed with the state of
+    /// this job. Other than in [`Job::changes`], forms of the tables that mean
+    /// the same do not count.
+    pub fn unexpected(&self, memory: &[Block]) -> Vec<Change> {
+        let mut found = self.changes(memory);
+        let Some(Links { tables, .. }) = &self.links else {
+            return found;
+        };
+        // A full download leaves the number of objects of the product.
+        found.retain(|change| {
+            (change.address, change.before) != (tables.objects_at, tables.product_objects)
+        });
+        let associations = memory.iter().find(|b| b.address == tables.associations_at);
+        if let Some(block) = associations
+            && means_same(&block.data, &tables.associations)
+        {
+            let start = usize::from(block.address);
+            let range = start..start + block.data.len();
+            found.retain(|change| !range.contains(&usize::from(change.address)));
+        }
+        found
+    }
+
+    /// Checks that it is the right device and reads the memory that the job is
+    /// about. Nothing in the device can change.
     pub fn read(&self, tunnel: &mut Tunnel) -> Result<Vec<Block>, Error> {
         let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
         let state = self.identify(&mut device)?;
         if state != LOADED {
             return Err(Error::NotLoaded(state));
         }
+        if let Some(state) = self.states_of_tables(&mut device)?.find(|s| *s != LOADED) {
+            return Err(Error::NotLoaded(state));
+        }
         self.read_memory(&mut device)
     }
 
-    fn read_memory(&self, device: &mut Device) -> Result<Vec<Block>, Error> {
-        let read = |(block, _): &(Block, Vec<bool>)| {
-            Ok(Block {
-                address: block.address,
-                data: device.read_memory(block.address, block.data.len())?,
-            })
-        };
-        self.segments.iter().map(read).collect()
+    /// Load states of the tables that the job writes.
+    fn states_of_tables(
+        &self,
+        device: &mut Device,
+    ) -> Result<impl Iterator<Item = u8> + use<>, Error> {
+        let mut found = Vec::new();
+        for (machine, ..) in self.links.iter().flat_map(|links| &links.controls) {
+            found.extend(device.read_property(*machine, PID_LOAD_CONTROL, 1)?);
+        }
+        Ok(found.into_iter())
     }
 
-    /// Writes the settings, restarts the device and reads the memory again.
+    fn read_memory(&self, device: &mut Device) -> Result<Vec<Block>, Error> {
+        let read = |area: &Area| {
+            Ok(Block {
+                address: area.block.address,
+                data: device.read_memory(area.block.address, area.block.data.len())?,
+            })
+        };
+        self.areas.iter().map(read).collect()
+    }
+
+    /// Writes the memory, restarts the device and reads the memory again.
     ///
     /// `expected` is the result of [`Job::read`] that the changes were
     /// calculated from. If the device has other memory now, nothing is written.
-    /// After [`Error::Incomplete`], call it again with the same `expected`.
-    pub fn program(&self, tunnel: &mut Tunnel, expected: &[Block]) -> Result<Vec<Block>, Error> {
-        self.check_memory(tunnel, expected)?;
+    ///
+    /// `started` is false at first. This sets it as soon as the device may have
+    /// changed. After [`Error::Incomplete`] and [`Error::NotChecked`], call it
+    /// again with the same `expected` and `started`. Then each byte may have its
+    /// old or its new content.
+    pub fn program(
+        &self,
+        tunnel: &mut Tunnel,
+        expected: &[Block],
+        started: &mut bool,
+    ) -> Result<Vec<Block>, Error> {
+        self.check_memory(tunnel, expected, *started)?;
         let mut attempt = 1;
         loop {
-            let mut started = false;
-            match self.write(tunnel, &mut started) {
+            match self.write(tunnel, started) {
                 Ok(()) => break,
-                Err(Error::Bus(_)) if attempt < ATTEMPTS => attempt += 1,
-                Err(error) if started || attempt > 1 => {
+                Err(Error::Bus(_)) if attempt < ATTEMPTS && tunnel.is_alive() => attempt += 1,
+                Err(error) if *started => {
                     return Err(Error::Incomplete(error.into()));
                 }
                 Err(error) => return Err(error),
@@ -297,15 +541,24 @@ impl Job {
             thread::sleep(Duration::from_secs(1));
             match self.read(tunnel) {
                 // The device may still be starting.
-                Err(Error::Bus(_) | Error::NotLoaded(_)) if Instant::now() < end => {}
-                result => return result,
+                Err(Error::Bus(_) | Error::NotLoaded(_))
+                    if Instant::now() < end && tunnel.is_alive() => {}
+                Err(error) => return Err(Error::NotChecked(error.into())),
+                Ok(memory) => return Ok(memory),
             }
         }
     }
 
-    fn check_memory(&self, tunnel: &mut Tunnel, expected: &[Block]) -> Result<(), Error> {
+    fn check_memory(
+        &self,
+        tunnel: &mut Tunnel,
+        expected: &[Block],
+        started: bool,
+    ) -> Result<(), Error> {
         let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
         let state = self.identify(&mut device)?;
+        let is_interrupted =
+            started || state == LOADING || self.states_of_tables(&mut device)?.any(|s| s != LOADED);
         let memory = self.read_memory(&mut device)?;
         if state != LOADED && state != LOADING {
             return Err(Error::NotLoaded(state));
@@ -317,7 +570,7 @@ impl Job {
                 return Err(Error::MemoryChanged(block.address));
             };
             for (offset, byte) in block.data.iter().enumerate() {
-                let is_new = state == LOADING && new.data.get(offset) == Some(byte);
+                let is_new = is_interrupted && new.data.get(offset) == Some(byte);
                 if old.address != block.address || old.data.get(offset) != Some(byte) && !is_new {
                     return Err(Error::MemoryChanged(block.address + offset as u16));
                 }
@@ -334,15 +587,37 @@ impl Job {
             return Err(Error::NotLoaded(state));
         }
         *started = true;
-        load_event(&mut device, START_LOADING, LOADING)?;
-        let control = device.read_property(0, PID_DEVICE_CONTROL, 1)?;
-        let control = control.first().copied().unwrap_or(0) | VERIFY_MODE;
-        device.write_property(0, PID_DEVICE_CONTROL, 1, &[control])?;
-        for block in self.writes() {
-            device.write_memory_verified(block.address, &block.data)?;
+        if let Some(links) = &self.links {
+            for (machine, ..) in &links.controls {
+                load_event(&mut device, *machine, UNLOAD, UNLOADED)?;
+            }
+            for (index, (machine, reserve, name)) in links.controls.iter().enumerate() {
+                load_event(&mut device, *machine, START_LOADING, LOADING)?;
+                load_control(&mut device, *machine, reserve, LOADING)?;
+                if index == 0 {
+                    set_verify_mode(&mut device)?;
+                }
+                self.write_areas(&mut device, *machine)?;
+                load_control(&mut device, *machine, name, LOADING)?;
+                load_event(&mut device, *machine, LOAD_COMPLETED, LOADED)?;
+            }
         }
-        load_event(&mut device, LOAD_COMPLETED, LOADED)?;
+        load_event(&mut device, APPLICATION, START_LOADING, LOADING)?;
+        if self.links.is_none() {
+            set_verify_mode(&mut device)?;
+        }
+        self.write_areas(&mut device, APPLICATION)?;
+        load_event(&mut device, APPLICATION, LOAD_COMPLETED, LOADED)?;
         device.restart()?;
+        Ok(())
+    }
+
+    fn write_areas(&self, device: &mut Device, machine: u8) -> Result<(), Error> {
+        for area in self.areas.iter().filter(|area| area.machine == machine) {
+            for block in area.writes() {
+                device.write_memory_verified(block.address, &block.data)?;
+            }
+        }
         Ok(())
     }
 
@@ -411,14 +686,52 @@ fn without_padding<'a>(expected: &'a [u8], object: u8, property: u8, found: &[u8
     }
 }
 
-fn load_event(device: &mut Device, event: u8, expected: u8) -> Result<(), Error> {
+fn load_event(device: &mut Device, machine: u8, event: u8, expected: u8) -> Result<(), Error> {
     let mut value = [0; 10];
     value[0] = event;
-    let state = device.write_property(APPLICATION, PID_LOAD_CONTROL, 1, &value)?;
+    load_control(device, machine, &value, expected)
+}
+
+fn load_control(
+    device: &mut Device,
+    machine: u8,
+    value: &[u8; 10],
+    expected: u8,
+) -> Result<(), Error> {
+    let state = device.write_property(machine, PID_LOAD_CONTROL, 1, value)?;
     if state != [expected] {
         return Err(Error::NotLoaded(state.first().copied().unwrap_or(0)));
     }
     Ok(())
+}
+
+fn set_verify_mode(device: &mut Device) -> Result<(), Error> {
+    let control = device.read_property(0, PID_DEVICE_CONTROL, 1)?;
+    let control = control.first().copied().unwrap_or(0) | VERIFY_MODE;
+    device.write_property(0, PID_DEVICE_CONTROL, 1, &[control])?;
+    Ok(())
+}
+
+/// Whether a table in memory has the same associations, and the same first one
+/// for each object. The order of the others does not matter to the device.
+fn means_same(table: &[u8], associations: &[(u8, u8)]) -> bool {
+    let Some((count, pairs)) = table.split_first() else {
+        return false;
+    };
+    let Some(pairs) = pairs.get(..2 * usize::from(*count)) else {
+        return false;
+    };
+    let found: Vec<(u8, u8)> = pairs.as_chunks().0.iter().map(|[a, o]| (*a, *o)).collect();
+    let sorted = |list: &[(u8, u8)]| {
+        let mut list = list.to_vec();
+        list.sort_unstable();
+        list
+    };
+    let sends_to = |list: &[(u8, u8)], object: u8| list.iter().find(|(_, o)| *o == object).copied();
+    sorted(&found) == sorted(associations)
+        && found
+            .iter()
+            .all(|(_, object)| sends_to(&found, *object) == sends_to(associations, *object))
 }
 
 /// The bytes that differ between two states of the same memory.
