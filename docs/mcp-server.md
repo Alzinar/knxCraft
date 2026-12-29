@@ -82,14 +82,16 @@ connection, unless the user agrees to `skip_identity_check`.
 - A new device needs a product that the project has data for already.
 - A device whose application ETS has not loaded yet according to the project is loaded with
   `plan_commissioning` and `commission_device`. The device has to be empty: one with another
-  address or another application is refused. Only one device may be in programming mode. In
+  address or another application is refused. Only one device may be in programming mode:
+  look at the programming LEDs, because two new devices may look like one on the bus. A
+  device of another product is noticed after it has got the address, and keeps it. In
   recordings of ETS 6.4.1 with one push button, the telegrams that change the device are the
   same, for the address and for the full download. This has only been tried with the
   simulator.
 - No devices with KNX Data Secure or with a BCU key.
 - If a product calculates settings from others, `set_parameter` does the same. This follows
-  the product data and was compared with ETS for one change of one push button only. The change is refused if a script fails,
-  or if the result would have to be rounded or is out of range.
+  the product data and was compared with ETS for one change of one push button only. The
+  change is refused if a script fails, or if the result would have to be rounded or is out of range.
 - A group object that a setting hides loses its links, as in ETS. `set_parameter` refuses
   this until the user has agreed to it.
 

@@ -102,8 +102,9 @@ impl Server {
             "address": if has_address {
                 "An empty device of this kind has the address already."
             } else {
-                "The address is free. The only device in programming mode gets it. Whether it is \
-                 the right product is checked after that, before anything is loaded."
+                "The address is free, and the device in programming mode gets it. Whether it is \
+                 the right product is checked after that, before anything is loaded. A wrong \
+                 device keeps the address. To correct that, give it another address with ETS."
             },
             "bytes_written": writes.iter().map(|block| block.data.len()).sum::<usize>(),
             "note": "Nothing was written. The device restarts at the end.",
@@ -117,6 +118,13 @@ impl Server {
             download,
             interface,
         };
+        if !has_address {
+            answer["check_first"] = json!(
+                "Tell the user to press the programming button of this one device only, and to \
+                 make sure that no other programming LED is on. Two new devices may look like one \
+                 on the bus, and then both would get the address."
+            );
+        }
         let handle = self.handle("commissioning");
         self.commissionings.insert(handle.clone(), plan);
         answer["plan"] = json!(handle);

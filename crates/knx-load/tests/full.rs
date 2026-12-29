@@ -224,3 +224,13 @@ fn a_lost_connection_can_be_repeated_everywhere() {
     let is_expected = |(error, expected): (&String, &str)| error.starts_with(expected);
     assert!(errors.iter().zip(expected).all(is_expected), "{errors:?}");
 }
+
+#[test]
+fn tables_at_the_same_place_are_refused() {
+    let project = ProjectFile::from_bytes(common::project_archive()).unwrap();
+    let mut image = project.device_image("P-0002-0_DI-1").unwrap();
+    let tables = image.tables.as_mut().unwrap();
+    tables.objects_at = tables.addresses_at;
+    let result = FullDownload::new(&image);
+    assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+}
