@@ -528,7 +528,7 @@ fn commissions_a_device() {
     assert!(missing.contains("programming mode"), "{missing}");
     lock(&simulator).device.programming_mode = true;
     let old = client.call("plan_commissioning", plan.clone()).unwrap();
-    assert!(old["warning"].is_string());
+    assert!(old["warning"].is_string() && old["check_first"].is_string());
     let agreed = |planned: &Value| json!({ "plan": planned["plan"], "user_agreed": true });
     let brighter = |value: &str| json!({ "project": project, "address": "1.1.7", "parameter": "P-2_R-2", "value": value });
     client.call("set_parameter", brighter("5")).unwrap();

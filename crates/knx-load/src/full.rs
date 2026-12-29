@@ -96,7 +96,11 @@ impl FullDownload {
                     }
                     if start == tables.objects_at {
                         // Here ETS keeps the number of objects of the product.
-                        data[1..tables.objects.len()].copy_from_slice(&tables.objects[1..]);
+                        let target = data.get_mut(1..tables.objects.len());
+                        let target = target.filter(|_| machine == APPLICATION);
+                        target
+                            .ok_or_else(invalid)?
+                            .copy_from_slice(&tables.objects[1..]);
                     }
                     let mut is_written = vec![true; data.len()];
                     if machine == ADDRESSES {
