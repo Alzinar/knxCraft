@@ -28,6 +28,8 @@ const PID_MANUFACTURER: u8 = 12;
 const PID_PROGRAM_VERSION: u8 = 13;
 const PID_DEVICE_CONTROL: u8 = 14;
 const PID_MAX_APDU: u8 = 56;
+const PID_HARDWARE_TYPE: u8 = 78;
+const HARDWARE_TYPE_SIZE: usize = 6;
 const VERIFY_MODE: u8 = 4;
 
 const START_LOADING: u8 = 1;
@@ -383,10 +385,29 @@ impl Job {
             // ETS compares once for itself and once for the load procedure.
             for _ in 0..2 {
                 let found = device.read_property(*object, *property, 1)?;
-                same("the hardware", value, &found)?;
+                same(
+                    "the hardware",
+                    without_padding(value, *object, *property, &found),
+                    &found,
+                )?;
             }
         }
         Ok(state)
+    }
+}
+
+/// The hardware type has 6 bytes. Products may fill the expected value up with
+/// zeros, which the device does not send.
+fn without_padding<'a>(expected: &'a [u8], object: u8, property: u8, found: &[u8]) -> &'a [u8] {
+    match expected.split_at_checked(HARDWARE_TYPE_SIZE) {
+        Some((value, padding))
+            if (object, property) == (0, PID_HARDWARE_TYPE)
+                && found.len() == HARDWARE_TYPE_SIZE
+                && padding.iter().all(|b| *b == 0) =>
+        {
+            value
+        }
+        _ => expected,
     }
 }
 
@@ -425,4 +446,21 @@ fn parse_hex(text: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_zeros_after_the_hardware_type_are_padding() {
+        let padded = [0, 0, 0, 0, 0x0A, 1, 0, 0];
+        let found = &padded[..6];
+        assert_eq!(without_padding(&padded, 0, 78, found), found);
+        // Other content, another property or a short answer still differ.
+        let longer = [0, 0, 0, 0, 0x0A, 1, 0, 2];
+        assert_eq!(without_padding(&longer, 0, 78, found), longer);
+        assert_eq!(without_padding(&padded, 0, 12, found), padded);
+        assert_eq!(without_padding(&padded, 0, 78, &found[..5]), padded);
+    }
 }
