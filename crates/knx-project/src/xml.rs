@@ -279,6 +279,20 @@ pub(crate) struct Document {
 }
 
 impl Document {
+    /// A new document in the form that ETS uses for the files it exports.
+    pub fn new(root: Element) -> Self {
+        Self {
+            prolog: format!(
+                "{BOM}<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\r\n"
+            ),
+            root,
+            epilog: String::new(),
+            layout: Layout {
+                newline: Some("\r\n"),
+            },
+        }
+    }
+
     pub fn parse(source: &str) -> Result<Self, Error> {
         let bom_length = if source.starts_with(BOM) {
             BOM.len_utf8()

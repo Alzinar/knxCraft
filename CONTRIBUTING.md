@@ -4,7 +4,7 @@ This guide explains what is needed so that a KNX device can be used in KnxCraft.
 It is written for people and for AI agents. Both follow the same steps.
 
 > **Status: first version, December 2026.** The code can read and
-> edit group addresses so far. The KNX facts below can be used today. Steps that depend on
+> edit group addresses, and read devices with their settings. The KNX facts below can be used today. Steps that depend on
 > KnxCraft code are marked **OPEN**. Do not guess an answer to an **OPEN** point:
 > raise it in an issue. Whoever settles one updates this file in the same pull
 > request.
@@ -36,7 +36,8 @@ then, and do not add a special case for one device.
 | Later | Diagnostics and bus monitors |
 
 Every crate has its own folder in `crates/`. `knx-project` holds the project data
-and its editing rules, without user interface or network. Before a pull request, run
+and its editing rules, without user interface or network. `knx-report` writes the device
+settings as an HTML page. Before a pull request, run
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`.
 
 **OPEN:**
@@ -75,7 +76,14 @@ A project carries a copy of the product data of every device used in it.
 - An exported project contains the name and licence number of the ETS user in
   `P-xxxx.certificate`. Do not commit or share exports.
 
-**OPEN:** how an edited project gets back into ETS.
+A project is taken over from ETS once and then edited only in KnxCraft. The way back
+is `GroupAddresses::to_ets_import`: it writes the group addresses to an XML file for
+"Import group addresses" in ETS, which needs no signature. Tested with ETS 6.4.1:
+
+- ETS adds new groups and replaces the data of existing addresses, which keep their IDs.
+  It does not delete addresses that are missing in the file.
+- ETS keeps only the first of several datapoint types.
+- Devices, parameters, links, comments and security keys are not transferred.
 
 ### 3.2 The application program
 

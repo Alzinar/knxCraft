@@ -16,6 +16,15 @@ const ADD_AFTER_DELETE: &str = include_str!("fixtures/ets-store-08-add-after-del
 /// `P-04EE/0.xml` from the project that ETS exported afterwards.
 const EXPORT: &str = include_str!("fixtures/ets-export-0.xml");
 
+/// Store file with a description, a central address and security settings, and
+/// the file that ETS wrote for it with "Export group addresses".
+const DETAILS: &str = include_str!("fixtures/ets-store-09-details.xml");
+const GROUP_EXPORT: &str = include_str!("fixtures/ets-group-export.xml");
+
+/// Store file after ETS imported a file from KnxCraft, and what ETS exported then.
+const IMPORTED: &str = include_str!("fixtures/ets-store-10-after-import.xml");
+const IMPORTED_EXPORT: &str = include_str!("fixtures/ets-group-export-after-import.xml");
+
 fn open(xml: &str, last_used_puid: u32) -> GroupAddresses {
     GroupAddresses::open(xml, "P-04EE-0", STYLE, last_used_puid).unwrap()
 }
@@ -90,4 +99,36 @@ fn edits_an_exported_project_without_other_changes() {
         .find(|line| line.contains("GA-5"))
         .unwrap();
     assert_eq!(groups.to_xml(), EXPORT.replace(line, ""));
+}
+
+#[test]
+fn exports_group_addresses_like_ets() {
+    assert_eq!(open(DETAILS, 17).to_ets_import().unwrap(), GROUP_EXPORT);
+    assert_eq!(open(IMPORTED, 22).to_ets_import().unwrap(), IMPORTED_EXPORT);
+}
+
+#[test]
+fn separates_datapoint_types_with_commas() {
+    let source = DETAILS.replace("\"DPST-1-1\"", "\"DPST-1-1 DPST-1-8\"");
+    let xml = open(&source, 17).to_ets_import().unwrap();
+    assert!(xml.contains("DPTs=\"DPST-1-1,DPST-1-8\""));
+}
+
+#[test]
+fn the_group_export_leaves_out_keys_and_comments() {
+    let source = DETAILS.replace("Central=\"true\"", "Key=\"SECRET\" Comment=\"NOTE\"");
+    assert_ne!(source, DETAILS);
+    let xml = open(&source, 17).to_ets_import().unwrap();
+    assert!(!xml.contains("SECRET") && !xml.contains("NOTE"));
+}
+
+#[test]
+fn exports_addresses_in_the_style_of_the_project() {
+    for (style, expected) in [
+        (GroupAddressStyle::TwoLevel, "Address=\"0/265\""),
+        (GroupAddressStyle::Free, "Address=\"265\""),
+    ] {
+        let groups = GroupAddresses::open(DETAILS, "P-04EE-0", style, 17).unwrap();
+        assert!(groups.to_ets_import().unwrap().contains(expected));
+    }
 }
