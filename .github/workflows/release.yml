@@ -27,8 +27,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # GitHub often has no free Apple silicon Mac. An Intel Mac builds for both, but
+          # the tests then run on Intel only.
           - name: macos-universal
-            runner: macos-latest
+            runner: macos-26-intel
             targets: aarch64-apple-darwin x86_64-apple-darwin
           - name: windows-x64
             runner: windows-latest
