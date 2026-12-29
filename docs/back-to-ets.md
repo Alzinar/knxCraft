@@ -59,7 +59,7 @@ An existing file is not overwritten.
 3. Choose **Import group addresses** and open `group-addresses.xml`.
 
 ETS matches by address, not by name. It adds new addresses and overwrites the data of
-existing ones.
+existing ones. Links between devices and addresses stay, even if an address has a new name.
 
 ### 4. Tidy up the group addresses
 
@@ -107,14 +107,13 @@ the group objects. An existing file with the same name is replaced.
 
 ## Still open
 
-- It has not been checked whether links to devices survive the import of group
-  addresses. ETS keeps the internal IDs of the addresses, but the test project had no
-  devices.
 - The import was checked with three-level group addresses only.
 - Importing the unchanged original file again was not checked separately.
-- The page for step 5 was compared with projects saved by ETS 4 and ETS 5.7, not yet with
-  one from ETS 6 that contains devices. It showed the same group objects as ETS on all
-  seven devices. The parameters were not compared with the ETS screen.
+- The page for step 5 was compared with projects saved by ETS 4 and ETS 5.7. It showed the
+  same group objects as ETS on all seven devices. For ETS 6, only the group objects of one
+  switch actuator were compared, and they match. The parameters were not compared with the
+  ETS screen.
 - Values that a product calculates with a script are shown as ETS last saved them.
 - Times in packed units are shown as stored, followed by "(ETS)".
-- KnxCraft cannot change or program devices yet. Until then, step 5 does not apply.
+- In devices, KnxCraft can only change the links so far, not the parameters, and it cannot
+  program devices. Until then, step 5 only concerns links.

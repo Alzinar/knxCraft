@@ -1,0 +1,137 @@
+name: Release
+
+# Creates a draft release: by hand with "Run workflow", or by pushing a tag such as v0.1.0.
+# Pull requests that change the release build only build and test, without a release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", ".github/release/**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GitHub often has no free Apple silicon Mac. An Intel Mac builds for both, but
+          # the tests then run on Intel only.
+          - name: macos-universal
+            runner: macos-26-intel
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          - name: windows-x64
+            runner: windows-latest
+            targets: x86_64-pc-windows-msvc
+          - name: linux-x64
+            runner: ubuntu-latest
+            targets: x86_64-unknown-linux-gnu
+    env:
+      TARGETS: ${{ matrix.targets }}
+      NAME: ${{ matrix.name }}
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add $TARGETS
+
+      - name: Determine version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "knx-report") | .version' | tr -d '\r')
+            tag="v$version-build.$GITHUB_RUN_NUMBER"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: |
+          for target in $TARGETS; do
+            cargo build --release --locked --target "$target" -p knx-report
+            cargo build --release --locked --target "$target" -p knx-project --example export_groups
+          done
+
+      - name: Package
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          folder="knxcraft-$TAG-$NAME"
+          mkdir -p "$folder" dist
+          for tool in knx-report examples/export_groups; do
+            case "$RUNNER_OS" in
+              macOS)
+                output="$folder/$(basename "$tool")"
+                inputs=()
+                for target in $TARGETS; do inputs+=("target/$target/release/$tool"); done
+                lipo -create "${inputs[@]}" -output "$output"
+                # Apple silicon refuses to run programs without a signature
+                codesign --force --sign - "$output"
+                lipo "$output" -verify_arch arm64 x86_64
+                codesign --verify --strict "$output"
+                ;;
+              Windows) cp "target/$TARGETS/release/$tool.exe" "$folder/" ;;
+              *) cp "target/$TARGETS/release/$tool" "$folder/" ;;
+            esac
+          done
+          cp LICENSE docs/back-to-ets.md "$folder/"
+          # Without arguments, the tool shows its usage and ends with code 2
+          code=0
+          "$folder/knx-report" || code=$?
+          [[ $code == 2 ]]
+          case "$RUNNER_OS" in
+            macOS) zip -r "dist/$folder.zip" "$folder" ;;
+            Windows) 7z a "dist/$folder.zip" "$folder" ;;
+            *) tar -czf "dist/$folder.tar.gz" "$folder" ;;
+          esac
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Create draft release
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          (cd dist && sha256sum knxcraft-* > SHA256SUMS.txt)
+          gh release create "$TAG" dist/* --draft --prerelease --target "$GITHUB_SHA" \
+            --title "KnxCraft $TAG" --notes-file .github/release/notes.md

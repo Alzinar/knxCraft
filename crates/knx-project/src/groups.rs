@@ -111,6 +111,10 @@ impl GroupAddresses {
         &self.doc.root
     }
 
+    pub(crate) fn root_mut(&mut self) -> (&mut Element, &Layout) {
+        (&mut self.doc.root, &self.doc.layout)
+    }
+
     /// The group addresses as a file for "Import group addresses" in ETS.
     ///
     /// ETS does not ask for a signature here. The format has no place for
@@ -469,7 +473,7 @@ impl GroupAddresses {
             .0
     }
 
-    fn element_mut(&mut self, id: &str) -> Result<&mut Element, Error> {
+    pub(crate) fn element_mut(&mut self, id: &str) -> Result<&mut Element, Error> {
         find_mut(self.list_mut(), 0, &|e| e.attribute("Id") == Some(id))
             .map(|(element, _)| element)
             .ok_or_else(|| Error::NotFound(id.to_owned()))
@@ -547,7 +551,7 @@ fn find<'a>(element: &'a Element, test: &dyn Fn(&Element) -> bool) -> Option<&'a
 }
 
 /// Finds an element and its depth, counted from `depth` for `element`.
-fn find_mut<'a>(
+pub(crate) fn find_mut<'a>(
     element: &'a mut Element,
     depth: usize,
     test: &dyn Fn(&Element) -> bool,
