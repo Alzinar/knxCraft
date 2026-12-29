@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
+use crate::links::{index_groups, read_links};
 use crate::program::{Parameter, Program, Stored, VisibleObject, collect, translations};
 use crate::xml::{Document, Element};
-use crate::{Error, Group, GroupAddress, GroupAddresses, GroupRange};
+use crate::{Error, GroupAddress, GroupAddresses};
 
 /// A device of the project with everything its user can set.
 #[derive(Debug, Clone)]
@@ -42,6 +43,12 @@ pub struct GroupObject {
     pub number: Option<i64>,
     pub name: String,
     pub function: String,
+    /// Size as the product data gives it, for example `1 Bit`. Empty if unknown.
+    pub size: String,
+    /// For example `DPST-1-1`. `None` if neither the user nor the product sets it.
+    pub datapoint_type: Option<String>,
+    /// ID of the channel within the device that contains the object.
+    pub channel_id: Option<String>,
     /// Entered by the user.
     pub description: String,
     /// The first one is the address that the object sends to.
@@ -251,6 +258,9 @@ fn fill_device(
                 number: None,
                 name: text("Text"),
                 function: text("FunctionText"),
+                size: String::new(),
+                datapoint_type: datapoint_type(&[instance]),
+                channel_id: instance.attribute("ChannelId").map(str::to_owned),
                 description: text("Description"),
                 links,
                 flags,
@@ -275,6 +285,16 @@ fn read_object(
         number: Some(object.number),
         name: object.name.clone(),
         function: object.function.clone(),
+        size: [object.reference, object.base]
+            .iter()
+            .find_map(|e| e.attribute("ObjectSize"))
+            .unwrap_or_default()
+            .to_owned(),
+        datapoint_type: match instance {
+            Some(instance) => datapoint_type(&[instance, object.reference, object.base]),
+            None => datapoint_type(&[object.reference, object.base]),
+        },
+        channel_id: object.channel.clone(),
         description: instance
             .and_then(|e| e.attribute("Description"))
             .unwrap_or_default()
@@ -287,37 +307,14 @@ fn read_object(
     }
 }
 
-/// ETS 5.7 and later write `Links="GA-1 GA-2"`, older versions a list of
-/// `Send` and `Receive` elements.
-fn read_links(instance: &Element, groups: &HashMap<String, LinkedGroup>) -> Vec<LinkedGroup> {
-    let links = instance.attribute("Links").unwrap_or_default();
-    let connectors = instance
-        .elements()
-        .filter(|e| e.name == "Connectors")
-        .flat_map(Element::elements)
-        .filter_map(|e| e.attribute("GroupAddressRefId"));
-    links
-        .split_whitespace()
-        .chain(connectors)
-        .filter_map(|id| groups.get(last_part(id)).cloned())
-        .collect()
-}
-
-fn last_part(id: &str) -> &str {
-    id.rsplit_once('_').map_or(id, |(_, last)| last)
-}
-
-fn index_groups(ranges: Vec<GroupRange>, links: &mut HashMap<String, LinkedGroup>) {
-    for range in ranges {
-        for Group {
-            id, name, address, ..
-        } in range.groups
-        {
-            let short = last_part(&id).to_owned();
-            links.insert(short, LinkedGroup { id, address, name });
-        }
-        index_groups(range.ranges, links);
-    }
+/// The first element with a type counts. Products can list several types, of
+/// which the first is the main one.
+fn datapoint_type(elements: &[&Element]) -> Option<String> {
+    let types = elements.iter().filter_map(|e| e.attribute("DatapointType"));
+    types
+        .filter_map(|types| types.split_whitespace().next())
+        .next()
+        .map(str::to_owned)
 }
 
 /// `position` holds the numbers of the area and the line.

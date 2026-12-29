@@ -163,6 +163,23 @@ impl Element {
         }
     }
 
+    /// Adds `child` behind the last child element with one of the names, or as
+    /// the first child if there is none.
+    pub fn insert_after(&mut self, names: &[&str], child: Element, depth: usize, layout: &Layout) {
+        if self.elements().next().is_none() {
+            return self.append(child, depth, layout);
+        }
+        let position = self
+            .children
+            .iter()
+            .rposition(|node| matches!(node, Node::Element(e) if names.contains(&e.name.as_str())))
+            .map_or(0, |index| index + 1);
+        self.children.insert(position, Node::Element(child));
+        if let Some(space) = layout.line(depth + 1) {
+            self.children.insert(position, Node::Raw(space));
+        }
+    }
+
     /// Removes the first child element that passes the test and returns it.
     pub fn remove(&mut self, test: impl Fn(&Element) -> bool) -> Option<Element> {
         let index = self
