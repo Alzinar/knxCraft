@@ -131,3 +131,22 @@ fn adding_and_removing_restores_the_document() {
     groups.remove_range(&main).unwrap();
     assert_eq!(groups.to_xml(), EXPORT);
 }
+
+#[test]
+fn does_not_delete_when_the_devices_are_in_another_file() {
+    let mut groups = GroupAddresses::open(
+        ETS_MAIN_GROUP,
+        "P-04EE-0",
+        GroupAddressStyle::ThreeLevel,
+        10,
+    )
+    .unwrap();
+    let middle = groups.add_middle_group(0, 1, "Test").unwrap();
+    let id = groups.add_group(address("0/1/1"), "Test", None).unwrap();
+    let before = groups.to_xml();
+    let error = groups.remove_group(&id).unwrap_err();
+    assert_eq!(error, Error::UsesUnknown(id));
+    let error = groups.remove_range(&middle).unwrap_err();
+    assert_eq!(error, Error::RangeNotEmpty(middle));
+    assert_eq!(groups.to_xml(), before);
+}
