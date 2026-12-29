@@ -18,6 +18,12 @@ It supports the protocol version 2026-07-28 and the older ones with `initialize`
 | `list_devices` | Lists the devices | nothing |
 | `get_device` | Shows settings, allowed values and group objects | nothing |
 | `set_parameter` | Changes a setting | the project in memory |
+| `list_group_addresses` | Lists groups and group addresses with the linked group objects | nothing |
+| `add_group_address` | Adds a group address, or a main or middle group | the project in memory |
+| `edit_group_address` | Changes name, address or datapoint type | the project in memory |
+| `delete_group_address` | Deletes a group address without links, or an empty group | the project in memory |
+| `link_group_object` | Links a group object to a group address, or makes it the sending one | the project in memory |
+| `unlink_group_object` | Removes a link | the project in memory |
 | `save_project` | Saves the project as a new file | a new file |
 | `plan_programming` | Reads the device and shows which bytes would change | nothing |
 | `program_device` | Carries out a plan and reads the memory again | **the real device** |
@@ -38,7 +44,21 @@ their own account can decrypt, in PowerShell:
 Read-Host -AsSecureString | ConvertFrom-SecureString | Set-Content project.key
 ```
 
-The path of this file goes into `password_file`. Other systems are not supported yet.
+The path of this file goes into `password_file`.
+
+On a Mac, the password goes into the keychain. The user runs this in Terminal, with any
+name instead of `home`, and types the password when asked:
+
+```sh
+security add-generic-password -U -s knxcraft -T "" -a home -w
+```
+
+The name goes into `keychain_entry`. When the project is opened, macOS asks whether
+`knx-mcp` may read the entry, and wants the password of the Mac for it. **Allow** is for
+one time. **Always Allow** lasts until `knx-mcp` is replaced by a new version. Because of
+`-T ""`, macOS also asks if any other program wants to read the entry.
+
+Protected projects cannot be opened on Linux yet.
 
 For an interface with KNX IP Secure, `secure_device` is its individual address in the
 project. The keys come from the project. The interface has to prove its identity with
@@ -50,7 +70,8 @@ connection, unless the user agrees to `skip_identity_check`.
 - Only devices of system type 0x0705 whose product has its own load procedure, and
   that are loaded already. The order of the telegrams was compared with a recording
   of ETS 6.4.1 for one push button: it is the same.
-- Only settings. Changes that show, hide or change group objects are refused.
+- Programming writes only settings. It is refused if the edits show, hide or change group
+  objects of the device, their links, or a linked group address.
 - No devices with KNX Data Secure or with a BCU key.
 - Settings that others are calculated from cannot be changed.
 
@@ -61,6 +82,9 @@ connection, unless the user agrees to `skip_identity_check`.
 ```sh
 cargo run -p knx-sim -- 1.1.2 0705 telegrams.log 0/78=000000000A01
 ```
+
+With `new` instead of the address, the device is empty and in programming mode, so that
+it can get an individual address.
 
 In ETS, add a connection of the type KNXnet/IP Tunnelling (UDP) to 127.0.0.1, port 3671,
 and choose it before you program. Use a project made for tests. The recording contains

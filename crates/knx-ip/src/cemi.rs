@@ -78,7 +78,9 @@ pub fn describe(cemi: &[u8]) -> String {
     let Some(data) = Data::parse(cemi) else {
         return hex(cemi);
     };
-    let target = if data.to_group {
+    let target = if data.to_group && data.destination == 0 {
+        "all".to_owned()
+    } else if data.to_group {
         format!(
             "{}/{}/{}",
             data.destination >> 11,
@@ -119,10 +121,17 @@ fn describe_tpdu(tpdu: &[u8]) -> String {
         ),
         _ => format!("{name} {}", hex(data)),
     };
+    let address = |data: &[u8]| match data {
+        [high, low] => format_address(u16::from_be_bytes([*high, *low])),
+        _ => hex(data),
+    };
     let text = match service {
         0x000..=0x03F => "GroupRead".into(),
         0x040..=0x07F => format!("GroupResponse {}", hex(&tpdu[1..])),
         0x080..=0x0BF => format!("GroupWrite {}", hex(&tpdu[1..])),
+        0x0C0 => format!("AddressWrite {}", address(data)),
+        0x100 => "AddressRead".into(),
+        0x140 => "AddressResponse".into(),
         0x200..=0x23F => memory("MemoryRead"),
         0x240..=0x27F => memory("MemoryResponse"),
         0x280..=0x2BF => memory("MemoryWrite"),

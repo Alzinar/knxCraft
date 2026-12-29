@@ -34,6 +34,23 @@ pub struct Device {
     pub(crate) stored: HashMap<String, String>,
 }
 
+impl Device {
+    /// Whether the group objects and their links are the same for the device.
+    /// Names and other texts are not in its memory, so they do not count.
+    pub fn has_same_objects(&self, other: &Self) -> bool {
+        let content = |device: &Self| -> Vec<_> {
+            let objects = device.objects.iter().map(|object| {
+                let links = object.links.iter().map(|link| link.address);
+                let links: Vec<_> = links.collect();
+                let id = object.id.clone();
+                (id, object.number, object.size.clone(), object.flags, links)
+            });
+            objects.collect()
+        };
+        content(self) == content(other)
+    }
+}
+
 /// A group object, also called communication object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupObject {

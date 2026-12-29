@@ -109,7 +109,7 @@ fn speaks_both_forms_of_the_protocol() {
     )
     .unwrap();
     let tools = client.request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
     let unknown = client.request("tools/call", json!({ "name": "nothing" }));
     assert_eq!(unknown["error"]["code"], -32602);
     assert_eq!(
@@ -279,4 +279,120 @@ fn saves_only_to_new_files() {
         .call("save_project", json!({ "project": project, "path": path }))
         .unwrap();
     assert!(path.exists());
+}
+
+#[test]
+fn edits_group_addresses_and_links() {
+    let mut client = Client::start();
+    let project = client.open("groups.knxproj");
+    let add = |group: &str, name: &str| json!({ "project": project, "group": group, "name": name });
+    // The groups above have to exist.
+    let early = client.call("add_group_address", add("1/2/3", "Lock"));
+    assert!(early.unwrap_err().contains("no group for 1/2/3"));
+    let early = client.call("add_group_address", add("1/2", "Upstairs"));
+    assert!(early.unwrap_err().contains("no group for 1/2"));
+    client
+        .call("add_group_address", add("1", "Lights"))
+        .unwrap();
+    client
+        .call("add_group_address", add("1/2", "Upstairs"))
+        .unwrap();
+    client
+        .call("add_group_address", add("1/2/3", "Lock"))
+        .unwrap();
+    client
+        .call("add_group_address", add("1/2/4", "Lock all"))
+        .unwrap();
+    for (group, reason) in [
+        ("1", "overlaps"),
+        ("1/2", "overlaps"),
+        ("1/2/3", "exists already"),
+        ("1/8", "is not a group address"),
+        ("1-2", "is not a group address"),
+        ("32", "is not a group address"),
+    ] {
+        let error = client
+            .call("add_group_address", add(group, "x"))
+            .unwrap_err();
+        assert!(error.contains(reason), "{group}: {error}");
+    }
+
+    // The object is hidden until the lock is enabled.
+    let link = |object: &str, group: &str, sending: bool| {
+        json!({
+            "project": project, "address": "1.1.5", "object": object, "group_address": group,
+            "sending": sending
+        })
+    };
+    let unlink = |group: &str| json!({ "project": project, "address": "1.1.5", "object": "1", "group_address": group });
+    let hidden = client.call("link_group_object", link("1", "1/2/3", false));
+    assert!(hidden.unwrap_err().contains("no visible group object 1"));
+    client
+        .call(
+            "set_parameter",
+            json!({
+                "project": project, "address": "1.1.5", "parameter": "P-4_R-4", "value": "Yes"
+            }),
+        )
+        .unwrap();
+    client
+        .call("link_group_object", link("1", "1/2/3", false))
+        .unwrap();
+    let linked = client
+        .call("link_group_object", link("O-1_R-1", "1/2/4", true))
+        .unwrap();
+    assert_eq!(
+        linked["group_addresses"],
+        json!(["1/2/4 Lock all", "1/2/3 Lock"])
+    );
+    let missing = client.call("link_group_object", link("1", "1/2/5", false));
+    assert!(missing.unwrap_err().contains("does not exist"));
+
+    // Nothing changes if a part of the edit is not possible.
+    let edit = |more: Value| {
+        let mut arguments = json!({ "project": project, "group": "1/2/3" });
+        for (name, value) in more.as_object().unwrap() {
+            arguments[name] = value.clone();
+        }
+        arguments
+    };
+    let refused = client.call(
+        "edit_group_address",
+        edit(json!({ "name": "New", "new_address": "1/2/4" })),
+    );
+    assert!(refused.unwrap_err().contains("1/2/4 exists already"));
+    client
+        .call(
+            "edit_group_address",
+            edit(json!({ "new_address": "1/2/7", "datapoint_type": "1.003" })),
+        )
+        .unwrap();
+    let list = json!({ "project": project, "search": "1/2/7" });
+    let listed = client.call("list_group_addresses", list).unwrap();
+    assert_eq!(
+        listed["groups"],
+        json!([
+            { "group": "1", "name": "Lights", "group_addresses": [] },
+            { "group": "1/2", "name": "Upstairs", "group_addresses": [{
+                "address": "1/2/7", "name": "Lock", "datapoint_type": "DPST-1-3",
+                "linked_objects": ["1.1.5 Button: 1 Lock, Input"]
+            }] }
+        ])
+    );
+
+    let delete = |group: &str| json!({ "project": project, "group": group });
+    let used = client.call("delete_group_address", delete("1/2/7"));
+    assert!(used.unwrap_err().contains("still in use"));
+    let full = client.call("delete_group_address", delete("1/2"));
+    assert!(full.unwrap_err().contains("not empty"));
+    let left = client.call("unlink_group_object", unlink("1/2/4")).unwrap();
+    assert_eq!(left["group_addresses"], json!(["1/2/7 Lock"]));
+    let twice = client.call("unlink_group_object", unlink("1/2/4"));
+    assert!(twice.unwrap_err().contains("not linked to 1/2/4"));
+    client.call("unlink_group_object", unlink("1/2/7")).unwrap();
+    for group in ["1/2/7", "1/2/4", "1/2", "1"] {
+        client.call("delete_group_address", delete(group)).unwrap();
+    }
+    let empty = client.call("list_group_addresses", json!({ "project": project }));
+    assert_eq!(empty.unwrap()["groups"], json!([]));
 }

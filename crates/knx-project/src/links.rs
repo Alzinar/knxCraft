@@ -159,11 +159,29 @@ impl GroupAddresses {
             let list = device.elements_mut().find(|e| e.name == LIST);
             list.expect("just added").append(new, depth + 1, layout);
         }
-        // The device itself still has the old links until it is programmed.
-        if device.attribute("CommunicationPartLoaded") == Some("true") {
-            device.set_attribute("CommunicationPartLoaded", "false", "");
-        }
+        unload(device);
         Ok(())
+    }
+
+    /// Notes that the devices with links to a group address have to be
+    /// programmed, because the address has changed.
+    pub(crate) fn unload_linked_devices(&mut self, group_id: &str) {
+        fn visit(element: &mut Element, group: &str) {
+            if element.name != "DeviceInstance" {
+                element.elements_mut().for_each(|child| visit(child, group));
+                return;
+            }
+            let is_linked = element.any(&mut |e| {
+                let links = e.attribute("Links").unwrap_or_default();
+                let old = e.attribute("GroupAddressRefId");
+                let mut ids = links.split_whitespace().chain(old);
+                ids.any(|id| last_part(id) == group)
+            });
+            if is_linked {
+                unload(element);
+            }
+        }
+        visit(self.root_mut().0, last_part(group_id));
     }
 }
 
@@ -209,6 +227,13 @@ impl ProjectFile {
             });
         }
         self.groups_mut().add_link(device_id, object, group_id)
+    }
+}
+
+/// The device itself still has the old links until it is programmed.
+fn unload(device: &mut Element) {
+    if device.attribute("CommunicationPartLoaded") == Some("true") {
+        device.set_attribute("CommunicationPartLoaded", "false", "");
     }
 }
 

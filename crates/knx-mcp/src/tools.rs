@@ -12,9 +12,9 @@ use knx_load::{Block, Change, Job, differences};
 use knx_project::{Device, DeviceImage, Error as ProjectError, Parameter, ProjectFile};
 use serde_json::{Value, json};
 
-use crate::secret;
+use crate::{groups, secret};
 
-type Outcome = Result<Value, String>;
+pub(crate) type Outcome = Result<Value, String>;
 
 #[derive(Default)]
 pub struct Server {
@@ -23,8 +23,8 @@ pub struct Server {
     last_handle: u32,
 }
 
-struct Project {
-    file: ProjectFile,
+pub(crate) struct Project {
+    pub(crate) file: ProjectFile,
     /// As it was opened, which is what the devices should have in memory.
     original: ProjectFile,
     /// What devices have in memory that were programmed since then, by ID.
@@ -86,21 +86,7 @@ pub fn list() -> Value {
         "required": ["host"],
         "additionalProperties": false
     });
-    let tool = |name: &str, description: &str, hints: [bool; 2], properties: Value, required| {
-        let [read_only, destructive] = hints;
-        json!({
-            "name": name,
-            "description": description,
-            "inputSchema": {
-                "type": "object",
-                "properties": properties,
-                "required": Value::from_iter::<Vec<&str>>(required),
-                "additionalProperties": false
-            },
-            "annotations": { "readOnlyHint": read_only, "destructiveHint": destructive }
-        })
-    };
-    json!([
+    let mut tools = vec![
         tool(
             "open_project",
             "Opens a project file (.knxproj) that ETS has exported. The file itself is never \
@@ -113,9 +99,15 @@ pub fn list() -> Value {
                     "description": "For a protected project on Windows: file that the user has \
                         written with PowerShell: Read-Host -AsSecureString | \
                         ConvertFrom-SecureString | Set-Content FILE"
+                },
+                "keychain_entry": {
+                    "type": "string",
+                    "description": "For a protected project on a Mac: name that the user has \
+                        chosen for the password in Terminal: security add-generic-password -U \
+                        -s knxcraft -T \"\" -a NAME -w"
                 }
             }),
-            vec!["path"]
+            vec!["path"],
         ),
         tool(
             "list_devices",
@@ -126,7 +118,7 @@ pub fn list() -> Value {
                 "search": { "type": "string", "description": "Only devices that contain this text" },
                 "language": language
             }),
-            vec!["project"]
+            vec!["project"],
         ),
         tool(
             "get_device",
@@ -143,7 +135,7 @@ pub fn list() -> Value {
                 },
                 "language": language
             }),
-            vec!["project", "address"]
+            vec!["project", "address"],
         ),
         tool(
             "set_parameter",
@@ -157,7 +149,7 @@ pub fn list() -> Value {
                 "value": { "type": "string", "description": "Value or text of a choice" },
                 "language": language
             }),
-            vec!["project", "address", "parameter", "value"]
+            vec!["project", "address", "parameter", "value"],
         ),
         tool(
             "save_project",
@@ -168,7 +160,7 @@ pub fn list() -> Value {
                 "project": project,
                 "path": { "type": "string", "description": "A file that does not exist yet" }
             }),
-            vec!["project", "path"]
+            vec!["project", "path"],
         ),
         tool(
             "plan_programming",
@@ -182,7 +174,7 @@ pub fn list() -> Value {
                 "interface": interface,
                 "language": language
             }),
-            vec!["project", "address", "interface"]
+            vec!["project", "address", "interface"],
         ),
         tool(
             "program_device",
@@ -201,9 +193,35 @@ pub fn list() -> Value {
                     "description": "New file for all telegrams, to compare them with ETS"
                 }
             }),
-            vec!["plan", "user_agreed"]
-        )
-    ])
+            vec!["plan", "user_agreed"],
+        ),
+    ];
+    // Before the tools that save and program.
+    let position = tools.len() - 3;
+    tools.splice(position..position, groups::list());
+    Value::Array(tools)
+}
+
+/// `hints` says whether the tool only reads, and whether it can destroy data.
+pub(crate) fn tool(
+    name: &str,
+    description: &str,
+    hints: [bool; 2],
+    properties: Value,
+    required: Vec<&str>,
+) -> Value {
+    let [read_only, destructive] = hints;
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false
+        },
+        "annotations": { "readOnlyHint": read_only, "destructiveHint": destructive }
+    })
 }
 
 impl Server {
@@ -215,6 +233,12 @@ impl Server {
             "list_devices" => self.list_devices(&arguments),
             "get_device" => self.get_device(&arguments),
             "set_parameter" => self.set_parameter(&arguments),
+            "list_group_addresses" => self.list_group_addresses(&arguments),
+            "add_group_address" => self.add_group_address(&arguments),
+            "edit_group_address" => self.edit_group_address(&arguments),
+            "delete_group_address" => self.delete_group_address(&arguments),
+            "link_group_object" => self.link_group_object(&arguments),
+            "unlink_group_object" => self.unlink_group_object(&arguments),
             "save_project" => self.save_project(&arguments),
             "plan_programming" => self.plan_programming(&arguments),
             "program_device" => self.program_device(&arguments),
@@ -227,7 +251,7 @@ impl Server {
         format!("{kind}-{}", self.last_handle)
     }
 
-    fn project(&mut self, arguments: &Arguments) -> Result<&mut Project, String> {
+    pub(crate) fn project(&mut self, arguments: &Arguments) -> Result<&mut Project, String> {
         let handle = arguments.text("project")?;
         let project = self.projects.get_mut(handle);
         project.ok_or_else(|| format!("no open project {handle}, call open_project first"))
@@ -235,24 +259,33 @@ impl Server {
 
     fn open_project(&mut self, arguments: &Arguments) -> Outcome {
         let path = arguments.text("path")?;
-        let open = || match arguments.optional("password_file")? {
-            Some(file) => {
-                let password = secret::read(Path::new(file))?;
-                ProjectFile::open_with_password(path, &password).map_err(text)
-            }
+        let password = match (
+            arguments.optional("password_file")?,
+            arguments.optional("keychain_entry")?,
+        ) {
+            (None, None) => None,
+            (Some(file), None) => Some(secret::read(Path::new(file))?),
+            (None, Some(name)) => Some(secret::read_keychain(name)?),
+            _ => return Err("give either password_file or keychain_entry".into()),
+        };
+        let file = match password {
+            Some(password) => ProjectFile::open_with_password(path, &password).map_err(text),
             None => ProjectFile::open(path).map_err(|error| match error {
-                ProjectError::PasswordProtected => {
-                    "the project is protected, so password_file is needed. Let the user create \
-                     it and do not ask for the password"
-                        .to_owned()
-                }
+                ProjectError::PasswordProtected => format!(
+                    "the project is protected, so {} is needed. Let the user create it and do \
+                     not ask for the password",
+                    if cfg!(target_os = "macos") {
+                        "keychain_entry"
+                    } else {
+                        "password_file"
+                    }
+                ),
                 error => text(error),
             }),
-        };
-        let file = open()?;
+        }?;
         let answer = json!({ "name": file.name(), "id": file.id() });
         let project = Project {
-            original: open()?,
+            original: file.clone(),
             file,
             programmed: HashMap::new(),
         };
@@ -326,6 +359,7 @@ impl Server {
             .map(|object| {
                 let links = object.links.iter();
                 json!({
+                    "id": object.id,
                     "number": object.number,
                     "name": object.name,
                     "function": object.function,
@@ -402,10 +436,10 @@ impl Server {
                 "the devices are locked with a key (BCU key), which is not supported".into(),
             );
         }
-        if device.objects != old_device.objects {
+        if !device.has_same_objects(&old_device) {
             return Err(
-                "the edits change the group objects of the device. Programming them is not \
-                 supported yet, only settings"
+                "the edits change the group objects of the device or their links. Programming them \
+                 is not supported yet, only settings"
                     .into(),
             );
         }
@@ -524,15 +558,15 @@ impl Server {
 }
 
 /// The arguments of a call.
-struct Arguments<'a>(&'a Value);
+pub(crate) struct Arguments<'a>(&'a Value);
 
 impl<'a> Arguments<'a> {
-    fn text(&self, name: &str) -> Result<&'a str, String> {
+    pub(crate) fn text(&self, name: &str) -> Result<&'a str, String> {
         self.optional(name)?
             .ok_or_else(|| format!("the argument {name} is missing"))
     }
 
-    fn optional(&self, name: &str) -> Result<Option<&'a str>, String> {
+    pub(crate) fn optional(&self, name: &str) -> Result<Option<&'a str>, String> {
         match self.0.get(name) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(text)) => Ok(Some(text)),
@@ -540,16 +574,24 @@ impl<'a> Arguments<'a> {
         }
     }
 
-    fn language(&self) -> Result<&'a str, String> {
+    pub(crate) fn flag(&self, name: &str) -> Result<bool, String> {
+        match self.0.get(name) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(flag)) => Ok(*flag),
+            Some(_) => Err(format!("the argument {name} must be true or false")),
+        }
+    }
+
+    pub(crate) fn language(&self) -> Result<&'a str, String> {
         Ok(self.optional("language")?.unwrap_or("en"))
     }
 }
 
-fn text(error: impl std::fmt::Display) -> String {
+pub(crate) fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn find(project: &ProjectFile, address: &str, language: &str) -> Result<Device, String> {
+pub(crate) fn find(project: &ProjectFile, address: &str, language: &str) -> Result<Device, String> {
     let id = project.device_id(address).map_err(text)?;
     project.device(&id, language).map_err(text)
 }
