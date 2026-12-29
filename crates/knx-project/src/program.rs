@@ -212,6 +212,19 @@ impl<'a> Program<'a> {
         self.get(reference.attribute("RefId")?)
     }
 
+    /// The reference and the group object behind the ID of an object in a
+    /// device. That ID also names the module instances: `MD-2_M-1_MI-3_O-2-1_R-1`
+    /// is `MD-2_O-2-1_R-1` in the program.
+    pub fn object(&self, id: &str) -> Option<(&'a Element, &'a Element)> {
+        let mut parts: Vec<_> = id
+            .split('_')
+            .filter(|part| !part.starts_with("M-") && !part.starts_with("MI-"))
+            .collect();
+        parts.dedup();
+        let reference = self.get(&parts.join("_"))?;
+        Some((reference, self.base(reference)?))
+    }
+
     fn text(&self, element: &'a Element, attribute: &'static str) -> Option<&'a str> {
         let id = element.attribute("Id").map(|id| self.short(id));
         id.and_then(|id| self.translations.get(&(id, attribute)).copied())

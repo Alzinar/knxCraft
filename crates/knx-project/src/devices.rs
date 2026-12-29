@@ -38,6 +38,7 @@ pub struct Device {
 pub struct GroupObject {
     /// ID of the object within the device.
     pub id: String,
+    /// `None` if the settings hide the object, or without product data.
     pub number: Option<i64>,
     pub name: String,
     pub function: String,
@@ -237,7 +238,14 @@ fn fill_device(
         let links = read_links(instance, groups);
         if !links.is_empty() {
             let text = |name| instance.attribute(name).unwrap_or_default().to_owned();
-            let flags = Flags::read(&[instance]);
+            let known = program.and_then(|program| program.object(&id));
+            let (flags, default_flags) = match known {
+                Some((reference, base)) => (
+                    Flags::read(&[instance, reference, base]),
+                    Flags::read(&[reference, base]),
+                ),
+                None => (Flags::read(&[instance]), Flags::read(&[instance])),
+            };
             device.objects.push(GroupObject {
                 id,
                 number: None,
@@ -246,7 +254,7 @@ fn fill_device(
                 description: text("Description"),
                 links,
                 flags,
-                default_flags: flags,
+                default_flags,
             });
         }
     }
