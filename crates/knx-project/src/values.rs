@@ -184,6 +184,11 @@ impl ValueType {
                 .iter()
                 .find(|(_, text)| text.eq_ignore_ascii_case(input))
                 .map(|(value, _)| value.clone()),
+            ValueKind::Time(unit) => {
+                let total = read_time(input)?;
+                let value = (total % unit == 0).then(|| (total / unit).to_string())?;
+                self.allows(&value).then_some(value)
+            }
             _ => None,
         }
     }
@@ -191,6 +196,10 @@ impl ValueType {
     /// The allowed values in words, for error messages.
     pub fn describe(&self, kind: &ValueKind) -> String {
         match (self, kind) {
+            (Self::Integer { min, max, .. }, ValueKind::Time(_)) => {
+                let show = |value: &i64| kind.show(&value.to_string());
+                format!("{}..{}", show(min), show(max))
+            }
             (Self::Integer { min, max, .. }, _) => format!("{min}..{max}"),
             (Self::Choice { .. }, ValueKind::Choice(choices)) => choices
                 .iter()
@@ -204,6 +213,25 @@ impl ValueType {
             _ => String::new(),
         }
     }
+}
+
+/// The milliseconds of a time such as `01:30:00` or `00:00:01.500`.
+fn read_time(text: &str) -> Option<u64> {
+    let number = |text: &str| -> Option<u64> {
+        let is_number = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        text.parse().ok().filter(|_| is_number)
+    };
+    let (time, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    let [hours, minutes, seconds] = time.split(':').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let (minutes, seconds) = (number(minutes)?, number(seconds)?);
+    if minutes > 59 || seconds > 59 || fraction.len() > 3 {
+        return None;
+    }
+    let milliseconds = number(&format!("{fraction:0<3}"))?;
+    let seconds = number(hours)?.checked_mul(3600)? + minutes * 60 + seconds;
+    seconds.checked_mul(1000)?.checked_add(milliseconds)
 }
 
 /// Numbers can be stored as `2.100000000000000E+001`.
@@ -262,6 +290,29 @@ mod tests {
         assert_eq!(choice.parse("off", &kind).as_deref(), Some("7"));
         assert_eq!(choice.parse("0", &kind).as_deref(), Some("0"));
         assert_eq!(choice.parse("3", &kind), None);
+    }
+
+    #[test]
+    fn times_are_read_as_they_are_shown() {
+        let time = value_type(
+            r#"<TypeTime SizeInBit="16" Unit="Seconds" minInclusive="5" maxInclusive="7200"/>"#,
+        );
+        let parse = |text: &str, unit| time.parse(text, &ValueKind::Time(unit));
+        assert_eq!(parse("01:30:00", 1000).as_deref(), Some("5400"));
+        assert_eq!(parse("90", 1000).as_deref(), Some("90"));
+        assert_eq!(parse("00:00:01.5", 100).as_deref(), Some("15"));
+        // Too long, not a multiple of the unit, and not a time.
+        for text in [
+            "02:00:01",
+            "00:00:10.5",
+            "00:90:00",
+            "1:2",
+            "::",
+            "+1:00:00",
+        ] {
+            assert_eq!(parse(text, 1000), None, "{text}");
+        }
+        assert_eq!(time.describe(&ValueKind::Time(1000)), "00:00:05..02:00:00");
     }
 
     #[test]

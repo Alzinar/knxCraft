@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::devices::{GroupObject, LinkedGroup};
+use crate::devices::{Device, GroupObject, LinkedGroup};
 use crate::groups::find_mut;
 use crate::xml::Element;
 use crate::{Error, Group, GroupAddresses, GroupRange, ProjectFile};
@@ -203,14 +203,26 @@ impl ProjectFile {
         object_id: &str,
         group_id: &str,
     ) -> Result<(), Error> {
+        let devices = self.devices("en")?;
+        self.add_link_among(devices.iter(), device_id, object_id, group_id)
+    }
+
+    /// Like [`Self::add_link`], but faster: `devices` are all devices of this
+    /// version of the project, which the caller has read already.
+    pub fn add_link_among<'a>(
+        &mut self,
+        devices: impl Iterator<Item = &'a Device> + Clone,
+        device_id: &str,
+        object_id: &str,
+        group_id: &str,
+    ) -> Result<(), Error> {
         let not_found = |id: &str| Error::NotFound(id.to_owned());
         let mut groups = HashMap::new();
         index_groups(self.groups().ranges()?, &mut groups);
         if !groups.values().any(|group| group.id == group_id) {
             return Err(not_found(group_id));
         }
-        let devices = self.devices("en")?;
-        let device = devices.iter().find(|device| device.id == device_id);
+        let device = devices.clone().find(|device| device.id == device_id);
         let device = device.ok_or_else(|| not_found(device_id))?;
         // Hidden objects have no number.
         let object = device
@@ -219,7 +231,6 @@ impl ProjectFile {
             .find(|object| object.id == object_id && object.number.is_some())
             .ok_or_else(|| not_found(object_id))?;
         let other = devices
-            .iter()
             .flat_map(|device| &device.objects)
             .filter(|other| other.links.iter().any(|link| link.id == group_id))
             .find(|other| {

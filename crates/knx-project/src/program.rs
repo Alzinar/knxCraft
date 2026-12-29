@@ -62,9 +62,56 @@ impl Parameter {
         self.value_type.parse(input, &self.kind)
     }
 
+    /// Pairs of stored value and text, if the user picks one of several.
+    pub fn choices(&self) -> Option<&[(String, String)]> {
+        match &*self.kind {
+            ValueKind::Choice(choices) => Some(choices),
+            _ => None,
+        }
+    }
+
+    /// Whether the setting is a check box, with the values 0 and 1.
+    pub fn is_check_box(&self) -> bool {
+        matches!(*self.kind, ValueKind::CheckBox)
+    }
+
+    /// The value without its unit, in a form that [`Self::parse`] takes.
+    pub fn input_text(&self) -> String {
+        match &*self.kind {
+            ValueKind::Plain(_) => plain_number(&self.value),
+            kind => kind.show(&self.value),
+        }
+    }
+
+    /// Unit that belongs behind [`Self::input_text`]. Often empty.
+    pub fn unit(&self) -> &'static str {
+        match *self.kind {
+            ValueKind::Plain(unit) => unit,
+            _ => "",
+        }
+    }
+
+    /// False if ETS does not let the user change the setting, or if the form of
+    /// its value is not known.
+    pub fn is_editable(&self) -> bool {
+        !self.read_only
+            && !matches!(
+                *self.value_type,
+                ValueType::None | ValueType::Unknown { .. }
+            )
+    }
+
     /// Range or choices, for example `5..90`. Empty if unknown.
     pub fn allowed(&self) -> String {
         self.value_type.describe(&self.kind)
+    }
+
+    /// How long a text may be.
+    pub fn max_length(&self) -> Option<usize> {
+        match *self.value_type {
+            ValueType::Text { bits } => Some(bits / 8),
+            _ => None,
+        }
     }
 
     pub fn is_default(&self) -> bool {

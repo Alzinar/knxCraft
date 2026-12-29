@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Write};
 
-use knx_project::{PlaceKind, ProjectFile};
+use knx_project::{GroupAddress, PlaceKind, ProjectFile};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -67,4 +67,24 @@ fn reads_details() {
     assert_eq!(group.security.as_deref(), Some("On"));
     assert_eq!(group.description, "x");
     assert!(project.group_details("P-0001-0_DI-1").is_none());
+}
+
+#[test]
+fn undoes_edits_and_makes_them_again() {
+    let original = open(DEVICES);
+    let mut edited = original.clone();
+    let address = GroupAddress::new(2060).unwrap();
+    let id = edited.groups_mut().add_group(address, "Neu", None).unwrap();
+    let (back, forward) = (edited.step_to(&original), original.step_to(&edited));
+
+    let mut project = edited.clone();
+    project.go(&back).unwrap();
+    assert_eq!(project.to_bytes(), original.to_bytes());
+    project.go(&forward).unwrap();
+    assert_eq!(project.groups().to_xml(), edited.groups().to_xml());
+
+    // The ID of the undone group address is not given to another one.
+    project.go(&back).unwrap();
+    let other = project.groups_mut().add_group(address, "", None).unwrap();
+    assert_ne!(other, id);
 }

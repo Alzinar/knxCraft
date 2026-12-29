@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
@@ -26,7 +27,8 @@ const MAX_UNPACKED: u64 = 1 << 30;
 /// A project that was opened with a password is saved with the same password.
 #[derive(Debug, Clone)]
 pub struct ProjectFile {
-    archive: Vec<u8>,
+    /// Shared, because an edit works on a copy of the project.
+    archive: Arc<Vec<u8>>,
     /// Set if the project is protected.
     protection: Option<Protection>,
     id: String,
@@ -115,7 +117,7 @@ impl ProjectFile {
         let groups =
             GroupAddresses::open(&installation_xml, &format!("{id}-0"), style, last_used_puid)?;
         Ok(Self {
-            archive,
+            archive: Arc::new(archive),
             protection,
             id,
             name,
@@ -206,7 +208,7 @@ impl ProjectFile {
     pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
         let installation = self.groups.to_xml();
         if installation == self.installation_xml {
-            return Ok(self.archive.clone());
+            return Ok(self.archive.to_vec());
         }
         let mut info = self.info.clone();
         let element = information_mut(&mut info.root)?;

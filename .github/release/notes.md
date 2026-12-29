@@ -1,7 +1,7 @@
 Test build of KnxCraft.
 
 - `KnxCraft` (`knxcraft` on Windows and Linux) is the graphical app. It opens an ETS project, also with a
-  password, and shows its devices, group addresses and parameters. It cannot edit them yet.
+  password, and edits its parameters, group addresses and links. ETS cannot import the edited project.
 - `knx-report` writes the device settings of an ETS project as a searchable HTML page
 - `export_groups` writes the group addresses of an ETS project as a file that ETS can import
 

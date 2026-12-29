@@ -6,7 +6,12 @@ A knx editor like ETS but running available for free, with MCP and running on th
 The app opens an ETS project (`.knxproj`), also with a password. On the left it shows the
 devices by building or by topology, next to them the group addresses with the devices that use
 them, and in the rest of the window everything about the selected entry. It is in German and
-English. Projects cannot be edited in the app yet.
+English.
+
+You can change the settings of devices, add, change and delete group addresses, and link them to
+group objects. If a change deletes links, the app asks first. All edits can be undone. ETS does not
+import a project that was changed outside of ETS, so keep the original file. The app cannot
+program devices yet.
 
 ```
 cargo run --release -p knx-app

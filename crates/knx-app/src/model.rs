@@ -2,10 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use knx_project::{
-    DatapointType, Device, Error, Group, GroupAddressStyle, GroupObject, GroupRange, Place,
-    PlaceKind, ProjectFile,
+    DatapointType, Device, Error, Group, GroupAddressStyle, GroupObject, GroupRange, LinkedGroup,
+    Place, PlaceKind, ProjectFile,
 };
 
 use crate::texts::Texts;
@@ -33,7 +34,8 @@ pub struct Use {
 /// Everything read from a project, with product texts in one language.
 pub struct Model {
     pub style: GroupAddressStyle,
-    pub devices: Vec<Device>,
+    /// Shared, because an edit changes only few of them.
+    pub devices: Vec<Arc<Device>>,
     pub buildings: Vec<Place>,
     pub topology: Vec<Place>,
     pub ranges: Vec<GroupRange>,
@@ -44,6 +46,46 @@ pub struct Model {
 impl Model {
     pub fn read(file: &ProjectFile, language: &str) -> Result<Self, Error> {
         let devices = file.devices(language)?;
+        Self::new(file, devices.into_iter().map(Arc::new).collect())
+    }
+
+    /// The model after an edit. Only the devices with these IDs are read again.
+    pub fn updated(
+        &self,
+        file: &ProjectFile,
+        changed: &[String],
+        language: &str,
+    ) -> Result<Self, Error> {
+        let mut devices = self.devices.clone();
+        for id in changed {
+            if let Some(index) = self.device_index.get(id) {
+                devices[*index] = Arc::new(file.device(id, language)?);
+            }
+        }
+        // Links show the name and address of the group address.
+        let mut groups = HashMap::new();
+        let ranges = file.groups().ranges()?;
+        index_groups(&ranges, &mut groups);
+        for device in &mut devices {
+            let is_old = |link: &LinkedGroup| {
+                let group = groups.get(link.id.as_str());
+                group.is_some_and(|g| g.address != link.address || g.name != link.name)
+            };
+            if !device.objects.iter().any(|o| o.links.iter().any(is_old)) {
+                continue;
+            }
+            let objects = Arc::make_mut(device).objects.iter_mut();
+            for link in objects.flat_map(|object| &mut object.links) {
+                if let Some(group) = groups.get(link.id.as_str()) {
+                    link.address = group.address;
+                    link.name.clone_from(&group.name);
+                }
+            }
+        }
+        Self::new(file, devices)
+    }
+
+    fn new(file: &ProjectFile, devices: Vec<Arc<Device>>) -> Result<Self, Error> {
         let device_index = devices
             .iter()
             .enumerate()
@@ -73,7 +115,9 @@ impl Model {
     }
 
     pub fn device(&self, id: &str) -> Option<&Device> {
-        self.device_index.get(id).map(|index| &self.devices[*index])
+        self.device_index
+            .get(id)
+            .map(|index| &*self.devices[*index])
     }
 
     pub fn object(&self, usage: Use) -> (&Device, &GroupObject) {
@@ -84,6 +128,15 @@ impl Model {
     /// The group objects that use a group address, by device.
     pub fn uses(&self, group_id: &str) -> &[Use] {
         self.uses.get(group_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The size of the objects that use a group address, if it is known.
+    pub fn group_size(&self, group_id: &str) -> Option<&str> {
+        let mut sizes = self.uses(group_id).iter().map(|usage| {
+            let (_, object) = self.object(*usage);
+            object.size.as_str()
+        });
+        sizes.find(|size| !size.is_empty())
     }
 
     pub fn place(&self, id: &str) -> Option<&Place> {
@@ -293,6 +346,13 @@ fn find_range<'a>(
     })
 }
 
+fn index_groups<'a>(ranges: &'a [GroupRange], found: &mut HashMap<&'a str, &'a Group>) {
+    for range in ranges {
+        found.extend(range.groups.iter().map(|group| (group.id.as_str(), group)));
+        index_groups(&range.ranges, found);
+    }
+}
+
 fn find_group<'a>(ranges: &'a [GroupRange], id: &str) -> Option<&'a Group> {
     ranges.iter().find_map(|range| {
         let group = range.groups.iter().find(|group| group.id == id);
@@ -302,6 +362,8 @@ fn find_group<'a>(ranges: &'a [GroupRange], id: &str) -> Option<&'a Group> {
 
 /// One page of settings of a device.
 pub struct Page {
+    /// `None` for a mere heading.
+    pub id: Option<String>,
     pub title: String,
     pub depth: usize,
     /// Positions in the list of parameters. Empty for a mere heading.
@@ -328,6 +390,7 @@ pub fn pages(device: &Device, no_title: &str) -> Vec<Page> {
                 .count();
             for (depth, title) in parents.iter().enumerate().skip(common) {
                 pages.push(Page {
+                    id: None,
                     title: title.clone(),
                     depth,
                     parameters: Vec::new(),
@@ -335,6 +398,7 @@ pub fn pages(device: &Device, no_title: &str) -> Vec<Page> {
             }
             shown = path;
             pages.push(Page {
+                id: parameter.page_id.clone(),
                 title: title.to_owned(),
                 depth: parents.len(),
                 parameters: Vec::new(),

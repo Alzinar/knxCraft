@@ -150,3 +150,16 @@ fn does_not_delete_when_the_devices_are_in_another_file() {
     assert_eq!(error, Error::RangeNotEmpty(middle));
     assert_eq!(groups.to_xml(), before);
 }
+
+#[test]
+fn the_description_goes_behind_the_name() {
+    let mut groups = export();
+    groups.set_description("P-0001-0_GA-1", "a").unwrap();
+    groups.set_description("P-0001-0_GR-2", "b").unwrap();
+    let xml = groups.to_xml();
+    assert!(xml.contains(r#"Name="Flur" Description="a" DatapointType"#));
+    assert!(xml.contains(r#"Name="EG" Description="b" Puid"#));
+    groups.set_description("P-0001-0_GA-1", "").unwrap();
+    groups.set_description("P-0001-0_GR-2", "").unwrap();
+    assert!(!groups.to_xml().contains("Description"));
+}
