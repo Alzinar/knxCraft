@@ -29,8 +29,8 @@ signature is no longer valid. The way back therefore uses the original ETS proje
 3. Work on a copy of the file in KnxCraft.
 
 If the project has a password, KnxCraft asks for it. It encrypts the project again with
-the same password when saving. The files exported for ETS, such as the group addresses,
-are not encrypted.
+the same password when saving. Exported files, such as the group addresses and
+the settings page, are not encrypted.
 
 ## The way back
 
@@ -79,8 +79,22 @@ Enter every change to devices, parameters and links that you made in KnxCraft by
 in ETS. Without this step, the ETS project still has the settings from before the
 switch.
 
-A searchable HTML page for this is in progress. It shows all current parameters and
-marks the differences from a reference project, in this case the original ETS project.
+This command writes a searchable HTML page with all current settings. It marks what
+differs from the original ETS project:
+
+```
+cargo run --release -p knx-report -- my-project.knxproj --reference original.knxproj --language en --output settings.html
+```
+
+1. Open the page in a browser and choose **Show: Changes only**.
+2. Go through the devices from the list at the top. The pages and parameters are in the
+   same order as in ETS, and the previous value is next to the new one.
+3. Work from top to bottom, because some values make further parameters visible.
+
+The page also lists new, replaced and removed devices, and changed links and flags of
+the group objects. An existing file with the same name is replaced.
+
+> **Caution:** the page can contain passwords and PINs that are set in devices.
 
 ### 6. Check first, then program
 
@@ -98,5 +112,9 @@ marks the differences from a reference project, in this case the original ETS pr
   devices.
 - The import was checked with three-level group addresses only.
 - Importing the unchanged original file again was not checked separately.
-- The HTML page for step 5 does not exist yet.
+- The page for step 5 was compared with projects saved by ETS 4 and ETS 5.7, not yet with
+  one from ETS 6 that contains devices. It showed the same group objects as ETS on all
+  seven devices. The parameters were not compared with the ETS screen.
+- Values that a product calculates with a script are shown as ETS last saved them.
+- Times in packed units are shown as stored, followed by "(ETS)".
 - KnxCraft cannot change or program devices yet. Until then, step 5 does not apply.

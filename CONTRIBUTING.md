@@ -4,7 +4,7 @@ This guide explains what is needed so that a KNX device can be used in KnxCraft.
 It is written for people and for AI agents. Both follow the same steps.
 
 > **Status: first version, December 2026.** The code can read and
-> edit group addresses so far. The KNX facts below can be used today. Steps that depend on
+> edit group addresses, and read devices with their settings. The KNX facts below can be used today. Steps that depend on
 > KnxCraft code are marked **OPEN**. Do not guess an answer to an **OPEN** point:
 > raise it in an issue. Whoever settles one updates this file in the same pull
 > request.
@@ -36,7 +36,8 @@ then, and do not add a special case for one device.
 | Later | Diagnostics and bus monitors |
 
 Every crate has its own folder in `crates/`. `knx-project` holds the project data
-and its editing rules, without user interface or network. Before a pull request, run
+and its editing rules, without user interface or network. `knx-report` writes the device
+settings as an HTML page. Before a pull request, run
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`.
 
 **OPEN:**

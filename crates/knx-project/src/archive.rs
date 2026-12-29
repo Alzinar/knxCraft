@@ -6,6 +6,7 @@ use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::devices::{self, Device};
 use crate::password::Password;
 use crate::xml::{Document, Element};
 use crate::{Error, GroupAddressStyle, GroupAddresses};
@@ -146,6 +147,32 @@ impl ProjectFile {
 
     pub fn groups_mut(&mut self) -> &mut GroupAddresses {
         &mut self.groups
+    }
+
+    /// The devices with their settings, in the order of their addresses.
+    ///
+    /// Texts of the products are given in `language`, a code such as `de`, if
+    /// the manufacturer has translated them.
+    pub fn devices(&self, language: &str) -> Result<Vec<Device>, Error> {
+        let mut zip = open_zip(&self.archive)?;
+        devices::read(&self.groups, language, &mut |path| {
+            if zip.index_for_name(path).is_none() {
+                return Ok(None);
+            }
+            Document::parse(&read_text(&mut zip, path, None)?).map(Some)
+        })
+    }
+
+    /// Whether both files hold a version of the same ETS project.
+    pub(crate) fn is_version_of(&self, other: &Self) -> bool {
+        let guid = |project: &Self| -> Option<String> {
+            let information = information(&project.info.root).ok()?;
+            information.attribute("Guid").map(str::to_owned)
+        };
+        match (guid(self), guid(other)) {
+            (Some(own), Some(other)) => own == other,
+            _ => self.id == other.id,
+        }
     }
 
     /// The archive with all edits. Without edits these are the original bytes.
