@@ -8,6 +8,7 @@ mod archive;
 mod compare;
 mod devices;
 mod groups;
+mod links;
 mod program;
 mod xml;
 
@@ -20,6 +21,7 @@ pub use compare::{
 };
 pub use devices::{Device, Flags, GroupObject, LinkedGroup};
 pub use groups::{Group, GroupAddresses, GroupRange};
+pub use links::Link;
 pub use program::Parameter;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +63,15 @@ pub enum Error {
     /// The document does not contain the devices, so it cannot show whether
     /// this address is still in use.
     UsesUnknown(String),
+    /// The document does not contain the devices.
+    NoDevices,
+    /// Links can only be edited in projects of ETS 5.7 or later.
+    OldFormat(String),
+    /// The objects that share a group address must have the same size.
+    SizeMismatch {
+        object: String,
+        group: String,
+    },
     /// The product data of this device type cannot be evaluated in reasonable
     /// time, for example because it refers to itself.
     ProductTooComplex(String),
@@ -99,6 +110,14 @@ impl fmt::Display for Error {
             Self::UsesUnknown(id) => write!(
                 f,
                 "this file does not show whether the group address is still in use: {id}"
+            ),
+            Self::NoDevices => write!(f, "this file does not contain the devices"),
+            Self::OldFormat(schema) => {
+                write!(f, "links cannot be edited in this project format: {schema}")
+            }
+            Self::SizeMismatch { object, group } => write!(
+                f,
+                "the object has {object}, but the group address is used with {group}"
             ),
             Self::ProductTooComplex(id) => {
                 write!(f, "the product data is too complex to evaluate: {id}")
