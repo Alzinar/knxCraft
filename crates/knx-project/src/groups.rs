@@ -7,6 +7,8 @@ struct Names {
     list: &'static str,
     range: &'static str,
     address: &'static str,
+    /// Whether the same document contains the devices and their links.
+    has_devices: bool,
 }
 
 /// File `G` of the local ETS6 project store.
@@ -14,6 +16,7 @@ const STORE: Names = Names {
     list: "GRs",
     range: "GR",
     address: "GA",
+    has_devices: false,
 };
 
 /// `0.xml` in an exported project.
@@ -21,6 +24,7 @@ const EXPORT: Names = Names {
     list: "GroupRanges",
     range: "GroupRange",
     address: "GroupAddress",
+    has_devices: true,
 };
 
 /// A main or middle group.
@@ -252,10 +256,13 @@ impl GroupAddresses {
 
     /// Removes a group address that nothing else in the document uses.
     ///
-    /// The file `G` of the ETS6 store does not contain the devices, so uses of
-    /// the address cannot be found there.
+    /// The file `G` of the ETS6 store does not contain the devices. Whether an
+    /// address is in use cannot be seen there, so this always fails for it.
     pub fn remove_group(&mut self, id: &str) -> Result<(), Error> {
         self.group(id)?;
+        if !self.names.has_devices {
+            return Err(Error::UsesUnknown(id.to_owned()));
+        }
         if self.is_referenced(id) {
             return Err(Error::StillReferenced(id.to_owned()));
         }
