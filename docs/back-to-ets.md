@@ -113,4 +113,5 @@ the group objects. An existing file with the same name is replaced.
   ETS screen.
 - Values that a product calculates with a script are shown as ETS last saved them.
 - Times in packed units are shown as stored, followed by "(ETS)".
-- KnxCraft cannot change or program devices yet. Until then, step 5 does not apply.
+- In devices, KnxCraft can only change the links so far, not the parameters, and it cannot
+  program devices. Until then, step 5 only concerns links.
