@@ -4,7 +4,7 @@
 
 use std::io::{Cursor, Write};
 
-use knx_project::{Error, GroupAddressStyle, GroupAddresses, ProjectFile};
+use knx_project::{Error, GroupAddress, GroupAddressStyle, GroupAddresses, ProjectFile};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -210,4 +210,49 @@ fn a_file_without_devices_does_not_pretend_to_have_no_links() {
     let groups =
         GroupAddresses::open(store, "P-04EE-0", GroupAddressStyle::ThreeLevel, 17).unwrap();
     assert_eq!(groups.links(), Err(Error::NoDevices));
+}
+
+#[test]
+fn a_new_address_has_to_be_programmed() {
+    let mut project = project();
+    let new = GroupAddress::parse("1/0/9", GroupAddressStyle::ThreeLevel).unwrap();
+    let groups = project.groups_mut();
+    // No device uses this one.
+    groups.set_address("P-0001-0_GA-3", new).unwrap();
+    assert!(
+        groups
+            .to_xml()
+            .contains(r#"CommunicationPartLoaded="true""#)
+    );
+    let new = GroupAddress::parse("1/0/8", GroupAddressStyle::ThreeLevel).unwrap();
+    groups.set_address("P-0001-0_GA-2", new).unwrap();
+    assert!(
+        groups
+            .to_xml()
+            .contains(r#"CommunicationPartLoaded="false""#)
+    );
+}
+
+#[test]
+fn names_do_not_change_the_objects_of_a_device() {
+    let before = project().device(FIRST, "en").unwrap();
+    let mut project = project();
+    let groups = project.groups_mut();
+    groups.rename("P-0001-0_GA-1", "Other").unwrap();
+    assert!(
+        project
+            .device(FIRST, "en")
+            .unwrap()
+            .has_same_objects(&before)
+    );
+    let groups = project.groups_mut();
+    groups
+        .set_sending_link(FIRST, "O-1_R-1", "P-0001-0_GA-2")
+        .unwrap();
+    assert!(
+        !project
+            .device(FIRST, "en")
+            .unwrap()
+            .has_same_objects(&before)
+    );
 }

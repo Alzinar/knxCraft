@@ -346,6 +346,7 @@ impl GroupAddresses {
             element.set_attribute("Address", &value, "");
             self.append(Some(&new_parent), element);
         }
+        self.unload_linked_devices(id);
         Ok(())
     }
 
