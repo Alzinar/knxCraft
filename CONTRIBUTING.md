@@ -75,7 +75,14 @@ A project carries a copy of the product data of every device used in it.
 - An exported project contains the name and licence number of the ETS user in
   `P-xxxx.certificate`. Do not commit or share exports.
 
-**OPEN:** how an edited project gets back into ETS.
+A project is taken over from ETS once and then edited only in KnxCraft. The way back
+is `GroupAddresses::to_ets_import`: it writes the group addresses to an XML file for
+"Import group addresses" in ETS, which needs no signature. Tested with ETS 6.4.1:
+
+- ETS adds new groups and replaces the data of existing addresses, which keep their IDs.
+  It does not delete addresses that are missing in the file.
+- ETS keeps only the first of several datapoint types.
+- Devices, parameters, links, comments and security keys are not transferred.
 
 ### 3.2 The application program
 
