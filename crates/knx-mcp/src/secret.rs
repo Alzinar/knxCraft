@@ -1,4 +1,5 @@
-//! Reads the project password from a place that only its owner can read.
+//! Reads the project password from a place that only its owner can read: an
+//! encrypted file on Windows, the keychain on a Mac.
 
 use std::fs;
 use std::path::Path;
@@ -28,6 +29,33 @@ pub fn read(path: &Path) -> Result<String, String> {
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     String::from_utf16(&units).map_err(|_| invalid())
+}
+
+/// Service name of the keychain entries.
+#[cfg(target_os = "macos")]
+const SERVICE: &str = "knxcraft";
+
+/// Reads a password from the keychain of the user. macOS asks the user first,
+/// unless the user has allowed this program to read it always.
+#[cfg(target_os = "macos")]
+pub fn read_keychain(name: &str) -> Result<String, String> {
+    use security_framework::passwords::{PasswordOptions, generic_password};
+
+    const NOT_FOUND: i32 = -25300;
+    const CANCELED: i32 = -128;
+
+    let options = PasswordOptions::new_generic_password(SERVICE, name);
+    let password = generic_password(options).map_err(|error| match error.code() {
+        NOT_FOUND => format!("the keychain has no entry {name:?} of the service {SERVICE}"),
+        CANCELED => "the user has not allowed access to the keychain".to_owned(),
+        code => format!("the keychain cannot be read: {error} ({code})"),
+    })?;
+    String::from_utf8(password).map_err(|_| "the password is not valid UTF-8".to_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_keychain(_: &str) -> Result<String, String> {
+    Err("only a Mac has a keychain, use password_file on Windows".to_owned())
 }
 
 #[cfg(windows)]
@@ -95,4 +123,23 @@ fn decrypt(encrypted: &[u8]) -> Option<Vec<u8>> {
 #[cfg(not(windows))]
 fn decrypt(_: &[u8]) -> Option<Vec<u8>> {
     None
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use security_framework::passwords::{delete_generic_password, set_generic_password};
+
+    /// Writes to the keychain of the user, so it only runs when it is asked for.
+    #[test]
+    #[ignore = "changes the keychain"]
+    fn reads_the_keychain() {
+        let name = "test entry of knx-mcp";
+        let _ = delete_generic_password(SERVICE, name);
+        assert!(read_keychain(name).unwrap_err().contains("no entry"));
+        set_generic_password(SERVICE, name, "Schlüssel 1".as_bytes()).unwrap();
+        let password = read_keychain(name);
+        delete_generic_password(SERVICE, name).unwrap();
+        assert_eq!(password.as_deref(), Ok("Schlüssel 1"));
+    }
 }

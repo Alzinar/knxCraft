@@ -44,7 +44,21 @@ their own account can decrypt, in PowerShell:
 Read-Host -AsSecureString | ConvertFrom-SecureString | Set-Content project.key
 ```
 
-The path of this file goes into `password_file`. Other systems are not supported yet.
+The path of this file goes into `password_file`.
+
+On a Mac, the password goes into the keychain. The user runs this in Terminal, with any
+name instead of `home`, and types the password when asked:
+
+```sh
+security add-generic-password -U -s knxcraft -T "" -a home -w
+```
+
+The name goes into `keychain_entry`. When the project is opened, macOS asks whether
+`knx-mcp` may read the entry, and wants the password of the Mac for it. **Allow** is for
+one time. **Always Allow** lasts until `knx-mcp` is replaced by a new version. Because of
+`-T ""`, macOS also asks if any other program wants to read the entry.
+
+Protected projects cannot be opened on Linux yet.
 
 For an interface with KNX IP Secure, `secure_device` is its individual address in the
 project. The keys come from the project. The interface has to prove its identity with
