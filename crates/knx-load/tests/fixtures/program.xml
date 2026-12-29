@@ -48,7 +48,7 @@
     <ComObjectRefs><ComObjectRef Id="M-00FA_A-AF02-01-0000_O-1_R-1" RefId="M-00FA_A-AF02-01-0000_O-1" /></ComObjectRefs>
     <LoadProcedures><LoadProcedure>
       <LdCtrlConnect />
-      <LdCtrlCompareProp ObjIdx="0" PropId="78" InlineData="000000000A01" />
+      <LdCtrlCompareProp ObjIdx="0" PropId="78" InlineData="000000000A0100000000" />
       <LdCtrlLoad LsmIdx="3" />
       <LdCtrlAbsSegment LsmIdx="3" SegType="0" Address="20480" Size="4" />
       <LdCtrlAbsSegment LsmIdx="3" SegType="0" Address="20484" Size="16" />
