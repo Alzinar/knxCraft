@@ -1,0 +1,2 @@
+# ETS files are compared byte for byte
+crates/*/tests/fixtures/** -text

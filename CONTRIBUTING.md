@@ -3,8 +3,8 @@
 This guide explains what is needed so that a KNX device can be used in KnxCraft.
 It is written for people and for AI agents. Both follow the same steps.
 
-> **Status: first version, December 2026.** There is no application code in this
-> repository yet. The KNX facts below can be used today. Steps that depend on
+> **Status: first version, December 2026.** The code can read and
+> edit group addresses so far. The KNX facts below can be used today. Steps that depend on
 > KnxCraft code are marked **OPEN**. Do not guess an answer to an **OPEN** point:
 > raise it in an issue. Whoever settles one updates this file in the same pull
 > request.
@@ -35,9 +35,12 @@ then, and do not add a special case for one device.
 | Not planned | Licensing, login |
 | Later | Diagnostics and bus monitors |
 
+Every crate has its own folder in `crates/`. `knx-project` holds the project data
+and its editing rules, without user interface or network. Before a pull request, run
+`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`.
+
 **OPEN:**
 
-- Crate layout, and the build, test and lint commands
 - How a product file is imported, and where it is stored
 - Names and arguments of the MCP tools
 - Which ETS schema versions are supported

@@ -1,0 +1,502 @@
+use crate::xml::{Document, Element};
+use crate::{DatapointType, Error, GroupAddress, GroupAddressStyle};
+
+/// Element names of the two places where ETS keeps group addresses.
+#[derive(Debug, Clone, Copy)]
+struct Names {
+    list: &'static str,
+    range: &'static str,
+    address: &'static str,
+}
+
+/// File `G` of the local ETS6 project store.
+const STORE: Names = Names {
+    list: "GRs",
+    range: "GR",
+    address: "GA",
+};
+
+/// `0.xml` in an exported project.
+const EXPORT: Names = Names {
+    list: "GroupRanges",
+    range: "GroupRange",
+    address: "GroupAddress",
+};
+
+/// A main or middle group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupRange {
+    pub id: String,
+    pub name: String,
+    pub start: u16,
+    pub end: u16,
+    pub ranges: Vec<GroupRange>,
+    pub groups: Vec<Group>,
+}
+
+/// One group address with its description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub address: GroupAddress,
+    /// As stored. ETS may list several types, separated by spaces.
+    pub datapoint_type: Option<String>,
+}
+
+/// The group addresses of one project.
+///
+/// Editing changes only the elements concerned; the rest of the document stays
+/// byte for byte the same. A failed operation changes nothing.
+#[derive(Debug, Clone)]
+pub struct GroupAddresses {
+    doc: Document,
+    names: Names,
+    /// Depth of the list element, with the root at 0.
+    list_depth: usize,
+    style: GroupAddressStyle,
+    installation_id: String,
+    last_used_puid: u32,
+}
+
+impl GroupAddresses {
+    /// Opens `0.xml` of an exported project or the file `G` of the ETS6 store.
+    ///
+    /// `installation_id` starts every new ID, for example `P-04EE-0`.
+    /// `style` and `last_used_puid` come from the project information, where
+    /// ETS keeps them as `GroupAddressStyle` and `LastUsedPuid`.
+    pub fn open(
+        xml: &str,
+        installation_id: &str,
+        style: GroupAddressStyle,
+        last_used_puid: u32,
+    ) -> Result<Self, Error> {
+        let doc = Document::parse(xml)?;
+        let names = if doc.root.name == "GAs" {
+            STORE
+        } else {
+            EXPORT
+        };
+        let mut depths = Vec::new();
+        find_depths(&doc.root, names.list, 0, &mut depths);
+        let [list_depth] = depths[..] else {
+            return Err(Error::NoGroupAddressList);
+        };
+        let this = Self {
+            doc,
+            names,
+            list_depth,
+            style,
+            installation_id: installation_id.to_owned(),
+            last_used_puid,
+        };
+        this.ranges()?;
+        Ok(this)
+    }
+
+    pub fn to_xml(&self) -> String {
+        self.doc.to_xml()
+    }
+
+    /// The value that belongs into `LastUsedPuid` of the project information.
+    pub fn last_used_puid(&self) -> u32 {
+        self.last_used_puid
+    }
+
+    pub fn style(&self) -> GroupAddressStyle {
+        self.style
+    }
+
+    /// The main groups with everything below them, in file order.
+    pub fn ranges(&self) -> Result<Vec<GroupRange>, Error> {
+        read_ranges(self.list(), self.names)
+    }
+
+    pub fn add_main_group(&mut self, main: u16, name: &str) -> Result<String, Error> {
+        if main > 31 {
+            return Err(Error::InvalidAddress(main.to_string()));
+        }
+        let start = main << 11;
+        self.add_range(None, start.max(1), start + 2047, name)
+    }
+
+    pub fn add_middle_group(
+        &mut self,
+        main: u16,
+        middle: u16,
+        name: &str,
+    ) -> Result<String, Error> {
+        if main > 31 || middle > 7 {
+            return Err(Error::InvalidAddress(format!("{main}/{middle}")));
+        }
+        let start = main << 11 | middle << 8;
+        let parent = self
+            .ranges()?
+            .into_iter()
+            .find(|range| (range.start..=range.end).contains(&start.max(1)))
+            .ok_or(Error::NoRangeFor(start))?;
+        self.add_range(Some(&parent.id), start.max(1), start + 255, name)
+    }
+
+    /// Adds a range at the top level or inside the range `parent`.
+    pub fn add_range(
+        &mut self,
+        parent: Option<&str>,
+        start: u16,
+        end: u16,
+        name: &str,
+    ) -> Result<String, Error> {
+        check_name(name)?;
+        if start == 0 || start > end {
+            return Err(Error::InvalidRange { start, end });
+        }
+        let top = self.ranges()?;
+        let siblings = match parent {
+            None => top,
+            Some(id) => {
+                let parent = find_range(&top, id).ok_or_else(|| Error::NotFound(id.into()))?;
+                if start < parent.start || end > parent.end {
+                    return Err(Error::InvalidRange { start, end });
+                }
+                parent.ranges.clone()
+            }
+        };
+        if let Some(other) = siblings.iter().find(|r| start <= r.end && end >= r.start) {
+            return Err(Error::RangeOverlaps(other.id.clone()));
+        }
+        let (id, puid) = self.new_ids("GR")?;
+        let element = Element::new(
+            self.names.range,
+            &[
+                ("Id", &id),
+                ("RangeStart", &start.to_string()),
+                ("RangeEnd", &end.to_string()),
+                ("Name", name),
+                ("Puid", &puid.to_string()),
+            ],
+        );
+        self.append(parent, element);
+        self.last_used_puid = puid;
+        Ok(id)
+    }
+
+    /// Adds a group address to the group that contains it.
+    pub fn add_group(
+        &mut self,
+        address: GroupAddress,
+        name: &str,
+        datapoint_type: Option<DatapointType>,
+    ) -> Result<String, Error> {
+        check_name(name)?;
+        let top = self.ranges()?;
+        check_free(&top, address)?;
+        let parent = self.range_for(&top, address)?;
+        let (id, puid) = self.new_ids("GA")?;
+        let mut element = Element::new(
+            self.names.address,
+            &[
+                ("Id", &id),
+                ("Address", &address.raw().to_string()),
+                ("Name", name),
+                ("Puid", &puid.to_string()),
+            ],
+        );
+        if let Some(datapoint_type) = datapoint_type {
+            element.set_attribute("DatapointType", &datapoint_type.to_string(), "Puid");
+        }
+        self.append(Some(&parent), element);
+        self.last_used_puid = puid;
+        Ok(id)
+    }
+
+    /// Renames a group address, or a main or middle group.
+    pub fn rename(&mut self, id: &str, name: &str) -> Result<(), Error> {
+        check_name(name)?;
+        self.element_mut(id)?.set_attribute("Name", name, "Puid");
+        Ok(())
+    }
+
+    pub fn set_datapoint_type(
+        &mut self,
+        id: &str,
+        datapoint_type: Option<DatapointType>,
+    ) -> Result<(), Error> {
+        self.group(id)?;
+        let element = self.element_mut(id)?;
+        match datapoint_type {
+            Some(value) => element.set_attribute("DatapointType", &value.to_string(), "Puid"),
+            None => element.remove_attribute("DatapointType"),
+        }
+        Ok(())
+    }
+
+    /// Gives a group another address and moves it to the matching group.
+    pub fn set_address(&mut self, id: &str, address: GroupAddress) -> Result<(), Error> {
+        let current = self.group(id)?.address;
+        if current == address {
+            return Ok(());
+        }
+        let top = self.ranges()?;
+        check_free(&top, address)?;
+        let new_parent = self.range_for(&top, address)?;
+        let value = address.raw().to_string();
+        if self.range_for(&top, current).ok().as_ref() == Some(&new_parent) {
+            self.element_mut(id)?.set_attribute("Address", &value, "");
+        } else {
+            let mut element = self.take(id)?;
+            element.set_attribute("Address", &value, "");
+            self.append(Some(&new_parent), element);
+        }
+        Ok(())
+    }
+
+    /// Removes a group address that nothing else in the document uses.
+    ///
+    /// The file `G` of the ETS6 store does not contain the devices, so uses of
+    /// the address cannot be found there.
+    pub fn remove_group(&mut self, id: &str) -> Result<(), Error> {
+        self.group(id)?;
+        if self.is_referenced(id) {
+            return Err(Error::StillReferenced(id.to_owned()));
+        }
+        self.take(id).map(drop)
+    }
+
+    /// Removes an empty main or middle group.
+    pub fn remove_range(&mut self, id: &str) -> Result<(), Error> {
+        let top = self.ranges()?;
+        let range = find_range(&top, id).ok_or_else(|| Error::NotFound(id.to_owned()))?;
+        if !range.ranges.is_empty() || !range.groups.is_empty() {
+            return Err(Error::RangeNotEmpty(id.to_owned()));
+        }
+        self.take(id).map(drop)
+    }
+
+    fn group(&self, id: &str) -> Result<Group, Error> {
+        fn find(ranges: &[GroupRange], id: &str) -> Option<Group> {
+            ranges.iter().find_map(|range| {
+                let own = range.groups.iter().find(|group| group.id == id).cloned();
+                own.or_else(|| find(&range.ranges, id))
+            })
+        }
+        find(&self.ranges()?, id).ok_or_else(|| Error::NotFound(id.to_owned()))
+    }
+
+    /// ID of the range that takes the address in the style of this project.
+    fn range_for(&self, top: &[GroupRange], address: GroupAddress) -> Result<String, Error> {
+        let mut level = 0;
+        let mut ranges = top;
+        let mut found = None;
+        while let Some(range) = ranges
+            .iter()
+            .find(|range| (range.start..=range.end).contains(&address.raw()))
+        {
+            level += 1;
+            found = Some(range.id.clone());
+            ranges = &range.ranges;
+        }
+        let complete = match self.style {
+            GroupAddressStyle::ThreeLevel => level == 2,
+            GroupAddressStyle::TwoLevel => level == 1,
+            GroupAddressStyle::Free => level >= 1,
+        };
+        found
+            .filter(|_| complete)
+            .ok_or(Error::NoRangeFor(address.raw()))
+    }
+
+    /// Looks for links to the group address outside of the list itself: ETS6
+    /// writes `Links="GA-1 GA-2"`, other places use the complete ID.
+    fn is_referenced(&self, id: &str) -> bool {
+        let short = id.rsplit_once('_').map_or(id, |(_, short)| short);
+        self.doc.root.any(&mut |element| {
+            element.attributes().any(|(name, value)| {
+                name != "Id"
+                    && name != "Name"
+                    && value
+                        .split_whitespace()
+                        .any(|token| token == id || (name == "Links" && token == short))
+            })
+        })
+    }
+
+    /// Numbers that a link still mentions count as used. Otherwise a new group
+    /// address could silently take over the links of a deleted one.
+    fn new_ids(&self, kind: &str) -> Result<(String, u32), Error> {
+        let short = format!("{kind}-");
+        let prefix = format!("{}_{short}", self.installation_id);
+        let mut last = 0u32;
+        let mut puid = self.last_used_puid;
+        self.doc.root.any(&mut |element| {
+            for (name, value) in element.attributes().filter(|(name, _)| *name != "Name") {
+                for token in value.split_whitespace() {
+                    let number = token.strip_prefix(&prefix).or_else(|| {
+                        let token = token.strip_prefix(&short);
+                        token.filter(|_| name == "Links")
+                    });
+                    last = last.max(number.and_then(|n| n.parse().ok()).unwrap_or(0));
+                }
+            }
+            let used = element.attribute("Puid").and_then(|p| p.parse().ok());
+            puid = puid.max(used.unwrap_or(0));
+            false
+        });
+        match (last.checked_add(1), puid.checked_add(1)) {
+            (Some(number), Some(puid)) => Ok((format!("{prefix}{number}"), puid)),
+            _ => Err(Error::IdsExhausted),
+        }
+    }
+
+    fn list(&self) -> &Element {
+        find(&self.doc.root, &|e| e.name == self.names.list).expect("checked in open")
+    }
+
+    fn list_mut(&mut self) -> &mut Element {
+        let name = self.names.list;
+        find_mut(&mut self.doc.root, 0, &|e| e.name == name)
+            .expect("checked in open")
+            .0
+    }
+
+    fn element_mut(&mut self, id: &str) -> Result<&mut Element, Error> {
+        find_mut(self.list_mut(), 0, &|e| e.attribute("Id") == Some(id))
+            .map(|(element, _)| element)
+            .ok_or_else(|| Error::NotFound(id.to_owned()))
+    }
+
+    /// `parent` must exist; the callers have looked it up.
+    fn append(&mut self, parent: Option<&str>, element: Element) {
+        let layout = self.doc.layout.clone();
+        let list_depth = self.list_depth;
+        let list = self.list_mut();
+        match parent {
+            None => list.append(element, list_depth, &layout),
+            Some(id) => {
+                let (parent, depth) =
+                    find_mut(list, list_depth, &|e| e.attribute("Id") == Some(id))
+                        .expect("the parent exists");
+                parent.append(element, depth, &layout);
+            }
+        }
+    }
+
+    fn take(&mut self, id: &str) -> Result<Element, Error> {
+        let is_wanted = |e: &Element| e.attribute("Id") == Some(id);
+        find_mut(self.list_mut(), 0, &|e| e.elements().any(is_wanted))
+            .and_then(|(parent, _)| parent.remove(is_wanted))
+            .ok_or_else(|| Error::NotFound(id.to_owned()))
+    }
+}
+
+fn check_name(name: &str) -> Result<(), Error> {
+    let allowed = |c: char| {
+        matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && c != '\u{fffe}' && c != '\u{ffff}')
+    };
+    if name.chars().all(allowed) {
+        Ok(())
+    } else {
+        Err(Error::InvalidName(name.to_owned()))
+    }
+}
+
+fn check_free(ranges: &[GroupRange], address: GroupAddress) -> Result<(), Error> {
+    for range in ranges {
+        if range.groups.iter().any(|group| group.address == address) {
+            return Err(Error::AddressInUse(address.raw()));
+        }
+        check_free(&range.ranges, address)?;
+    }
+    Ok(())
+}
+
+fn find_range<'a>(ranges: &'a [GroupRange], id: &str) -> Option<&'a GroupRange> {
+    ranges.iter().find_map(|range| {
+        if range.id == id {
+            Some(range)
+        } else {
+            find_range(&range.ranges, id)
+        }
+    })
+}
+
+fn find_depths(element: &Element, name: &str, depth: usize, found: &mut Vec<usize>) {
+    if element.name == name {
+        found.push(depth);
+    }
+    for child in element.elements() {
+        find_depths(child, name, depth + 1, found);
+    }
+}
+
+fn find<'a>(element: &'a Element, test: &dyn Fn(&Element) -> bool) -> Option<&'a Element> {
+    if test(element) {
+        return Some(element);
+    }
+    element.elements().find_map(|child| find(child, test))
+}
+
+/// Finds an element and its depth, counted from `depth` for `element`.
+fn find_mut<'a>(
+    element: &'a mut Element,
+    depth: usize,
+    test: &dyn Fn(&Element) -> bool,
+) -> Option<(&'a mut Element, usize)> {
+    if test(element) {
+        return Some((element, depth));
+    }
+    element
+        .elements_mut()
+        .find_map(|child| find_mut(child, depth + 1, test))
+}
+
+fn read_ranges(parent: &Element, names: Names) -> Result<Vec<GroupRange>, Error> {
+    parent
+        .elements()
+        .filter(|element| element.name == names.range)
+        .map(|element| {
+            let groups = element
+                .elements()
+                .filter(|child| child.name == names.address)
+                .map(read_group)
+                .collect::<Result<_, _>>()?;
+            Ok(GroupRange {
+                id: text(element, "Id")?,
+                name: text(element, "Name")?,
+                start: number(element, "RangeStart")?,
+                end: number(element, "RangeEnd")?,
+                ranges: read_ranges(element, names)?,
+                groups,
+            })
+        })
+        .collect()
+}
+
+fn read_group(element: &Element) -> Result<Group, Error> {
+    let address =
+        GroupAddress::new(number(element, "Address")?).map_err(|_| invalid(element, "Address"))?;
+    Ok(Group {
+        id: text(element, "Id")?,
+        name: text(element, "Name")?,
+        address,
+        datapoint_type: element.attribute("DatapointType").map(str::to_owned),
+    })
+}
+
+fn invalid(element: &Element, attribute: &'static str) -> Error {
+    let element = element.attribute("Id").unwrap_or(&element.name).to_owned();
+    Error::InvalidAttribute { element, attribute }
+}
+
+fn text(element: &Element, attribute: &'static str) -> Result<String, Error> {
+    element
+        .attribute(attribute)
+        .map(str::to_owned)
+        .ok_or_else(|| invalid(element, attribute))
+}
+
+fn number(element: &Element, attribute: &'static str) -> Result<u16, Error> {
+    element
+        .attribute(attribute)
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| invalid(element, attribute))
+}

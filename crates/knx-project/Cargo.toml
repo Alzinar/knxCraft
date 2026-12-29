@@ -1,0 +1,10 @@
+[package]
+name = "knx-project"
+description = "Reads and edits KNX project data without losing content it does not know"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+quick-xml = "0.43.0"
