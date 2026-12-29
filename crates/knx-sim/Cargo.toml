@@ -1,0 +1,11 @@
+[package]
+name = "knx-sim"
+description = "A simulated KNXnet/IP interface with one KNX device behind it, for tests and for recording ETS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+knx-ip = { path = "../knx-ip" }
+x25519-dalek = { version = "3", features = ["static_secrets"] }

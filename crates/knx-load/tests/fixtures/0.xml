@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<KNX xmlns="http://knx.org/xml/project/23"><Project Id="P-0002"><Installations><Installation Name="" BCUKey="4294967295">
+<Topology><Area Id="P-0002-0_A-1" Address="1"><Line Id="P-0002-0_L-1" Address="1"><Segment Id="P-0002-0_S-1" Number="0">
+  <DeviceInstance Id="P-0002-0_DI-1" Address="5" Name="Button" ProductRefId="M-00FA_H-2-1_P-PB1" Hardware2ProgramRefId="M-00FA_H-2-1_HP-AF02-01-0000" ParametersLoaded="true">
+    <ParameterInstanceRefs>
+      <ParameterInstanceRef RefId="P-1_R-1" Value="20" />
+    </ParameterInstanceRefs>
+  </DeviceInstance>
+  <DeviceInstance Id="P-0002-0_DI-2" Address="6" Name="Interface" ProductRefId="M-00FA_H-9-1_P-IF1">
+    <Security LoadedDeviceAuthenticationCodeHash="@DEVICE@" />
+    <BusInterfaces><BusInterface RefId="M-00FA_A-AF09-01-0000_BI-1" PasswordHash="@USER@" /></BusInterfaces>
+  </DeviceInstance>
+</Segment></Line></Area></Topology>
+<GroupAddresses><GroupRanges /></GroupAddresses>
+</Installation></Installations></Project></KNX>

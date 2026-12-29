@@ -1,0 +1,337 @@
+//! A connection to one device on the bus.
+
+use std::time::{Duration, Instant};
+
+use crate::cemi::{CONFIRMATION, Data, INDICATION, to_device};
+use crate::{Error, Tunnel, hex};
+
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
+const ACK_TIMEOUT: Duration = Duration::from_secs(3);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(6);
+const ATTEMPTS: usize = 4;
+/// Every device takes this many bytes of memory in one telegram.
+const BLOCK: usize = 12;
+
+/// What a connection may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// Nothing in the device can change. Writes fail before anything is sent.
+    ReadOnly,
+    ReadWrite,
+}
+
+/// The connection is closed when it is dropped.
+pub struct Device<'t> {
+    tunnel: &'t mut Tunnel,
+    address: u16,
+    access: Access,
+    sent: u8,
+    received: u8,
+    is_open: bool,
+    /// Answers that came before the acknowledgement of their request.
+    early: Vec<Vec<u8>>,
+}
+
+impl<'t> Device<'t> {
+    pub fn connect(tunnel: &'t mut Tunnel, address: u16, access: Access) -> Result<Self, Error> {
+        let mut device = Self {
+            tunnel,
+            address,
+            access,
+            sent: 0,
+            received: 0,
+            is_open: true,
+            early: Vec::new(),
+        };
+        device.send_confirmed(&[0x80])?;
+        Ok(device)
+    }
+
+    /// The system type of the device, for example `0x0701`.
+    pub fn descriptor(&mut self) -> Result<u16, Error> {
+        let answer = self.request(0x300, &[], 0x340, &|_| true)?;
+        match answer[..] {
+            [high, low] => Ok(u16::from_be_bytes([high, low])),
+            _ => Err(Error::Protocol(hex(&answer))),
+        }
+    }
+
+    pub fn read_property(&mut self, object: u8, property: u8, count: u8) -> Result<Vec<u8>, Error> {
+        let head = [object, property, count << 4, 1];
+        let answer = self.request(0x3D5, &head, 0x3D6, &|a| a.starts_with(&head[..2]))?;
+        property_value(object, property, &answer)
+    }
+
+    /// Writes a property and returns the value that the device answers.
+    pub fn write_property(
+        &mut self,
+        object: u8,
+        property: u8,
+        count: u8,
+        value: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        self.check_write()?;
+        let head = [object, property, count << 4, 1];
+        let request = [&head, value].concat();
+        let answer = self.request(0x3D7, &request, 0x3D6, &|a| a.starts_with(&head[..2]))?;
+        property_value(object, property, &answer)
+    }
+
+    pub fn read_memory(&mut self, address: u16, length: usize) -> Result<Vec<u8>, Error> {
+        let mut found = Vec::with_capacity(length);
+        while found.len() < length {
+            let count = (length - found.len()).min(BLOCK);
+            let start = offset_address(address, found.len())?;
+            let head = start.to_be_bytes();
+            let service = 0x200 | count as u16;
+            let answer = self.request(service, &head, 0x240, &|a| a.starts_with(&head))?;
+            if answer.len() != 2 + count {
+                return Err(Error::DeviceRefused(format!("memory 0x{start:04X}")));
+            }
+            found.extend(&answer[2..]);
+        }
+        Ok(found)
+    }
+
+    /// Writes memory and reads it back. Fails if the device has other bytes.
+    pub fn write_memory(&mut self, address: u16, data: &[u8]) -> Result<(), Error> {
+        self.check_write()?;
+        for (index, block) in data.chunks(BLOCK).enumerate() {
+            let start = offset_address(address, index * BLOCK)?;
+            self.write_memory_unverified(start, block)?;
+            if self.read_memory(start, block.len())? != block {
+                return Err(Error::DeviceRefused(format!("memory 0x{start:04X}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes up to 12 bytes without reading them back, for memory that starts
+    /// an action.
+    pub fn write_memory_unverified(&mut self, address: u16, data: &[u8]) -> Result<(), Error> {
+        self.check_write()?;
+        if data.is_empty() || data.len() > BLOCK {
+            return Err(Error::Protocol("length of a memory write".into()));
+        }
+        let body = [&address.to_be_bytes()[..], data].concat();
+        self.send_data(0x280 | data.len() as u16, &body)
+    }
+
+    /// Writes up to 12 bytes to a device in verify mode, which answers with what
+    /// it has stored. Fails if that differs.
+    pub fn write_memory_verified(&mut self, address: u16, data: &[u8]) -> Result<(), Error> {
+        self.check_write()?;
+        if data.is_empty() || data.len() > BLOCK {
+            return Err(Error::Protocol("length of a memory write".into()));
+        }
+        let head = address.to_be_bytes();
+        let body = [&head[..], data].concat();
+        let service = 0x280 | data.len() as u16;
+        let answer = self.request(service, &body, 0x240, &|a| a.starts_with(&head))?;
+        if answer != body {
+            return Err(Error::DeviceRefused(format!("memory 0x{address:04X}")));
+        }
+        Ok(())
+    }
+
+    /// Presents the key that opens a protected device, and returns the access
+    /// level: 0 is the highest, 15 the lowest. Nothing in the device changes.
+    pub fn authorize(&mut self, key: u32) -> Result<u8, Error> {
+        let body = [&[0], &key.to_be_bytes()[..]].concat();
+        let answer = self.request(0x3D1, &body, 0x3D2, &|_| true)?;
+        match answer[..] {
+            [level] => Ok(level),
+            _ => Err(Error::Protocol(hex(&answer))),
+        }
+    }
+
+    /// Restarts the device, which also ends the connection.
+    pub fn restart(mut self) -> Result<(), Error> {
+        self.check_write()?;
+        // The device may restart before it acknowledges.
+        let sequence = self.sent;
+        self.send_confirmed(&tpdu(sequence, 0x380, &[]))?;
+        self.wait(ACK_TIMEOUT, |data| data.tpdu == [0xC2 | sequence << 2])
+            .map(|_| ())
+            .or_else(|error| match error {
+                Error::Timeout(_) | Error::DeviceDisconnected => Ok(()),
+                error => Err(error),
+            })?;
+        // ETS leaves the device this time before it disconnects.
+        std::thread::sleep(Duration::from_secs(1));
+        Ok(())
+    }
+
+    fn check_write(&self) -> Result<(), Error> {
+        match self.access {
+            Access::ReadWrite => Ok(()),
+            Access::ReadOnly => Err(Error::ReadOnly),
+        }
+    }
+
+    /// Sends a request and returns the data of the answer.
+    fn request(
+        &mut self,
+        service: u16,
+        body: &[u8],
+        answer: u16,
+        fits: &dyn Fn(&[u8]) -> bool,
+    ) -> Result<Vec<u8>, Error> {
+        self.send_data(service, body)?;
+        let mask = if answer & 0x3C0 == 0x3C0 {
+            0x3FF
+        } else {
+            0x3C0
+        };
+        let end = Instant::now() + RESPONSE_TIMEOUT;
+        loop {
+            let tpdu = match self.early.pop() {
+                Some(tpdu) => tpdu,
+                None => {
+                    let left = end.saturating_duration_since(Instant::now());
+                    let data = self.wait(left, |data| data.tpdu[0] & 0xC0 == 0x40);
+                    let data = data.map_err(|error| match error {
+                        Error::Timeout(_) => Error::Timeout("answer of the device"),
+                        error => error,
+                    })?;
+                    match self.accept(&data.tpdu)? {
+                        Some(tpdu) => tpdu,
+                        None => continue,
+                    }
+                }
+            };
+            let [first, second, body @ ..] = &tpdu[..] else {
+                continue;
+            };
+            let service = u16::from(first & 3) << 8 | u16::from(*second);
+            if service & mask == answer & mask && fits(body) {
+                return Ok(body.to_vec());
+            }
+        }
+    }
+
+    /// Acknowledges data of the device. `None` for a repeated telegram.
+    fn accept(&mut self, tpdu: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let sequence = tpdu[0] >> 2 & 15;
+        let is_new = sequence == self.received;
+        if !is_new && sequence != self.received.wrapping_sub(1) & 15 {
+            return Err(Error::Protocol("sequence number of the device".into()));
+        }
+        self.send_confirmed(&[0xC2 | sequence << 2])?;
+        if is_new {
+            self.received = (self.received + 1) & 15;
+        }
+        Ok(is_new.then(|| tpdu.to_vec()))
+    }
+
+    /// Sends numbered data until the device acknowledges it.
+    fn send_data(&mut self, service: u16, body: &[u8]) -> Result<(), Error> {
+        let sequence = self.sent;
+        let tpdu = tpdu(sequence, service, body);
+        self.early.clear();
+        for _ in 0..ATTEMPTS {
+            self.send_confirmed(&tpdu)?;
+            let end = Instant::now() + ACK_TIMEOUT;
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                let data = match self.wait(left, |_| true) {
+                    Ok(data) => data,
+                    Err(Error::Timeout(_)) => break,
+                    Err(error) => return Err(error),
+                };
+                if data.tpdu == [0xC2 | sequence << 2] {
+                    self.sent = (self.sent + 1) & 15;
+                    return Ok(());
+                }
+                if data.tpdu == [0xC3 | sequence << 2] {
+                    break;
+                }
+                if data.tpdu[0] & 0xC0 == 0x40
+                    && let Some(answer) = self.accept(&data.tpdu)?
+                {
+                    self.early.push(answer);
+                }
+            }
+        }
+        Err(Error::Timeout("acknowledgement of the device"))
+    }
+
+    /// Sends one telegram and waits until it was on the bus.
+    fn send_confirmed(&mut self, tpdu: &[u8]) -> Result<(), Error> {
+        self.tunnel.send(&to_device(self.address, tpdu))?;
+        let end = Instant::now() + CONFIRM_TIMEOUT;
+        let mut later = Vec::new();
+        let result = loop {
+            let Some(cemi) = self.tunnel.receive(end)? else {
+                break Err(Error::Timeout("confirmation of the interface"));
+            };
+            match Data::parse(&cemi) {
+                Some(data)
+                    if data.message == CONFIRMATION
+                        && data.destination == self.address
+                        && data.tpdu == tpdu =>
+                {
+                    break if data.failed {
+                        Err(Error::Timeout("device on the bus"))
+                    } else {
+                        Ok(())
+                    };
+                }
+                _ => later.push(cemi),
+            }
+        };
+        self.tunnel.put_back(later);
+        result
+    }
+
+    /// The next telegram of this device to us that passes the test.
+    fn wait(&mut self, timeout: Duration, test: impl Fn(&Data) -> bool) -> Result<Data, Error> {
+        let end = Instant::now() + timeout;
+        while let Some(cemi) = self.tunnel.receive(end)? {
+            let Some(data) = Data::parse(&cemi) else {
+                continue;
+            };
+            if data.message != INDICATION || data.to_group || data.source != self.address {
+                continue;
+            }
+            if data.tpdu == [0x81] {
+                self.is_open = false;
+                return Err(Error::DeviceDisconnected);
+            }
+            if test(&data) {
+                return Ok(data);
+            }
+        }
+        Err(Error::Timeout("device"))
+    }
+}
+
+impl Drop for Device<'_> {
+    fn drop(&mut self) {
+        if self.is_open {
+            let _ = self.send_confirmed(&[0x81]);
+        }
+    }
+}
+
+fn tpdu(sequence: u8, service: u16, body: &[u8]) -> Vec<u8> {
+    let first = 0x40 | sequence << 2 | (service >> 8) as u8;
+    let mut tpdu = vec![first, service as u8];
+    tpdu.extend(body);
+    tpdu
+}
+
+fn offset_address(address: u16, offset: usize) -> Result<u16, Error> {
+    u16::try_from(usize::from(address) + offset)
+        .map_err(|_| Error::Protocol("memory address above 0xFFFF".into()))
+}
+
+fn property_value(object: u8, property: u8, answer: &[u8]) -> Result<Vec<u8>, Error> {
+    match answer {
+        // A count of zero means that the access failed.
+        [_, _, count, _, value @ ..] if count >> 4 != 0 => Ok(value.to_vec()),
+        _ => Err(Error::DeviceRefused(format!(
+            "property {property} of object {object}"
+        ))),
+    }
+}
