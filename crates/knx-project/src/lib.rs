@@ -5,14 +5,22 @@
 
 mod address;
 mod archive;
+mod compare;
+mod devices;
 mod groups;
+mod program;
 mod xml;
 
 use std::fmt;
 
 pub use address::{DatapointType, GroupAddress, GroupAddressStyle};
 pub use archive::ProjectFile;
+pub use compare::{
+    Comparison, DeviceComparison, DeviceState, ObjectChange, ParameterChange, compare,
+};
+pub use devices::{Device, Flags, GroupObject, LinkedGroup};
 pub use groups::{Group, GroupAddresses, GroupRange};
+pub use program::Parameter;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -53,6 +61,9 @@ pub enum Error {
     /// The document does not contain the devices, so it cannot show whether
     /// this address is still in use.
     UsesUnknown(String),
+    /// The product data of this device type cannot be evaluated in reasonable
+    /// time, for example because it refers to itself.
+    ProductTooComplex(String),
     /// All numbers for new IDs are used up.
     IdsExhausted,
 }
@@ -89,6 +100,9 @@ impl fmt::Display for Error {
                 f,
                 "this file does not show whether the group address is still in use: {id}"
             ),
+            Self::ProductTooComplex(id) => {
+                write!(f, "the product data is too complex to evaluate: {id}")
+            }
             Self::IdsExhausted => write!(f, "no free ID is left"),
         }
     }

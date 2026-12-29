@@ -107,6 +107,10 @@ impl GroupAddresses {
         self.doc.to_xml()
     }
 
+    pub(crate) fn root(&self) -> &Element {
+        &self.doc.root
+    }
+
     /// The value that belongs into `LastUsedPuid` of the project information.
     pub fn last_used_puid(&self) -> u32 {
         self.last_used_puid

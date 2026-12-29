@@ -1,0 +1,423 @@
+use std::collections::{BTreeMap, HashMap};
+
+use crate::program::{Parameter, Program, Stored, VisibleObject, collect, translations};
+use crate::xml::{Document, Element};
+use crate::{Error, Group, GroupAddress, GroupAddresses, GroupRange};
+
+/// A device of the project with everything its user can set.
+#[derive(Debug, Clone)]
+pub struct Device {
+    /// ID in the project, for example `P-04EE-0_DI-3`.
+    pub id: String,
+    /// Individual address such as `1.1.5`. Without a line, or before an address
+    /// is assigned, the missing part is a dash.
+    pub address: String,
+    pub name: String,
+    pub description: String,
+    /// Building, floor, room and so on.
+    pub location: Vec<String>,
+    pub manufacturer: String,
+    pub product: String,
+    pub order_number: String,
+    pub application: String,
+    pub application_version: Option<u32>,
+    /// Settings that ETS shows for this device, in the same order.
+    pub parameters: Vec<Parameter>,
+    /// Visible group objects, and any others that have links, by number.
+    pub objects: Vec<GroupObject>,
+    /// False if the project lacks the product data. Then there are no
+    /// parameters, and the group objects have no names.
+    pub has_product_data: bool,
+    pub(crate) application_id: String,
+    /// All stored values, including those of settings that are hidden now.
+    pub(crate) stored: HashMap<String, String>,
+}
+
+/// A group object, also called communication object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupObject {
+    /// ID of the object within the device.
+    pub id: String,
+    pub number: Option<i64>,
+    pub name: String,
+    pub function: String,
+    /// Entered by the user.
+    pub description: String,
+    /// The first one is the address that the object sends to.
+    pub links: Vec<LinkedGroup>,
+    pub flags: Flags,
+    /// Flags without changes by the user.
+    pub default_flags: Flags,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedGroup {
+    /// ID of the group address, for example `P-04EE-0_GA-7`.
+    pub id: String,
+    pub address: GroupAddress,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Flags {
+    pub communication: bool,
+    pub read: bool,
+    pub write: bool,
+    pub transmit: bool,
+    pub update: bool,
+    pub read_on_init: bool,
+}
+
+impl Flags {
+    /// The first of the elements that has an attribute decides.
+    fn read(elements: &[&Element]) -> Self {
+        let flag = |name: &str| {
+            let value = elements.iter().find_map(|e| e.attribute(name));
+            matches!(value, Some("Enabled" | "true" | "1"))
+        };
+        Self {
+            communication: flag("CommunicationFlag"),
+            read: flag("ReadFlag"),
+            write: flag("WriteFlag"),
+            transmit: flag("TransmitFlag"),
+            update: flag("UpdateFlag"),
+            read_on_init: flag("ReadOnInitFlag"),
+        }
+    }
+}
+
+type ReadFile<'a> = dyn FnMut(&str) -> Result<Option<Document>, Error> + 'a;
+
+/// `file` reads a file of the archive, or gives `None` if it is missing.
+pub(crate) fn read(
+    groups: &GroupAddresses,
+    language: &str,
+    file: &mut ReadFile,
+) -> Result<Vec<Device>, Error> {
+    let root = groups.root();
+    let mut links = HashMap::new();
+    index_groups(groups.ranges()?, &mut links);
+    let mut locations = HashMap::new();
+    find_locations(root, &mut Vec::new(), &mut locations);
+    let mut found = Vec::new();
+    find_devices(root, ["-", "-"], &mut found);
+
+    let mut catalog = Catalog::default();
+    let master = if found.is_empty() {
+        None
+    } else {
+        file("knx_master.xml")?
+    };
+    let manufacturers = master.as_ref().map(|d| manufacturers(&d.root));
+
+    // Application programs can be large, so only one at a time is in memory.
+    let mut by_program: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut devices = Vec::new();
+    for (index, (address, element)) in found.iter().enumerate() {
+        let id = element
+            .attribute("Id")
+            .ok_or_else(|| Error::InvalidAttribute {
+                element: "DeviceInstance".to_owned(),
+                attribute: "Id",
+            })?;
+        let text = |name| element.attribute(name).unwrap_or_default().to_owned();
+        let product_id = text("ProductRefId");
+        let manufacturer = product_id.split('_').next().unwrap_or_default().to_owned();
+        catalog.load(&manufacturer, language, file)?;
+        let product = catalog.products.get(&product_id).cloned();
+        let (product, order_number) = product.unwrap_or_default();
+        let application_id = catalog
+            .programs
+            .get(&text("Hardware2ProgramRefId"))
+            .cloned()
+            .unwrap_or_default();
+        by_program
+            .entry(application_id.clone())
+            .or_default()
+            .push(index);
+        let names = manufacturers.as_ref();
+        devices.push(Device {
+            id: id.to_owned(),
+            address: address.clone(),
+            name: text("Name"),
+            description: text("Description"),
+            location: locations.get(id).cloned().unwrap_or_default(),
+            manufacturer: names
+                .and_then(|names| names.get(&manufacturer).cloned())
+                .unwrap_or(manufacturer),
+            product,
+            order_number,
+            application: String::new(),
+            application_version: None,
+            parameters: Vec::new(),
+            objects: Vec::new(),
+            has_product_data: false,
+            application_id,
+            stored: HashMap::new(),
+        });
+    }
+
+    for (id, indices) in by_program {
+        let document = match id.split_once('_') {
+            Some((manufacturer, _)) => file(&format!("{manufacturer}/{id}.xml"))?,
+            None => None,
+        };
+        let program = document
+            .as_ref()
+            .and_then(|document| Program::new(&document.root, &id, language));
+        for index in indices {
+            fill_device(
+                &mut devices[index],
+                found[index].1,
+                program.as_ref(),
+                &links,
+            )?;
+        }
+    }
+    devices.sort_by_cached_key(|device| {
+        let parts = device.address.split('.');
+        parts
+            .map(|part| part.parse().unwrap_or(u32::MAX))
+            .collect::<Vec<_>>()
+    });
+    Ok(devices)
+}
+
+fn fill_device(
+    device: &mut Device,
+    element: &Element,
+    program: Option<&Program>,
+    groups: &HashMap<String, LinkedGroup>,
+) -> Result<(), Error> {
+    let short = |id: &str| -> String {
+        // ETS shortens some of the IDs, but not all of them.
+        program.map_or(id, |program| program.short(id)).to_owned()
+    };
+    let list = |list: &str, name: &'static str| {
+        element
+            .elements()
+            .filter(move |e| e.name == list)
+            .flat_map(Element::elements)
+            .filter(move |e| e.name == name)
+            .collect::<Vec<_>>()
+    };
+    let mut stored = Stored::default();
+    for value in list("ParameterInstanceRefs", "ParameterInstanceRef") {
+        if let (Some(id), Some(value)) = (value.attribute("RefId"), value.attribute("Value")) {
+            stored.values.insert(short(id), value.to_owned());
+        }
+    }
+    for module in list("ModuleInstances", "ModuleInstance") {
+        stored.modules.extend(module.attribute("Id").map(short));
+    }
+    let visible = match program {
+        Some(program) => {
+            device.has_product_data = true;
+            device.application = program.name().to_owned();
+            device.application_version = program.version();
+            program.evaluate(&stored)?
+        }
+        None => Default::default(),
+    };
+    device.stored = stored.values;
+    device.parameters = visible.parameters;
+
+    let mut instances: Vec<(String, &Element)> =
+        list("ComObjectInstanceRefs", "ComObjectInstanceRef")
+            .into_iter()
+            .filter_map(|e| Some((short(e.attribute("RefId")?), e)))
+            .collect();
+    for object in &visible.objects {
+        let position = instances.iter().position(|(id, _)| *id == object.id);
+        let instance = position.map(|position| instances.remove(position).1);
+        device.objects.push(read_object(object, instance, groups));
+    }
+    // Links of hidden objects still exist, so they must not get lost.
+    for (id, instance) in instances {
+        let links = read_links(instance, groups);
+        if !links.is_empty() {
+            let text = |name| instance.attribute(name).unwrap_or_default().to_owned();
+            let flags = Flags::read(&[instance]);
+            device.objects.push(GroupObject {
+                id,
+                number: None,
+                name: text("Text"),
+                function: text("FunctionText"),
+                description: text("Description"),
+                links,
+                flags,
+                default_flags: flags,
+            });
+        }
+    }
+    device
+        .objects
+        .sort_by_key(|object| object.number.unwrap_or(i64::MAX));
+    Ok(())
+}
+
+fn read_object(
+    object: &VisibleObject,
+    instance: Option<&Element>,
+    groups: &HashMap<String, LinkedGroup>,
+) -> GroupObject {
+    let default_flags = Flags::read(&[object.reference, object.base]);
+    GroupObject {
+        id: object.id.clone(),
+        number: Some(object.number),
+        name: object.name.clone(),
+        function: object.function.clone(),
+        description: instance
+            .and_then(|e| e.attribute("Description"))
+            .unwrap_or_default()
+            .to_owned(),
+        links: instance.map_or_else(Vec::new, |e| read_links(e, groups)),
+        flags: instance.map_or(default_flags, |instance| {
+            Flags::read(&[instance, object.reference, object.base])
+        }),
+        default_flags,
+    }
+}
+
+/// ETS 5.7 and later write `Links="GA-1 GA-2"`, older versions a list of
+/// `Send` and `Receive` elements.
+fn read_links(instance: &Element, groups: &HashMap<String, LinkedGroup>) -> Vec<LinkedGroup> {
+    let links = instance.attribute("Links").unwrap_or_default();
+    let connectors = instance
+        .elements()
+        .filter(|e| e.name == "Connectors")
+        .flat_map(Element::elements)
+        .filter_map(|e| e.attribute("GroupAddressRefId"));
+    links
+        .split_whitespace()
+        .chain(connectors)
+        .filter_map(|id| groups.get(last_part(id)).cloned())
+        .collect()
+}
+
+fn last_part(id: &str) -> &str {
+    id.rsplit_once('_').map_or(id, |(_, last)| last)
+}
+
+fn index_groups(ranges: Vec<GroupRange>, links: &mut HashMap<String, LinkedGroup>) {
+    for range in ranges {
+        for Group {
+            id, name, address, ..
+        } in range.groups
+        {
+            let short = last_part(&id).to_owned();
+            links.insert(short, LinkedGroup { id, address, name });
+        }
+        index_groups(range.ranges, links);
+    }
+}
+
+/// `position` holds the numbers of the area and the line.
+fn find_devices<'a>(
+    element: &'a Element,
+    position: [&'a str; 2],
+    found: &mut Vec<(String, &'a Element)>,
+) {
+    for child in element.elements() {
+        let number = child.attribute("Address").filter(|text| !text.is_empty());
+        let number = number.unwrap_or("-");
+        let [area, line] = position;
+        match child.name.as_str() {
+            "Area" => find_devices(child, [number, "-"], found),
+            "Line" => find_devices(child, [area, number], found),
+            "DeviceInstance" => found.push((format!("{area}.{line}.{number}"), child)),
+            _ => find_devices(child, position, found),
+        }
+    }
+}
+
+fn find_locations(
+    element: &Element,
+    path: &mut Vec<String>,
+    found: &mut HashMap<String, Vec<String>>,
+) {
+    for child in element.elements() {
+        match child.name.as_str() {
+            "Space" | "BuildingPart" => {
+                path.push(child.attribute("Name").unwrap_or_default().to_owned());
+                find_locations(child, path, found);
+                path.pop();
+            }
+            "DeviceInstanceRef" if !path.is_empty() => {
+                if let Some(id) = child.attribute("RefId") {
+                    found.insert(id.to_owned(), path.clone());
+                }
+            }
+            _ => find_locations(child, path, found),
+        }
+    }
+}
+
+fn manufacturers(master: &Element) -> HashMap<String, String> {
+    let mut found = Vec::new();
+    collect(master, "Manufacturer", &mut found);
+    found
+        .into_iter()
+        .filter_map(|e| {
+            Some((
+                e.attribute("Id")?.to_owned(),
+                e.attribute("Name")?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// What the `Hardware.xml` files say about the products.
+#[derive(Default)]
+struct Catalog {
+    loaded: Vec<String>,
+    /// Name and order number by product ID.
+    products: HashMap<String, (String, String)>,
+    /// Application program by the ID that a device refers to.
+    programs: HashMap<String, String>,
+}
+
+impl Catalog {
+    fn load(
+        &mut self,
+        manufacturer: &str,
+        language: &str,
+        file: &mut ReadFile,
+    ) -> Result<(), Error> {
+        if manufacturer.is_empty() || self.loaded.iter().any(|id| id == manufacturer) {
+            return Ok(());
+        }
+        self.loaded.push(manufacturer.to_owned());
+        let Some(document) = file(&format!("{manufacturer}/Hardware.xml"))? else {
+            return Ok(());
+        };
+        let translated: HashMap<_, _> =
+            translations(&document.root, language).into_iter().collect();
+        let mut elements = Vec::new();
+        collect(&document.root, "Product", &mut elements);
+        for product in elements {
+            let Some(id) = product.attribute("Id") else {
+                continue;
+            };
+            let name = translated.get(&(id, "Text")).copied();
+            let name = name.or_else(|| product.attribute("Text"));
+            let order_number = product.attribute("OrderNumber").unwrap_or_default();
+            self.products.insert(
+                id.to_owned(),
+                (name.unwrap_or_default().to_owned(), order_number.to_owned()),
+            );
+        }
+        let mut elements = Vec::new();
+        collect(&document.root, "Hardware2Program", &mut elements);
+        for link in elements {
+            let program = link
+                .elements()
+                .find(|e| e.name == "ApplicationProgramRef")
+                .and_then(|e| e.attribute("RefId"));
+            if let (Some(id), Some(program)) = (link.attribute("Id"), program) {
+                self.programs.insert(id.to_owned(), program.to_owned());
+            }
+        }
+        Ok(())
+    }
+}
