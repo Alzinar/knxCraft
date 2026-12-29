@@ -1,4 +1,4 @@
-use crate::xml::{Document, Element};
+use crate::xml::{Document, Element, Layout};
 use crate::{DatapointType, Error, GroupAddress, GroupAddressStyle};
 
 /// Element names of the two places where ETS keeps group addresses.
@@ -105,6 +105,88 @@ impl GroupAddresses {
 
     pub fn to_xml(&self) -> String {
         self.doc.to_xml()
+    }
+
+    /// The group addresses as a file for "Import group addresses" in ETS.
+    ///
+    /// ETS does not ask for a signature here. The format has no place for
+    /// devices, links, comments and security keys, so they are left out.
+    ///
+    /// ETS adds groups and replaces those with the same address. It deletes
+    /// nothing, and `Central` stays on in ETS if it is missing here.
+    pub fn to_ets_import(&self) -> Result<String, Error> {
+        let root = Element::new(
+            "GroupAddress-Export",
+            &[("xmlns", "http://knx.org/xml/ga-export/01")],
+        );
+        let mut doc = Document::new(root);
+        let layout = doc.layout.clone();
+        self.export_children(self.list(), &mut doc.root, 0, false, &layout)?;
+        Ok(doc.to_xml())
+    }
+
+    fn export_children(
+        &self,
+        source: &Element,
+        target: &mut Element,
+        depth: usize,
+        unfiltered: bool,
+        layout: &Layout,
+    ) -> Result<(), Error> {
+        for element in source.elements() {
+            // Like ETS, a group passes this setting on to everything inside it.
+            let unfiltered = unfiltered || element.attribute("Unfiltered") == Some("true");
+            let mut attributes = vec![("Name", text(element, "Name")?)];
+            let is_range = element.name == self.names.range;
+            // Name in the project and name in the exported file.
+            let optional: &[(&str, &str)] = if is_range {
+                for limit in ["RangeStart", "RangeEnd"] {
+                    attributes.push((limit, number(element, limit)?.to_string()));
+                }
+                &[
+                    ("Unfiltered", "Unfiltered"),
+                    ("Description", "Description"),
+                    ("Security", "Security"),
+                ]
+            } else if element.name == self.names.address {
+                let address = read_group(element)?.address;
+                attributes.push(("Address", address.format(self.style)));
+                &[
+                    ("Central", "Central"),
+                    ("Unfiltered", "Unfiltered"),
+                    ("Description", "Description"),
+                    ("DatapointType", "DPTs"),
+                    ("Security", "Security"),
+                ]
+            } else {
+                continue;
+            };
+            for (from, to) in optional {
+                let value = match *from {
+                    "Unfiltered" if unfiltered => "true".to_owned(),
+                    // ETS ignores the types unless commas separate them. It
+                    // then takes the first one.
+                    "DatapointType" => {
+                        let types = element.attribute(from).unwrap_or_default();
+                        types.split_whitespace().collect::<Vec<_>>().join(",")
+                    }
+                    _ => element.attribute(from).unwrap_or_default().to_owned(),
+                };
+                if !value.is_empty() {
+                    attributes.push((to, value));
+                }
+            }
+            let attributes: Vec<_> = attributes.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let name = if is_range {
+                "GroupRange"
+            } else {
+                "GroupAddress"
+            };
+            let mut new = Element::new(name, &attributes);
+            self.export_children(element, &mut new, depth + 1, unfiltered, layout)?;
+            target.append(new, depth, layout);
+        }
+        Ok(())
     }
 
     /// The value that belongs into `LastUsedPuid` of the project information.

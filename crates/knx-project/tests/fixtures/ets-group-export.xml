@@ -1,0 +1,12 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<GroupAddress-Export xmlns="http://knx.org/xml/ga-export/01">
+  <GroupRange Name="Testgruppe" RangeStart="1" RangeEnd="2047">
+    <GroupRange Name="Mitte A" RangeStart="1" RangeEnd="255">
+      <GroupAddress Name="Licht" Address="0/0/1" Central="true" Description="Zeile ä &amp; &quot;b&quot;" DPTs="DPST-1-1" Security="Off" />
+      <GroupAddress Name="Neu2" Address="0/0/2" />
+    </GroupRange>
+    <GroupRange Name="Küche &amp; &lt;B&gt; &quot;x&quot;" RangeStart="256" RangeEnd="511">
+      <GroupAddress Name="Flur" Address="0/1/9" />
+    </GroupRange>
+  </GroupRange>
+</GroupAddress-Export>
