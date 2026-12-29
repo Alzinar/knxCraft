@@ -3,6 +3,7 @@
 //! Reading a project can take seconds, so it happens in the background. The
 //! results come back through a channel.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,12 +12,14 @@ use std::thread;
 
 use eframe::egui;
 use egui::{
-    CentralPanel, Context, Id, Key, KeyboardShortcut, MenuBar, Modal, Modifiers, Panel, Sense,
-    TextEdit, Ui, ViewportCommand, vec2,
+    CentralPanel, Context, Id, Key, KeyboardShortcut, MenuBar, Modal, Modifiers, Panel, ScrollArea,
+    Sense, TextEdit, Ui, ViewportCommand, vec2,
 };
-use knx_project::{Error, ProjectFile};
+use knx_project::{Error, GroupAddressStyle, ProjectFile};
 
-use crate::editor::Editor;
+use crate::edit::{Change, Edit, Edited, NewKind, Version, go};
+use crate::editor::{Editor, Output, new_entries};
+use crate::forms::{Answer, NewForm, Picker};
 use crate::model::{Model, Selection, fingerprint};
 use crate::texts::{Language, Texts};
 use crate::tree::{Icon, Tree, paint_icon};
@@ -25,7 +28,16 @@ const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O)
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const SAVE_AS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+const QUIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
 const LANGUAGE_KEY: &str = "language";
+/// Fingerprints of files that KnxCraft has changed.
+const OWN_FILES_KEY: &str = "own_files";
+const MAX_OWN_FILES: usize = 100;
+/// How many edits can be undone.
+const MAX_CHANGES: usize = 200;
 
 /// Which of the two views the left column shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,11 +51,28 @@ struct Open {
     path: PathBuf,
     /// Of the file on disk when it was opened or saved.
     fingerprint: u64,
-    model: Model,
+    /// ETS cannot import this file any more, because KnxCraft has changed it.
+    is_own: bool,
+    /// Fingerprint of the file from ETS, if it was one when it was opened.
+    original: Option<u64>,
+    model: Arc<Model>,
+    /// Numbers of the version that is shown and of the one on disk.
+    version: u64,
+    saved_version: u64,
+    last_version: u64,
+    /// Edits with the numbers of the versions before and after them.
+    undo: Vec<(Change, u64, u64)>,
+    redo: Vec<(Change, u64, u64)>,
     buildings: Tree,
     topology: Tree,
     groups: Tree,
     selection: Selection,
+}
+
+impl Open {
+    fn is_modified(&self) -> bool {
+        self.version != self.saved_version
+    }
 }
 
 /// What a thread in the background has finished.
@@ -58,6 +87,15 @@ enum Done {
         language: Language,
         result: Result<Model, Error>,
     },
+    Edited {
+        /// Why links would be deleted.
+        reason: &'static str,
+        result: Result<Box<Edited>, Error>,
+    },
+    Moved {
+        is_undo: bool,
+        result: Result<Box<Version>, Error>,
+    },
 }
 
 /// Only one thing can run at a time.
@@ -67,6 +105,7 @@ enum Busy {
     Dialog,
     Opening,
     Reading,
+    Editing,
 }
 
 enum Dialog {
@@ -79,14 +118,37 @@ enum Dialog {
         title: String,
         text: String,
     },
+    New(NewForm),
+    Picker(Picker),
+    /// Asks whether the links may be deleted.
+    LostLinks {
+        edited: Box<Edited>,
+        text: &'static str,
+    },
+    /// Asks what to do with changes before something else happens.
+    Unsaved(Command),
+    /// Asks whether to replace the file that ETS has exported.
+    Original,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Command {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
     Open,
     Save,
     SaveAs,
+    Quit,
+    Undo,
+    Redo,
     Language(Language),
+    /// Something new near the selection.
+    New(NewKind, Selection),
+    /// A group address, or a main or middle group.
+    Delete(Selection),
+    LinkObject {
+        device: String,
+        object: String,
+    },
+    LinkGroup(String),
 }
 
 pub struct App {
@@ -96,6 +158,14 @@ pub struct App {
     editor: Editor,
     busy: Option<Busy>,
     dialog: Option<Dialog>,
+    /// Edits that wait for the one before them.
+    edits: VecDeque<Edit>,
+    /// Waits until all edits are made.
+    command: Option<Command>,
+    /// Follows once the project is saved.
+    after_saving: Option<Command>,
+    may_quit: bool,
+    own_files: Vec<u64>,
     status: String,
     window_title: String,
     done: Receiver<Done>,
@@ -112,6 +182,11 @@ impl App {
             editor: Editor::new(),
             busy: None,
             dialog: None,
+            edits: VecDeque::new(),
+            command: None,
+            after_saving: None,
+            may_quit: false,
+            own_files: Vec::new(),
             status: String::new(),
             window_title: String::new(),
             done,
@@ -125,7 +200,11 @@ impl App {
             .and_then(|storage| storage.get_string(LANGUAGE_KEY))
             .or_else(sys_locale::get_locale)
             .unwrap_or_default();
-        Self::new(Language::from_code(&language))
+        let mut app = Self::new(Language::from_code(&language));
+        let own = storage.and_then(|storage| storage.get_string(OWN_FILES_KEY));
+        let own = own.unwrap_or_default();
+        app.own_files = own.split(',').filter_map(|n| n.parse().ok()).collect();
+        app
     }
 
     fn run(&mut self, ctx: &Context, busy: Busy, job: impl FnOnce() -> Done + Send + 'static) {
@@ -138,7 +217,13 @@ impl App {
         });
     }
 
+    /// Whether something is going on in the background or waits for it.
+    pub fn is_busy(&self) -> bool {
+        self.busy.is_some() || !self.edits.is_empty()
+    }
+
     /// Opens a project. The one that is open now stays until this has worked.
+    /// Its changes that are not saved are lost then.
     pub fn open_project(&mut self, ctx: &Context, path: PathBuf, password: Option<String>) {
         let language = self.language;
         self.status.clear();
@@ -161,32 +246,184 @@ impl App {
         });
     }
 
-    fn command(&mut self, command: Command, ctx: &Context, frame: &eframe::Frame) {
-        if self.busy.is_some() || self.dialog.is_some() {
+    /// Makes an edit in the background, after those that are waiting.
+    fn edit(&mut self, ctx: &Context, edit: Edit) {
+        self.edits.push_back(edit);
+        self.next_edit(ctx);
+    }
+
+    fn next_edit(&mut self, ctx: &Context) {
+        let is_asking = matches!(self.dialog, Some(Dialog::LostLinks { .. }));
+        if self.busy.is_some() || is_asking {
             return;
         }
+        let (Some(open), Some(edit)) = (&self.open, self.edits.pop_front()) else {
+            self.edits.clear();
+            self.editor.fields.settle();
+            return;
+        };
+        self.status.clear();
+        let (file, model) = (Arc::clone(&open.file), Arc::clone(&open.model));
+        let language = self.language.code();
         let t = self.language.texts();
-        match command {
-            Command::Language(language) => self.change_language(ctx, language),
-            Command::Open => {
-                // macOS needs the dialog to be created in the main thread.
-                let choice = rfd::AsyncFileDialog::new()
-                    .set_parent(frame)
-                    .add_filter(t.ets_project, &["knxproj"])
-                    .pick_file();
-                self.run(ctx, Busy::Dialog, move || {
-                    let file = pollster::block_on(choice);
-                    Done::OpenChosen(file.map(|file| file.path().to_owned()))
+        let reason = match edit {
+            Edit::SetParameter { .. } => t.lose_by_setting,
+            _ => t.lose_by_delete,
+        };
+        self.run(ctx, Busy::Editing, move || Done::Edited {
+            reason,
+            result: edit.apply(&file, &model, language).map(Box::new),
+        });
+    }
+
+    fn edit_is_done(&mut self, reason: &'static str, result: Result<Box<Edited>, Error>) {
+        let t = self.language.texts();
+        match result {
+            Ok(edited) if !edited.lost_links.is_empty() => {
+                self.dialog = Some(Dialog::LostLinks {
+                    edited,
+                    text: reason,
                 });
             }
+            Ok(edited) => {
+                if matches!(self.dialog, Some(Dialog::New(_))) {
+                    self.dialog = None;
+                }
+                self.accept(*edited);
+            }
+            Err(error) => {
+                self.edits.clear();
+                self.command = None;
+                self.editor.fields.settle();
+                let error = t.error(&error, self.style());
+                if let Some(Dialog::New(form)) = &mut self.dialog {
+                    form.error = Some(error);
+                } else {
+                    self.message(t.not_changed, error);
+                }
+            }
+        }
+    }
+
+    fn accept(&mut self, edited: Edited) {
+        let t = self.language.texts();
+        let Some(open) = &mut self.open else { return };
+        let before = open.version;
+        open.last_version += 1;
+        open.version = open.last_version;
+        open.undo.push((edited.change, before, open.version));
+        if open.undo.len() > MAX_CHANGES {
+            open.undo.remove(0);
+        }
+        open.redo.clear();
+        if edited.other_settings > 0 {
+            self.status = format!("{} {}", t.others_changed, edited.other_settings);
+        }
+        self.show_version(edited.version);
+        if let Some(selection) = edited.select {
+            self.select(selection);
+        }
+    }
+
+    fn show_version(&mut self, version: Version) {
+        let Some(open) = &mut self.open else { return };
+        open.file = Arc::new(version.file);
+        open.model = Arc::new(version.model);
+        if !open.model.contains(&open.selection) {
+            open.selection = Selection::Project;
+        }
+        self.fill_trees();
+    }
+
+    /// Undoes the last edit, or makes the last undone one again.
+    fn go(&mut self, ctx: &Context, is_undo: bool) {
+        let Some(open) = &self.open else { return };
+        let changes = if is_undo { &open.undo } else { &open.redo };
+        let Some((change, ..)) = changes.last().cloned() else {
+            return;
+        };
+        self.status.clear();
+        let (file, model) = (Arc::clone(&open.file), Arc::clone(&open.model));
+        let language = self.language.code();
+        self.run(ctx, Busy::Editing, move || {
+            let step = if is_undo {
+                &change.back
+            } else {
+                &change.forward
+            };
+            let result = go(&file, &model, step, &change.devices, language);
+            Done::Moved {
+                is_undo,
+                result: result.map(Box::new),
+            }
+        });
+    }
+
+    fn has_gone(&mut self, is_undo: bool, version: Version) {
+        let Some(open) = &mut self.open else { return };
+        let (from, to) = if is_undo {
+            (&mut open.undo, &mut open.redo)
+        } else {
+            (&mut open.redo, &mut open.undo)
+        };
+        if let Some((change, before, after)) = from.pop() {
+            open.version = if is_undo { before } else { after };
+            to.push((change, before, after));
+        }
+        self.show_version(version);
+    }
+
+    fn style(&self) -> Option<GroupAddressStyle> {
+        self.open.as_ref().map(|open| open.model.style)
+    }
+
+    fn message(&mut self, title: &str, text: String) {
+        self.dialog = Some(Dialog::Message {
+            title: title.to_owned(),
+            text,
+        });
+    }
+
+    /// Takes over what the user is typing, and then carries out the command.
+    fn command(&mut self, ctx: &Context, command: Command) {
+        if self.dialog.is_some() || self.command.is_some() {
+            return;
+        }
+        for edit in self.editor.fields.leave_all() {
+            self.edit(ctx, edit);
+        }
+        self.command = Some(command);
+    }
+
+    fn is_idle(&self) -> bool {
+        self.busy.is_none() && self.edits.is_empty() && self.dialog.is_none()
+    }
+
+    fn carry_out(&mut self, ctx: &Context, frame: &eframe::Frame, command: Command) {
+        let t = self.language.texts();
+        let is_modified = self.open.as_ref().is_some_and(Open::is_modified);
+        match command {
+            Command::Open | Command::Quit if is_modified => {
+                self.dialog = Some(Dialog::Unsaved(command));
+            }
+            Command::Open | Command::Quit => self.leave_project(ctx, frame, &command),
+            Command::Language(language) => self.change_language(ctx, language),
+            Command::Undo => self.go(ctx, true),
+            Command::Redo => self.go(ctx, false),
             Command::Save => self.save(),
             Command::SaveAs => {
                 let Some(open) = &self.open else { return };
-                let name = open.path.file_name().unwrap_or_default();
+                let name = if open.is_own || !open.is_modified() {
+                    let name = open.path.file_name().unwrap_or_default();
+                    name.to_string_lossy().into_owned()
+                } else {
+                    let name = open.path.file_stem().unwrap_or_default();
+                    format!("{} (KnxCraft).knxproj", name.to_string_lossy())
+                };
                 let mut dialog = rfd::AsyncFileDialog::new()
                     .set_parent(frame)
                     .add_filter(t.ets_project, &["knxproj"])
-                    .set_file_name(name.to_string_lossy());
+                    .set_file_name(name);
                 if let Some(folder) = open.path.parent() {
                     dialog = dialog.set_directory(folder);
                 }
@@ -196,11 +433,47 @@ impl App {
                     Done::SaveChosen(file.map(|file| file.path().to_owned()))
                 });
             }
+            Command::New(kind, near) => {
+                if let Some(open) = &self.open {
+                    self.dialog = Some(Dialog::New(NewForm::new(kind, &open.model, &near)));
+                }
+            }
+            Command::Delete(Selection::Group(id)) => self.edit(ctx, Edit::DeleteGroup(id)),
+            Command::Delete(Selection::Range(id)) => self.edit(ctx, Edit::DeleteRange(id)),
+            Command::Delete(_) => {}
+            Command::LinkObject { device, object } => {
+                let model = self.open.as_ref().map(|open| &open.model);
+                let picker = model.and_then(|model| Picker::groups(model, &device, &object, t));
+                self.dialog = picker.map(Dialog::Picker);
+            }
+            Command::LinkGroup(id) => {
+                let model = self.open.as_ref().map(|open| &open.model);
+                let picker = model.and_then(|model| Picker::objects(model, &id, t));
+                self.dialog = picker.map(Dialog::Picker);
+            }
         }
     }
 
+    /// Quits or opens another project. The changes are saved or not wanted.
+    fn leave_project(&mut self, ctx: &Context, frame: &eframe::Frame, command: &Command) {
+        if *command == Command::Quit {
+            self.may_quit = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        // macOS needs the dialog to be created in the main thread.
+        let choice = rfd::AsyncFileDialog::new()
+            .set_parent(frame)
+            .add_filter(self.language.texts().ets_project, &["knxproj"])
+            .pick_file();
+        self.run(ctx, Busy::Dialog, move || {
+            let file = pollster::block_on(choice);
+            Done::OpenChosen(file.map(|file| file.path().to_owned()))
+        });
+    }
+
     /// Saves to the file that was opened, unless another program has changed it.
-    pub fn save(&mut self) {
+    fn save(&mut self) {
         let Some(open) = &self.open else { return };
         let is_changed = match fs::read(&open.path) {
             Ok(content) => fingerprint(&content) != open.fingerprint,
@@ -209,14 +482,13 @@ impl App {
         };
         if is_changed {
             let t = self.language.texts();
-            self.dialog = Some(Dialog::Message {
-                title: t.not_saved.to_owned(),
-                text: t.changed_outside.to_owned(),
-            });
-            return;
+            self.after_saving = None;
+            self.message(t.not_saved, t.changed_outside.to_owned());
+        } else if open.is_modified() && !open.is_own {
+            self.dialog = Some(Dialog::Original);
+        } else {
+            self.save_as(open.path.clone());
         }
-        let path = open.path.clone();
-        self.save_as(path);
     }
 
     pub fn save_as(&mut self, mut path: PathBuf) {
@@ -226,30 +498,42 @@ impl App {
             // The dialog has asked only about the name without the extension.
             if path.exists() {
                 let t = self.language.texts();
-                self.dialog = Some(Dialog::Message {
-                    title: t.not_saved.to_owned(),
-                    text: format!("{} {}", t.file_exists, path.display()),
-                });
+                self.after_saving = None;
+                self.message(t.not_saved, format!("{} {}", t.file_exists, path.display()));
                 return;
             }
         }
-        let result = open.file.save(&path).and_then(|()| open.file.to_bytes());
+        // A protected file is encrypted anew each time, so read it again.
+        let result = open
+            .file
+            .save(&path)
+            .and_then(|()| fs::read(&path).map_err(|error| Error::Io(error.to_string())));
         match result {
             Ok(content) => {
                 open.fingerprint = fingerprint(&content);
+                // Without changes, or after undoing them, the content is still
+                // that of ETS. Remembering it would give up the original file.
+                let is_original = open.original == Some(open.fingerprint);
+                let is_changed = open.original.is_none() || open.version != 0;
+                open.is_own = is_changed && !is_original;
+                if open.is_own {
+                    self.own_files.push(open.fingerprint);
+                    let surplus = self.own_files.len().saturating_sub(MAX_OWN_FILES);
+                    self.own_files.drain(..surplus);
+                }
+                open.saved_version = open.version;
                 self.status = format!("{} {}", self.language.texts().saved, path.display());
                 open.path = path;
+                self.command = self.after_saving.take();
             }
             Err(error) => self.not_saved(&error),
         }
     }
 
     fn not_saved(&mut self, error: &Error) {
+        self.after_saving = None;
         let t = self.language.texts();
-        self.dialog = Some(Dialog::Message {
-            title: t.not_saved.to_owned(),
-            text: t.error(error),
-        });
+        self.message(t.not_saved, t.error(error, self.style()));
     }
 
     fn finish(&mut self, ctx: &Context, done: Done) {
@@ -257,15 +541,33 @@ impl App {
         match done {
             Done::OpenChosen(Some(path)) => self.open_project(ctx, path, None),
             Done::SaveChosen(Some(path)) => self.save_as(path),
-            Done::OpenChosen(None) | Done::SaveChosen(None) => {}
+            Done::OpenChosen(None) => {}
+            Done::SaveChosen(None) => self.after_saving = None,
+            Done::Edited { reason, result } => self.edit_is_done(reason, result),
+            Done::Moved { is_undo, result } => match result {
+                Ok(version) => self.has_gone(is_undo, *version),
+                Err(error) => {
+                    let t = self.language.texts();
+                    self.message(t.not_changed, t.error(&error, self.style()));
+                }
+            },
             Done::Opened { path, result } => match result {
                 Ok(content) => {
                     let (file, fingerprint, model) = *content;
+                    let is_own = self.own_files.contains(&fingerprint);
+                    self.editor = Editor::new();
                     self.open = Some(Open {
+                        is_own,
+                        original: (!is_own).then_some(fingerprint),
+                        version: 0,
+                        saved_version: 0,
+                        last_version: 0,
+                        undo: Vec::new(),
+                        redo: Vec::new(),
                         file: Arc::new(file),
                         path,
                         fingerprint,
-                        model,
+                        model: Arc::new(model),
                         buildings: Tree::default(),
                         topology: Tree::default(),
                         groups: Tree::default(),
@@ -287,21 +589,20 @@ impl App {
                 Ok(model) => {
                     self.language = language;
                     if let Some(open) = &mut self.open {
-                        open.model = model;
+                        open.model = Arc::new(model);
                     }
                     self.fill_trees();
                 }
                 Err(error) => self.not_opened(&error),
             },
         }
+        // Edits may have come in while something else was going on.
+        self.next_edit(ctx);
     }
 
     fn not_opened(&mut self, error: &Error) {
         let t = self.language.texts();
-        self.dialog = Some(Dialog::Message {
-            title: t.not_opened.to_owned(),
-            text: t.error(error),
-        });
+        self.message(t.not_opened, t.error(error, None));
     }
 
     fn fill_trees(&mut self) {
@@ -350,7 +651,18 @@ impl App {
         let t = self.language.texts();
         let is_open = self.open.is_some();
         MenuBar::new().ui(ui, |ui| {
-            ui.menu_button(t.project, |ui| project_menu(ui, t, is_open, command));
+            ui.menu_button(t.project, |ui| {
+                project_menu(ui, t, is_open, command);
+                ui.separator();
+                menu_entry(ui, t.quit, Some(QUIT), true, Command::Quit, command);
+            });
+            ui.menu_button(t.edit, |ui| {
+                let open = self.open.as_ref();
+                let can_undo = open.is_some_and(|open| !open.undo.is_empty());
+                let can_redo = open.is_some_and(|open| !open.redo.is_empty());
+                menu_entry(ui, t.undo, Some(UNDO), can_undo, Command::Undo, command);
+                menu_entry(ui, t.redo, Some(REDO), can_redo, Command::Redo, command);
+            });
             ui.menu_button(t.language, |ui| {
                 for language in Language::ALL {
                     let is_current = language == self.language;
@@ -392,7 +704,7 @@ impl App {
             }
             (None, _) => (None, "empty"),
         };
-        show_tree(ui, t, tree, salt, command)
+        show_tree(ui, t, tree, salt, None, command)
     }
 
     fn group_column(&mut self, ui: &mut Ui, command: &mut Option<Command>) -> Option<Selection> {
@@ -403,16 +715,17 @@ impl App {
             ui.strong(t.groups);
         });
         ui.separator();
+        let model = self.open.as_ref().map(|open| Arc::clone(&open.model));
         let open = self.open.as_mut();
         let tree = open.map(|open| (&mut open.groups, &open.selection));
-        show_tree(ui, t, tree, "groups", command)
+        show_tree(ui, t, tree, "groups", model.as_deref(), command)
     }
 
-    fn editor(&mut self, ui: &mut Ui, command: &mut Option<Command>) -> Option<Selection> {
+    fn editor(&mut self, ui: &mut Ui, out: &mut Output) {
         let t = self.language.texts();
         let Some(open) = &self.open else {
             let response = ui.interact(ui.max_rect(), Id::unique("welcome"), Sense::click());
-            response.context_menu(|ui| project_menu(ui, t, false, command));
+            response.context_menu(|ui| project_menu(ui, t, false, &mut out.command));
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.35);
                 if self.busy == Some(Busy::Opening) {
@@ -423,14 +736,18 @@ impl App {
                 ui.label(t.welcome);
                 ui.add_space(8.0);
                 if ui.button(t.open).clicked() {
-                    *command = Some(Command::Open);
+                    out.command = Some(Command::Open);
                 }
             });
-            return None;
+            return;
         };
         let path = open.path.display().to_string();
-        self.editor
-            .show(ui, t, &open.file, &path, &open.model, &open.selection)
+        // Other work replaces the project or its texts.
+        ui.add_enabled_ui(matches!(self.busy, None | Some(Busy::Editing)), |ui| {
+            let (model, selection) = (&open.model, &open.selection);
+            self.editor
+                .show(ui, t, &open.file, &path, model, selection, out);
+        });
     }
 
     fn status_bar(&self, ui: &mut Ui) {
@@ -439,6 +756,10 @@ impl App {
             Some(Busy::Opening) => {
                 ui.spinner();
                 ui.label(t.opening);
+            }
+            Some(Busy::Editing) => {
+                ui.spinner();
+                ui.label(t.editing);
             }
             Some(Busy::Reading) => {
                 ui.spinner();
@@ -450,15 +771,17 @@ impl App {
         });
     }
 
-    fn dialog(&mut self, ctx: &Context) {
+    fn dialog(&mut self, ctx: &Context, frame: &eframe::Frame) {
         let t = self.language.texts();
         let Some(dialog) = &mut self.dialog else {
             return;
         };
         let mut is_confirmed = false;
+        let mut is_refused = false;
+        let mut answer = None;
         let mut is_closed = false;
         // A click next to it would lose what the user has typed.
-        let is_password = matches!(dialog, Dialog::Password { .. });
+        let keeps_input = !matches!(dialog, Dialog::Message { .. } | Dialog::Picker(_));
         let response = Modal::new(Id::unique("dialog")).show(ctx, |ui| {
             ui.set_width(380.0);
             match dialog {
@@ -468,6 +791,46 @@ impl App {
                     ui.label(&*text);
                     ui.add_space(10.0);
                     is_closed = ui.button(t.ok).clicked();
+                }
+                Dialog::New(form) => answer = form.show(ui, t),
+                Dialog::Picker(picker) => answer = picker.show(ui, t),
+                Dialog::LostLinks { edited, text } => {
+                    ui.heading(t.lose_links);
+                    ui.add_space(6.0);
+                    ui.label(*text);
+                    ui.add_space(4.0);
+                    ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for link in &edited.lost_links {
+                            ui.label(format!("• {link}"));
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        is_confirmed = ui.button(t.delete).clicked();
+                        is_closed = ui.button(t.cancel).clicked();
+                    });
+                }
+                Dialog::Unsaved(_) => {
+                    ui.heading(t.unsaved);
+                    ui.add_space(6.0);
+                    ui.label(t.unsaved_text);
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        is_confirmed = ui.button(t.save).clicked();
+                        is_refused = ui.button(t.do_not_save).clicked();
+                        is_closed = ui.button(t.cancel).clicked();
+                    });
+                }
+                Dialog::Original => {
+                    ui.heading(t.original);
+                    ui.add_space(6.0);
+                    ui.label(t.original_text);
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        is_confirmed = ui.button(t.save_as).clicked();
+                        is_refused = ui.button(t.replace).clicked();
+                        is_closed = ui.button(t.cancel).clicked();
+                    });
                 }
                 Dialog::Password {
                     path,
@@ -501,21 +864,72 @@ impl App {
                 }
             }
         });
-        if is_confirmed {
-            if let Some(Dialog::Password { path, input, .. }) = self.dialog.take() {
-                self.open_project(ctx, path, Some(input));
-            }
-        } else if is_closed
-            || (response.should_close() && !is_password)
+        let is_closed = is_closed
+            || matches!(answer, Some(Answer::Cancel))
+            // `should_close` takes the key away, so look for it first.
             || ctx.input(|input| input.key_pressed(Key::Escape))
-        {
-            self.dialog = None;
+            || (response.should_close() && !keeps_input);
+        if let Some(Answer::Run(edit)) = answer {
+            if matches!(self.dialog, Some(Dialog::Picker(_))) {
+                self.dialog = None;
+            }
+            // The form stays open until the edit has worked.
+            if self.busy.is_none() {
+                self.edit(ctx, edit);
+            }
+        } else if is_confirmed || is_refused {
+            match self.dialog.take() {
+                Some(Dialog::Password { path, input, .. }) => {
+                    self.open_project(ctx, path, Some(input));
+                }
+                Some(Dialog::LostLinks { edited, .. }) => {
+                    self.accept(*edited);
+                    self.next_edit(ctx);
+                }
+                Some(Dialog::Unsaved(command)) if is_confirmed => {
+                    self.after_saving = Some(command);
+                    self.save();
+                }
+                Some(Dialog::Unsaved(command)) => self.leave_project(ctx, frame, &command),
+                Some(Dialog::Original) if is_confirmed => self.command = Some(Command::SaveAs),
+                Some(Dialog::Original) => {
+                    if let Some(path) = self.open.as_ref().map(|open| open.path.clone()) {
+                        self.save_as(path);
+                    }
+                }
+                _ => {}
+            }
+        } else if is_closed {
+            match self.dialog.take() {
+                Some(Dialog::LostLinks { .. }) => {
+                    self.command = None;
+                    self.next_edit(ctx);
+                }
+                Some(Dialog::Original) => self.after_saving = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// Keeps the window open as long as there is something to save.
+    fn check_quit(&mut self, ctx: &Context) {
+        if !ctx.input(|input| input.viewport().close_requested()) || self.may_quit {
+            return;
+        }
+        let is_modified = self.open.as_ref().is_some_and(Open::is_modified);
+        let is_editing = self.busy == Some(Busy::Editing) || !self.edits.is_empty();
+        if is_modified || is_editing || self.editor.fields.has_input() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.command(ctx, Command::Quit);
         }
     }
 
     fn update_title(&mut self, ctx: &Context) {
         let title = match &self.open {
-            Some(open) => format!("{} – KnxCraft", open.file.name()),
+            Some(open) => {
+                let mark = if open.is_modified() { "* " } else { "" };
+                format!("{mark}{} – KnxCraft", open.file.name())
+            }
             None => "KnxCraft".to_owned(),
         };
         if title != self.window_title {
@@ -530,6 +944,7 @@ impl eframe::App for App {
         while let Ok(done) = self.done.try_recv() {
             self.finish(ctx, done);
         }
+        self.check_quit(ctx);
         self.update_title(ctx);
     }
 
@@ -541,13 +956,22 @@ impl eframe::App for App {
             (SAVE_AS, Command::SaveAs),
             (SAVE, Command::Save),
             (OPEN, Command::Open),
+            (QUIT, Command::Quit),
+            (REDO, Command::Redo),
+            (UNDO, Command::Undo),
         ] {
+            // Text fields undo what was typed in them.
+            let is_typing = matches!(shortcut_command, Command::Undo | Command::Redo);
+            if is_typing && ctx.text_edit_focused() {
+                continue;
+            }
             if ctx.input_mut(|input| input.consume_shortcut(&shortcut)) {
                 command = Some(shortcut_command);
             }
         }
 
         let mut selection = None;
+        let mut out = Output::default();
         Panel::top("menu").show(ui, |ui| self.menu_bar(ui, &mut command));
         Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         Panel::left("devices")
@@ -563,22 +987,33 @@ impl eframe::App for App {
                 selection = self.group_column(ui, &mut command).or(selection.take());
             });
         CentralPanel::default_margins().show(ui, |ui| {
-            selection = self.editor(ui, &mut command).or(selection.take());
+            self.editor(ui, &mut out);
         });
-        self.dialog(&ctx);
+        self.dialog(&ctx, frame);
 
-        if let Some(selection) = selection {
+        out.edits.extend(self.editor.fields.leave_hidden(&ctx));
+        for edit in out.edits {
+            self.edit(&ctx, edit);
+        }
+        if let Some(selection) = out.selection.or(selection) {
             self.select(selection);
             ctx.request_repaint();
         }
-        if let Some(command) = command {
-            self.command(command, &ctx, frame);
+        if let Some(command) = command.or(out.command) {
+            self.command(&ctx, command);
+        }
+        if self.is_idle()
+            && let Some(command) = self.command.take()
+        {
+            self.carry_out(&ctx, frame, command);
             ctx.request_repaint();
         }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(LANGUAGE_KEY, self.language.code().to_owned());
+        let own: Vec<_> = self.own_files.iter().map(u64::to_string).collect();
+        storage.set_string(OWN_FILES_KEY, own.join(","));
     }
 }
 
@@ -597,25 +1032,83 @@ fn read_project(
     Ok(Box::new((file, fingerprint, model)))
 }
 
-fn project_menu(ui: &mut Ui, t: &Texts, is_open: bool, command: &mut Option<Command>) {
-    for (name, shortcut, is_enabled, entry) in [
-        (t.open, OPEN, true, Command::Open),
-        (t.save, SAVE, is_open, Command::Save),
-        (t.save_as, SAVE_AS, is_open, Command::SaveAs),
-    ] {
-        let button = egui::Button::new(name).shortcut_text(ui.ctx().format_shortcut(&shortcut));
-        if ui.add_enabled(is_enabled, button).clicked() {
-            *command = Some(entry);
-            ui.close();
-        }
+fn menu_entry(
+    ui: &mut Ui,
+    name: &str,
+    shortcut: Option<KeyboardShortcut>,
+    is_enabled: bool,
+    entry: Command,
+    command: &mut Option<Command>,
+) {
+    let mut button = egui::Button::new(name);
+    if let Some(shortcut) = shortcut {
+        button = button.shortcut_text(ui.ctx().format_shortcut(&shortcut));
+    }
+    if ui.add_enabled(is_enabled, button).clicked() {
+        *command = Some(entry);
+        ui.close();
     }
 }
 
+fn project_menu(ui: &mut Ui, t: &Texts, is_open: bool, command: &mut Option<Command>) {
+    menu_entry(ui, t.open, Some(OPEN), true, Command::Open, command);
+    menu_entry(ui, t.save, Some(SAVE), is_open, Command::Save, command);
+    menu_entry(
+        ui,
+        t.save_as,
+        Some(SAVE_AS),
+        is_open,
+        Command::SaveAs,
+        command,
+    );
+}
+
+/// What the user can do with the group addresses.
+fn group_menu(
+    ui: &mut Ui,
+    t: &Texts,
+    model: &Model,
+    target: Option<&Selection>,
+    command: &mut Option<Command>,
+) {
+    let mut entries = Vec::new();
+    let mut can_delete = false;
+    match target {
+        Some(Selection::Range(id)) => {
+            if let Some((range, level)) = model.range(id) {
+                entries = new_entries(t, model.style, level);
+                can_delete = range.ranges.is_empty() && range.groups.is_empty();
+            }
+        }
+        Some(Selection::Group(_)) => {
+            entries = vec![(NewKind::Group, t.new_group)];
+            can_delete = true;
+        }
+        Some(_) => return,
+        None if model.style != GroupAddressStyle::Free => {
+            entries = vec![(NewKind::MainGroup, t.new_main_group)];
+        }
+        None => {}
+    }
+    let near = target.cloned().unwrap_or(Selection::Project);
+    for (kind, name) in entries {
+        let entry = Command::New(kind, near.clone());
+        menu_entry(ui, &format!("{name}…"), None, true, entry, command);
+    }
+    if target.is_some() {
+        let entry = Command::Delete(near);
+        menu_entry(ui, t.delete, None, can_delete, entry, command);
+    }
+    ui.separator();
+}
+
+/// With a `model`, the context menu can change the group addresses.
 fn show_tree(
     ui: &mut Ui,
     t: &Texts,
     tree: Option<(&mut Tree, &Selection)>,
     salt: &str,
+    model: Option<&Model>,
     command: &mut Option<Command>,
 ) -> Option<Selection> {
     let is_open = tree.is_some();
@@ -627,7 +1120,10 @@ fn show_tree(
     if is_open && tree.nodes.is_empty() {
         ui.weak(t.nothing_here);
     }
-    tree.show(ui, salt, selection, &mut |ui| {
+    tree.show(ui, salt, selection, &mut |ui, target| {
+        if let Some(model) = model {
+            group_menu(ui, t, model, target, command);
+        }
         project_menu(ui, t, is_open, command);
     })
 }

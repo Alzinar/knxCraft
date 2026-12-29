@@ -14,6 +14,13 @@ fn main() -> eframe::Result {
             .with_title("KnxCraft")
             .with_inner_size([1360.0, 820.0])
             .with_min_inner_size([700.0, 400.0]),
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|builder| {
+            // "Quit" in the default menu ends the app without a question, even
+            // if there are changes that are not saved. The app has its own.
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_default_menu(false);
+        })),
         ..Default::default()
     };
     eframe::run_native(

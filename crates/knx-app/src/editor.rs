@@ -1,15 +1,18 @@
-//! Shows everything about the selected entry. Nothing can be changed yet.
+//! Shows everything about the selected entry, and lets the user change it.
 
 use eframe::egui;
-use egui::{Align, Button, Frame, Grid, Label, Layout, Panel, RichText, ScrollArea, Ui, vec2};
+use egui::{Align, Button, Frame, Grid, Id, Label, Layout, Panel, RichText, ScrollArea, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
 use knx_project::{
-    Device, DeviceDetails, Flags, GroupDetails, GroupObject, Parameter, Place, PlaceKind,
-    ProjectFile,
+    Device, DeviceDetails, Flags, GroupAddress, GroupAddressStyle, GroupDetails, GroupObject,
+    Parameter, Place, PlaceKind, ProjectFile,
 };
 
+use crate::app::Command;
+use crate::edit::{Edit, LinkId, NewKind, parse_type};
+use crate::fields::Fields;
 use crate::model::{
-    Model, Page, Selection, Use, datapoint_types, device_label, device_name, join, pages,
+    Model, Page, Selection, datapoint_types, device_label, device_name, join, pages,
 };
 use crate::texts::Texts;
 use crate::tree::{Icon, paint_icon};
@@ -27,12 +30,22 @@ enum Tab {
 /// What belongs to the selection and is slow to collect.
 enum Details {
     None,
-    Device(DeviceDetails, Vec<Page>),
+    /// With the ID of the device.
+    Device(String, DeviceDetails, Vec<Page>),
     Group(GroupDetails),
+}
+
+/// What the user has done in one frame.
+#[derive(Default)]
+pub struct Output {
+    pub selection: Option<Selection>,
+    pub edits: Vec<Edit>,
+    pub command: Option<Command>,
 }
 
 pub struct Editor {
     tab: Tab,
+    pub fields: Fields,
     /// Position in the list of pages.
     page: usize,
     details: Details,
@@ -42,6 +55,7 @@ impl Editor {
     pub fn new() -> Self {
         Self {
             tab: Tab::default(),
+            fields: Fields::default(),
             page: 0,
             details: Details::None,
         }
@@ -49,15 +63,26 @@ impl Editor {
 
     /// Call this whenever the selection or the project has changed.
     pub fn load(&mut self, file: &ProjectFile, model: &Model, selection: &Selection, t: &Texts) {
-        self.details = Details::None;
+        let old = std::mem::replace(&mut self.details, Details::None);
         match selection {
             Selection::Device(id) => {
                 let device = model.device(id);
                 if let (Some(device), Some(details)) = (device, file.device_details(id)) {
                     let pages = pages(device, t.other_page);
                     let first = pages.iter().position(|page| !page.parameters.is_empty());
-                    self.page = first.unwrap_or(0);
-                    self.details = Details::Device(details, pages);
+                    // After an edit, stay on the same page of the same device.
+                    let current = match &old {
+                        Details::Device(shown, _, old) if shown == id => old.get(self.page),
+                        _ => None,
+                    };
+                    let same = current.and_then(|old| {
+                        pages
+                            .iter()
+                            .position(|page| page.id == old.id && page.title == old.title)
+                            .or_else(|| pages.iter().position(|page| page.id == old.id))
+                    });
+                    self.page = same.or(first).unwrap_or(0);
+                    self.details = Details::Device(id.clone(), details, pages);
                 }
             }
             Selection::Range(id) | Selection::Group(id) => {
@@ -69,7 +94,7 @@ impl Editor {
         }
     }
 
-    /// Gives the new selection if the user has clicked a link.
+    #[expect(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -78,12 +103,13 @@ impl Editor {
         path: &str,
         model: &Model,
         selection: &Selection,
-    ) -> Option<Selection> {
-        let mut link = None;
+        out: &mut Output,
+    ) -> Option<()> {
+        let fields = &mut self.fields;
         match (selection, &self.details) {
-            (Selection::Device(id), Details::Device(details, _)) => {
+            (Selection::Device(id), Details::Device(_, details, _)) => {
                 let device = model.device(id)?;
-                header(ui, t, Icon::Device, t.device, &device_label(device));
+                header(ui, Icon::Device, t.device, &device_label(device));
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.tab, Tab::Parameters, t.parameters);
                     ui.selectable_value(&mut self.tab, Tab::Objects, t.objects);
@@ -91,8 +117,8 @@ impl Editor {
                 });
                 ui.separator();
                 match self.tab {
-                    Tab::Parameters => self.parameters(ui, t, device),
-                    Tab::Objects => objects(ui, t, model, device, &mut link),
+                    Tab::Parameters => self.parameters(ui, t, device, out),
+                    Tab::Objects => objects(ui, t, model, device, out),
                     Tab::Properties => {
                         ScrollArea::vertical()
                             .auto_shrink(false)
@@ -104,17 +130,44 @@ impl Editor {
                 let group = model.group(id)?;
                 let address = group.address.format(model.style);
                 let title = join(&[&address, &group.name], " ");
-                header(ui, t, Icon::Group, t.group, &title);
+                header(ui, Icon::Group, t.group, &title);
                 facts(ui, |ui| {
-                    fact(ui, t.address, &address);
-                    fact(ui, t.name, &group.name);
-                    fact(ui, t.description, &details.description);
+                    let check = |address: &str| {
+                        let address = GroupAddress::parse(address.trim(), model.style);
+                        address
+                            .err()
+                            .map(|error| t.error(&error, Some(model.style)))
+                    };
+                    let make = |address| Edit::SetAddress {
+                        id: id.clone(),
+                        address,
+                    };
+                    edit_fact(ui, fields, id, t.address, &address, make, check, out);
+                    names(ui, t, fields, id, &group.name, &details.description, out);
                     let types = group.datapoint_type.as_deref().unwrap_or_default();
-                    fact(ui, t.datapoint_type, &datapoint_types(types));
+                    let types = datapoint_types(types);
+                    let make = |datapoint_type| Edit::SetType {
+                        id: id.clone(),
+                        datapoint_type,
+                    };
+                    let check = |text: &str| {
+                        let error = parse_type(text).err();
+                        error.map(|error| t.error(&error, None))
+                    };
+                    edit_fact(ui, fields, id, t.datapoint_type, &types, make, check, out);
                     group_facts(ui, t, details, true);
                 });
                 ui.add_space(12.0);
-                uses(ui, t, model, model.uses(id), &mut link);
+                ui.horizontal(|ui| {
+                    if ui.button(t.link).clicked() {
+                        out.command = Some(Command::LinkGroup(id.clone()));
+                    }
+                    if ui.button(t.delete).clicked() {
+                        out.command = Some(Command::Delete(selection.clone()));
+                    }
+                });
+                ui.add_space(6.0);
+                uses(ui, t, model, id, out);
             }
             (Selection::Range(id), Details::Group(details)) => {
                 let (range, level) = model.range(id)?;
@@ -125,14 +178,26 @@ impl Editor {
                 };
                 let address = model.range_address(range, level);
                 let title = join(&[&address, &range.name], " ");
-                header(ui, t, Icon::Folder, kind, &title);
+                header(ui, Icon::Folder, kind, &title);
                 facts(ui, |ui| {
                     fact(ui, t.address, &address);
-                    fact(ui, t.name, &range.name);
-                    fact(ui, t.description, &details.description);
+                    names(ui, t, fields, id, &range.name, &details.description, out);
                     group_facts(ui, t, details, false);
                 });
                 ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    for (kind, name) in new_entries(t, model.style, level) {
+                        if ui.button(format!("{name}…")).clicked() {
+                            out.command = Some(Command::New(kind, selection.clone()));
+                        }
+                    }
+                    let is_empty = range.ranges.is_empty() && range.groups.is_empty();
+                    let delete = ui.add_enabled(is_empty, Button::new(t.delete));
+                    if delete.on_disabled_hover_text(t.not_empty).clicked() {
+                        out.command = Some(Command::Delete(selection.clone()));
+                    }
+                });
+                ui.add_space(6.0);
                 let ranges = range.ranges.iter().map(|range| Entry {
                     address: model.range_address(range, level + 1),
                     name: range.name.clone(),
@@ -146,11 +211,18 @@ impl Editor {
                     target: Selection::Group(group.id.clone()),
                 });
                 let entries: Vec<_> = ranges.chain(groups).collect();
-                list(ui, t, t.groups, t.datapoint_type, &entries, &mut link);
+                list(
+                    ui,
+                    t,
+                    t.groups,
+                    t.datapoint_type,
+                    &entries,
+                    &mut out.selection,
+                );
             }
-            (Selection::Place(id), _) => place(ui, t, model, model.place(id)?, &mut link),
+            (Selection::Place(id), _) => place(ui, t, model, model.place(id)?, &mut out.selection),
             _ => {
-                header(ui, t, Icon::Building, t.project, file.name());
+                header(ui, Icon::Building, t.project, file.name());
                 facts(ui, |ui| {
                     fact(ui, t.name, file.name());
                     fact(ui, t.file, path);
@@ -159,11 +231,11 @@ impl Editor {
                 });
             }
         }
-        link
+        Some(())
     }
 
-    fn parameters(&mut self, ui: &mut Ui, t: &Texts, device: &Device) {
-        let Details::Device(_, pages) = &self.details else {
+    fn parameters(&mut self, ui: &mut Ui, t: &Texts, device: &Device, out: &mut Output) {
+        let Details::Device(_, _, pages) = &self.details else {
             return;
         };
         if pages.is_empty() {
@@ -211,7 +283,13 @@ impl Editor {
                             ui.strong(heading);
                         }
                     }
-                    parameter_row(ui, t, parameter);
+                    out.edits.extend(parameter_row(
+                        ui,
+                        t,
+                        &mut self.fields,
+                        &device.id,
+                        parameter,
+                    ));
                 }
             });
     }
@@ -232,63 +310,136 @@ fn page_row(ui: &mut Ui, index: usize, page: &Page, current: &mut usize) {
     });
 }
 
-fn parameter_row(ui: &mut Ui, t: &Texts, parameter: &Parameter) {
+/// Gives the edit if the user has changed the value.
+fn parameter_row(
+    ui: &mut Ui,
+    t: &Texts,
+    fields: &mut Fields,
+    device_id: &str,
+    parameter: &Parameter,
+) -> Option<Edit> {
     let width = ui.available_width();
-    ui.horizontal_top(|ui| {
+    let row = ui.horizontal_top(|ui| {
         let left = (width * 0.45).min(420.0);
-        ui.allocate_ui_with_layout(vec2(left, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(left);
-            ui.add_space(3.0);
-            ui.add(Label::new(&parameter.name).wrap());
-        });
+        let label =
+            ui.allocate_ui_with_layout(vec2(left, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(left);
+                ui.add_space(3.0);
+                ui.add(Label::new(&parameter.name).wrap()).id
+            });
         let right = (ui.available_width() - 8.0).clamp(60.0, 420.0);
-        ui.allocate_ui_with_layout(vec2(right, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(right);
-            let with_unit = |text: String| match text.as_str() {
-                "" => format!("({})", t.empty),
-                text => join(&[text, &parameter.suffix], " "),
-            };
-            let value = with_unit(parameter.value_text());
-            let is_default = parameter.is_default();
-            let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-            Frame::NONE
-                .stroke(stroke)
-                .corner_radius(3.0)
-                .inner_margin(vec2(6.0, 2.0))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let text = RichText::new(value);
-                    let text = if is_default { text } else { text.strong() };
-                    ui.add(Label::new(text).wrap().selectable(true));
-                });
-            let mut notes = Vec::new();
-            if !is_default {
-                notes.push(format!(
-                    "{} {}",
-                    t.default,
-                    with_unit(parameter.default_text())
-                ));
-            }
-            if parameter.read_only {
-                notes.push(t.fixed.to_owned());
-            }
-            if !notes.is_empty() {
-                ui.label(RichText::new(notes.join(" · ")).small().weak());
-            }
-        });
+        let value =
+            ui.allocate_ui_with_layout(vec2(right, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(right);
+                let edit = if parameter.is_editable() {
+                    parameter_field(ui, t, fields, label.inner, device_id, parameter)
+                } else {
+                    fixed_value(ui, t, parameter);
+                    None
+                };
+                let mut notes = Vec::new();
+                if !parameter.is_default() {
+                    let default = with_unit(t, parameter, parameter.default_text());
+                    notes.push(format!("{} {default}", t.default));
+                }
+                if !parameter.is_editable() {
+                    notes.push(t.fixed.to_owned());
+                }
+                if !notes.is_empty() {
+                    ui.label(RichText::new(notes.join(" · ")).small().weak());
+                }
+                edit
+            });
+        value.inner
     });
+    row.inner
 }
 
-fn header(ui: &mut Ui, t: &Texts, icon: Icon, kind: &str, title: &str) {
+fn parameter_field(
+    ui: &mut Ui,
+    t: &Texts,
+    fields: &mut Fields,
+    label: Id,
+    device_id: &str,
+    parameter: &Parameter,
+) -> Option<Edit> {
+    let key = format!("{device_id}/{}", parameter.id);
+    let make = |value| Edit::SetParameter {
+        device: device_id.to_owned(),
+        parameter: parameter.id.clone(),
+        value,
+    };
+    let unit = join(&[parameter.unit(), &parameter.suffix], " ");
+    // Leave some room for the unit.
+    let room = if unit.is_empty() { 0.0 } else { 70.0 };
+    let width = ui.available_width() - room - 10.0;
+    let row = ui.horizontal_wrapped(|ui| {
+        let edit = if parameter.is_check_box() {
+            fields.check_box(ui, &key, label, parameter.input_text() == "☑", make)
+        } else if let Some(choices) = parameter.choices() {
+            let current = parameter.value_text();
+            fields.choice(ui, &key, label, &current, choices, width, make)
+        } else {
+            let check = |text: &str| {
+                let is_allowed = parameter.parse(text).is_some();
+                (!is_allowed).then(|| match parameter.max_length() {
+                    Some(length) => format!("{} {length}", t.max_length),
+                    None => match parameter.allowed() {
+                        allowed if allowed.is_empty() => t.invalid.to_owned(),
+                        allowed => format!("{} {}", t.allowed, allowed.replace("..", " – ")),
+                    },
+                })
+            };
+            let current = parameter.input_text();
+            fields.text(ui, &key, label, &current, width, make, check)
+        };
+        if !unit.is_empty() {
+            ui.label(unit);
+        }
+        edit
+    });
+    row.inner
+}
+
+fn with_unit(t: &Texts, parameter: &Parameter, text: String) -> String {
+    match text.as_str() {
+        "" => format!("({})", t.empty),
+        text => join(&[text, &parameter.suffix], " "),
+    }
+}
+
+fn fixed_value(ui: &mut Ui, t: &Texts, parameter: &Parameter) {
+    let value = with_unit(t, parameter, parameter.value_text());
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    Frame::NONE
+        .stroke(stroke)
+        .corner_radius(3.0)
+        .inner_margin(vec2(6.0, 2.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(Label::new(value).wrap().selectable(true));
+        });
+}
+
+/// What can be added inside a main or middle group.
+pub fn new_entries(
+    t: &Texts,
+    style: GroupAddressStyle,
+    level: usize,
+) -> Vec<(NewKind, &'static str)> {
+    let mut entries = Vec::new();
+    if style == GroupAddressStyle::ThreeLevel && level == 0 {
+        entries.push((NewKind::MiddleGroup, t.new_middle_group));
+    }
+    entries.push((NewKind::Group, t.new_group));
+    entries
+}
+
+fn header(ui: &mut Ui, icon: Icon, kind: &str, title: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
         paint_icon(ui.painter(), rect, icon, ui.visuals().strong_text_color());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.weak(t.read_only);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(Label::new(RichText::new(title).heading().strong()).truncate());
-            });
-        });
+        ui.add(Label::new(RichText::new(title).heading().strong()).truncate());
     });
     ui.weak(kind);
     ui.add_space(6.0);
@@ -309,6 +460,75 @@ fn fact(ui: &mut Ui, name: &str, value: &str) {
     let value = RichText::new(value).strong();
     ui.add(Label::new(value).wrap().selectable(true));
     ui.end_row();
+}
+
+/// A fact that the user can change.
+#[expect(clippy::too_many_arguments)]
+fn edit_fact(
+    ui: &mut Ui,
+    fields: &mut Fields,
+    id: &str,
+    name: &str,
+    value: &str,
+    make: impl Fn(String) -> Edit,
+    check: impl Fn(&str) -> Option<String>,
+    out: &mut Output,
+) {
+    let label = ui.label(name).id;
+    let key = format!("{id}/{name}");
+    ui.vertical(|ui| {
+        let edit = fields.text(ui, &key, label, value, 340.0, make, check);
+        out.edits.extend(edit);
+    });
+    ui.end_row();
+}
+
+/// Name and description of a group address, or of a main or middle group.
+fn names(
+    ui: &mut Ui,
+    t: &Texts,
+    fields: &mut Fields,
+    id: &str,
+    name: &str,
+    description: &str,
+    out: &mut Output,
+) {
+    let rename = |name| Edit::Rename {
+        id: id.to_owned(),
+        name,
+    };
+    edit_fact(ui, fields, id, t.name, name, rename, |_| None, out);
+    let describe = |text| Edit::Describe {
+        id: id.to_owned(),
+        text,
+    };
+    edit_fact(
+        ui,
+        fields,
+        id,
+        t.description,
+        description,
+        describe,
+        |_| None,
+        out,
+    );
+}
+
+/// What the user can do with a link.
+fn link_menu(ui: &mut Ui, t: &Texts, link: LinkId, sends: bool, out: &mut Output) {
+    ui.menu_button("…", |ui| {
+        if ui
+            .add_enabled(!sends, Button::new(t.make_sending))
+            .clicked()
+        {
+            out.edits.push(Edit::Send(link.clone()));
+            ui.close();
+        }
+        if ui.button(t.unlink).clicked() {
+            out.edits.push(Edit::Unlink(link));
+            ui.close();
+        }
+    });
 }
 
 fn yes_no(t: &Texts, value: bool) -> &'static str {
@@ -397,7 +617,7 @@ fn place(ui: &mut Ui, t: &Texts, model: &Model, place: &Place, link: &mut Option
         PlaceKind::Space(_) => Icon::Room,
         _ => Icon::Line,
     };
-    header(ui, t, icon, &kind, &join(&[&address, name], " "));
+    header(ui, icon, &kind, &join(&[&address, name], " "));
     facts(ui, |ui| {
         if is_space {
             fact(ui, t.number, &place.number);
@@ -493,13 +713,15 @@ fn list(
     );
 }
 
-fn uses(ui: &mut Ui, t: &Texts, model: &Model, uses: &[Use], link: &mut Option<Selection>) {
+fn uses(ui: &mut Ui, t: &Texts, model: &Model, group_id: &str, out: &mut Output) {
+    let uses = model.uses(group_id);
     ui.strong(t.objects);
     if uses.is_empty() {
         ui.weak(t.no_uses);
         return;
     }
     let columns = [
+        ("", 30.0),
         (t.device, 180.0),
         (t.short_number, 40.0),
         (t.object, 180.0),
@@ -508,34 +730,38 @@ fn uses(ui: &mut Ui, t: &Texts, model: &Model, uses: &[Use], link: &mut Option<S
         (t.size, 50.0),
         (t.flags, 65.0),
     ];
-    table(
-        ui,
-        "uses",
-        &columns,
-        &vec![1; uses.len()],
-        |ui, index, column| {
-            let (device, object) = model.object(uses[index]);
-            match column {
-                0 => {
-                    if ui.link(device_label(device)).clicked() {
-                        *link = Some(Selection::Device(device.id.clone()));
-                    }
-                }
-                1 => cell(ui, &object_number(object)),
-                2 => object_name(ui, t, device, object),
-                3 => cell(ui, &object.function),
-                4 if uses[index].sends => {
-                    ui.label(t.yes).on_hover_text(t.sending_note);
-                }
-                4 => {}
-                5 => cell(ui, &object.size),
-                _ => flags(ui, t, object.flags),
+    let lines = vec![1; uses.len()];
+    table(ui, "uses", &columns, &lines, |ui, index, column| {
+        let usage = uses[index];
+        let (device, object) = model.object(usage);
+        match column {
+            0 => {
+                let link = LinkId {
+                    device: device.id.clone(),
+                    object: object.id.clone(),
+                    group: group_id.to_owned(),
+                };
+                link_menu(ui, t, link, usage.sends, out);
             }
-        },
-    );
+            1 => {
+                if ui.link(device_label(device)).clicked() {
+                    out.selection = Some(Selection::Device(device.id.clone()));
+                }
+            }
+            2 => cell(ui, &object_number(object)),
+            3 => object_name(ui, t, device, object),
+            4 => cell(ui, &object.function),
+            5 if usage.sends => {
+                ui.label(t.yes).on_hover_text(t.sending_note);
+            }
+            5 => {}
+            6 => cell(ui, &object.size),
+            _ => flags(ui, t, object.flags),
+        }
+    });
 }
 
-fn objects(ui: &mut Ui, t: &Texts, model: &Model, device: &Device, link: &mut Option<Selection>) {
+fn objects(ui: &mut Ui, t: &Texts, model: &Model, device: &Device, out: &mut Output) {
     if device.objects.is_empty() {
         ui.label(if device.has_product_data {
             t.no_objects
@@ -549,7 +775,7 @@ fn objects(ui: &mut Ui, t: &Texts, model: &Model, device: &Device, link: &mut Op
         (t.object, 170.0),
         (t.function, 110.0),
         (t.description, 85.0),
-        (t.groups, 190.0),
+        (t.groups, 215.0),
         (t.size, 50.0),
         (t.flags, 55.0),
         (t.datapoint_type_short, 60.0),
@@ -564,16 +790,32 @@ fn objects(ui: &mut Ui, t: &Texts, model: &Model, device: &Device, link: &mut Op
             2 => cell(ui, &object.function),
             3 => cell(ui, &object.description),
             4 => {
+                if object.number.is_some() && ui.small_button("+").on_hover_text(t.link).clicked() {
+                    out.command = Some(Command::LinkObject {
+                        device: device.id.clone(),
+                        object: object.id.clone(),
+                    });
+                }
                 ui.vertical(|ui| {
                     for (position, group) in object.links.iter().enumerate() {
                         let address = group.address.format(model.style);
-                        let mut response = ui.link(join(&[&address, &group.name], " "));
-                        if position == 0 {
-                            response = response.on_hover_text(t.sending_note);
-                        }
-                        if response.clicked() {
-                            *link = Some(Selection::Group(group.id.clone()));
-                        }
+                        let text = join(&[&address, &group.name], " ");
+                        ui.horizontal(|ui| {
+                            let link = LinkId {
+                                device: device.id.clone(),
+                                object: object.id.clone(),
+                                group: group.id.clone(),
+                            };
+                            link_menu(ui, t, link, position == 0, out);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                            let mut response = ui.link(text);
+                            if position == 0 {
+                                response = response.on_hover_text(t.sending_note);
+                            }
+                            if response.clicked() {
+                                out.selection = Some(Selection::Group(group.id.clone()));
+                            }
+                        });
                     }
                 });
             }
@@ -630,7 +872,9 @@ fn table(
     lines: &[usize],
     mut content: impl FnMut(&mut Ui, usize, usize),
 ) {
-    let line = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
+    // Some lines have buttons.
+    let text = ui.text_style_height(&egui::TextStyle::Body);
+    let line = text.max(ui.spacing().interact_size.y) + ui.spacing().item_spacing.y;
     ScrollArea::horizontal()
         .id_salt(id)
         .auto_shrink(false)

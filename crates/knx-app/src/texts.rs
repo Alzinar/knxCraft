@@ -1,4 +1,4 @@
-use knx_project::{Error, PlaceKind};
+use knx_project::{Error, GroupAddress, GroupAddressStyle, PlaceKind};
 
 /// Language of the user interface, and of the product texts in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +67,38 @@ macro_rules! texts {
 texts! {
     project: "Projekt", "Project";
     language: "Sprache", "Language";
+    edit: "Bearbeiten", "Edit";
+    undo: "Rückgängig", "Undo";
+    redo: "Wiederholen", "Redo";
+    quit: "Beenden", "Quit";
+    add: "Hinzufügen", "Add";
+    delete: "Löschen", "Delete";
+    search: "Suchen", "Search";
+    new_main_group: "Neue Hauptgruppe", "New main group";
+    new_middle_group: "Neue Mittelgruppe", "New middle group";
+    new_group: "Neue Gruppenadresse", "New group address";
+    link: "Verknüpfen…", "Link…";
+    link_object: "Gruppenadresse verknüpfen mit", "Link a group address to";
+    link_group: "Kommunikationsobjekt verknüpfen mit", "Link a group object to";
+    nothing_fits: "Es gibt keinen passenden Eintrag.", "There is no matching entry.";
+    make_sending: "Als sendende Adresse setzen", "Make this the sending address";
+    unlink: "Verknüpfung lösen", "Remove link";
+    not_empty: "Lösche zuerst, was diese Gruppe enthält.", "Delete the content of this group first.";
+    editing: "Änderung wird übernommen…", "Applying the change…";
+    not_changed: "Die Änderung ist nicht möglich", "The change is not possible";
+    others_changed: "Vom Gerät mit angepasste Parameter:", "Other parameters adapted by the device:";
+    lose_links: "Verknüpfungen löschen?", "Delete links?";
+    lose_by_setting: "Diese Einstellung blendet Kommunikationsobjekte aus. Dabei werden diese Verknüpfungen gelöscht:", "This setting hides group objects. These links are deleted with them:";
+    lose_by_delete: "Diese Kommunikationsobjekte verwenden die Gruppenadresse. Ihre Verknüpfungen werden gelöscht:", "These group objects use the group address. Their links are deleted:";
+    unsaved: "Änderungen speichern?", "Save the changes?";
+    unsaved_text: "Das Projekt enthält Änderungen, die noch nicht gespeichert sind.", "The project has changes that are not saved yet.";
+    do_not_save: "Nicht speichern", "Do not save";
+    original: "Datei aus der ETS ersetzen?", "Replace the file from ETS?";
+    original_text: "Die ETS importiert kein Projekt, das außerhalb der ETS geändert wurde. Speichere unter einem neuen Namen, damit die ursprüngliche Datei erhalten bleibt.", "ETS does not import a project that was changed outside of ETS. Save under a new name to keep the original file.";
+    replace: "Ersetzen", "Replace";
+    allowed: "Erlaubt:", "Allowed:";
+    max_length: "Höchstzahl der Zeichen:", "Maximum number of characters:";
+    invalid: "Dieser Wert ist nicht erlaubt.", "This value is not allowed.";
     open: "Öffnen…", "Open…";
     save: "Speichern", "Save";
     save_as: "Speichern unter…", "Save as…";
@@ -74,7 +106,6 @@ texts! {
     opening: "Projekt wird geöffnet…", "Opening the project…";
     reading: "Projekt wird gelesen…", "Reading the project…";
     saved: "Gespeichert:", "Saved:";
-    read_only: "Nur lesen", "Read only";
     welcome: "Es ist kein Projekt geöffnet.", "No project is open.";
     ok: "OK", "OK";
     cancel: "Abbrechen", "Cancel";
@@ -182,7 +213,29 @@ impl Texts {
         text.to_owned()
     }
 
-    pub fn error(&self, error: &Error) -> String {
+    /// `style` is that of the project that is open.
+    pub fn error(&self, error: &Error, style: Option<GroupAddressStyle>) -> String {
+        let show = |raw: &u16| match (GroupAddress::new(*raw), style) {
+            (Ok(address), Some(style)) => address.format(style),
+            _ => raw.to_string(),
+        };
+        match error {
+            Error::AddressInUse(raw) => {
+                let text = self.pick(
+                    "Diese Gruppenadresse gibt es schon:",
+                    "This group address exists already:",
+                );
+                return format!("{text} {}", show(raw));
+            }
+            Error::NoRangeFor(raw) => {
+                let text = self.pick(
+                    "Für diese Adresse fehlt noch die Haupt- oder Mittelgruppe:",
+                    "The main or middle group for this address is missing:",
+                );
+                return format!("{text} {}", show(raw));
+            }
+            _ => {}
+        }
         if !self.is_german {
             return error.to_string();
         }
@@ -212,8 +265,36 @@ impl Texts {
             Error::ProductTooComplex(id) => {
                 format!("Die Produktdaten sind zu komplex zum Auswerten: {id}")
             }
-            // The others belong to editing, which the app does not offer yet.
-            _ => "Unerwarteter Fehler beim Lesen des Projekts.".to_owned(),
+            Error::InvalidRange { .. } => {
+                "Die Gruppe passt nicht in die übergeordnete Gruppe.".to_owned()
+            }
+            Error::InvalidName(_) => "Der Text enthält Zeichen, die nicht erlaubt sind.".to_owned(),
+            Error::RangeOverlaps(_) => "Diese Gruppe gibt es schon.".to_owned(),
+            Error::RangeNotEmpty(_) => self.not_empty.to_owned(),
+            Error::StillReferenced(_) => {
+                "Das Projekt verwendet die Gruppenadresse noch an anderer Stelle.".to_owned()
+            }
+            Error::OldFormat(_) => {
+                "Verknüpfungen lassen sich erst ab Projekten der ETS 5.7 bearbeiten.".to_owned()
+            }
+            Error::SizeMismatch { object, group } => format!(
+                "Das Objekt hat die Länge {object}, die Gruppenadresse wird aber mit {group} verwendet."
+            ),
+            Error::NotEditable(name) => format!("Dieser Parameter ist nicht änderbar: {name}"),
+            Error::InvalidValue {
+                parameter,
+                value,
+                allowed,
+            } => format!(
+                "„{value}“ ist für „{parameter}“ nicht erlaubt. {} {allowed}",
+                self.allowed
+            ),
+            Error::NotCalculated(id) => format!(
+                "Von diesem Parameter hängen andere ab, die KnxCraft nicht berechnen kann: {id}"
+            ),
+            Error::IdsExhausted => "Das Projekt hat keine freien Nummern mehr.".to_owned(),
+            // The app does not do what the others belong to.
+            _ => "Unerwarteter Fehler im Projekt.".to_owned(),
         }
     }
 }

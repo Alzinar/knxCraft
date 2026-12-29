@@ -18,6 +18,10 @@ pollster = "1.0.3"
 rfd = "0.18.0"
 sys-locale = "0.3.2"
 
+# Only for the menu that winit adds. The version has to be the one of eframe.
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { version = "0.30.13", default-features = false }
+
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["eframe"] }
 zip = { version = "8", default-features = false, features = ["aes-crypto"] }

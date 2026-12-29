@@ -65,13 +65,13 @@ impl Tree {
     }
 
     /// Gives the new selection, if the user made one. `menu` adds the entries of
-    /// the context menu.
+    /// the context menu for a row, or for the empty part.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         id_salt: &str,
         selection: &Selection,
-        menu: &mut dyn FnMut(&mut Ui),
+        menu: &mut dyn FnMut(&mut Ui, Option<&Selection>),
     ) -> Option<Selection> {
         let id = ui.scope_id().with(id_salt);
         let mut rows = Vec::new();
@@ -84,7 +84,7 @@ impl Tree {
         let area = ui.available_rect_before_wrap();
         // Behind the rows, for the context menu in the empty part.
         let background = ui.interact(area, id, Sense::click());
-        background.context_menu(&mut *menu);
+        background.context_menu(|ui| menu(ui, None));
 
         let mut chosen = None;
         let mut toggled = None;
@@ -153,7 +153,7 @@ impl Tree {
                     let is_selected = row.node.target.as_ref() == Some(selection);
                     let (response, on_arrow) =
                         show_row(ui, id.with(&row.node.key), place(index), row, is_selected);
-                    response.context_menu(&mut *menu);
+                    response.context_menu(|ui| menu(ui, row.node.target.as_ref()));
                     let has_children = !row.node.children.is_empty();
                     if response.clicked() {
                         ui.memory_mut(|memory| memory.request_focus(id));

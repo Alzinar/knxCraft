@@ -109,6 +109,17 @@ impl GroupAddresses {
         self.doc.to_xml()
     }
 
+    /// Takes another version of the same document. The highest numbers given to
+    /// new elements stay.
+    pub(crate) fn replace_document(&mut self, xml: &str) -> Result<(), Error> {
+        let mut new = Self::open(xml, &self.installation_id, self.style, self.last_used_puid)?;
+        new.last_range = self.last_range;
+        new.last_group = self.last_group;
+        new.last_device = self.last_device;
+        *self = new;
+        Ok(())
+    }
+
     pub(crate) fn root(&self) -> &Element {
         &self.doc.root
     }
@@ -314,6 +325,29 @@ impl GroupAddresses {
     pub fn rename(&mut self, id: &str, name: &str) -> Result<(), Error> {
         check_name(name)?;
         self.element_mut(id)?.set_attribute("Name", name, "Puid");
+        Ok(())
+    }
+
+    /// Changes the description of a group address, or of a main or middle
+    /// group. An empty one is removed, as in ETS.
+    pub fn set_description(&mut self, id: &str, description: &str) -> Result<(), Error> {
+        check_name(description)?;
+        let element = self.element_mut(id)?;
+        if description.is_empty() {
+            element.remove_attribute("Description");
+            return Ok(());
+        }
+        // ETS writes it behind the name.
+        let next = [
+            "Central",
+            "Unfiltered",
+            "DatapointType",
+            "Security",
+            "Comment",
+            "Puid",
+        ];
+        let next = next.into_iter().find(|n| element.attribute(n).is_some());
+        element.set_attribute("Description", description, next.unwrap_or_default());
         Ok(())
     }
 
