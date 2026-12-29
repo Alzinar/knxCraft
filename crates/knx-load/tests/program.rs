@@ -4,10 +4,10 @@
 
 mod common;
 
-use common::{DEVICE, LOADED_MEMORY, START, button, project_archive, serve};
-use knx_ip::{Direction, Tunnel, describe};
+use common::{DEVICE, LOADED_MEMORY, START, archive_with_program, button, project_archive, serve};
+use knx_ip::{Direction, Telegram, Tunnel, describe};
 use knx_load::{Change, Error, Job};
-use knx_project::{Error as ProjectError, ProjectFile};
+use knx_project::{Error as ProjectError, GroupAddress, ProjectFile};
 use knx_sim::{LOADED, LOADING, Shared, UNLOADED, lock};
 
 const BUTTON: &str = "P-0002-0_DI-1";
@@ -128,6 +128,205 @@ fn programs_like_ets() {
             "Restart",
             "Disconnect",
         ]
+    );
+}
+
+/// The button with the lock object, which has two addresses, and the switch,
+/// which sends to one of them.
+fn linked() -> ProjectFile {
+    let mut project = open();
+    let groups = project.groups_mut();
+    groups.add_main_group(1, "Lights").unwrap();
+    groups.add_middle_group(1, 2, "Upstairs").unwrap();
+    // Not in the order of the addresses.
+    let ids = ["1/2/4", "1/2/3"].map(|text| {
+        let address = GroupAddress::parse(text, groups.style()).unwrap();
+        groups.add_group(address, text, None).unwrap()
+    });
+    project.set_parameter(BUTTON, "P-4_R-4", "1", "en").unwrap();
+    project.add_link(BUTTON, "O-1_R-1", &ids[0]).unwrap();
+    project.add_link(BUTTON, "O-1_R-1", &ids[1]).unwrap();
+    project.add_link(BUTTON, "O-0_R-0", &ids[1]).unwrap();
+    project
+}
+
+fn link_jobs(old: &ProjectFile, new: &ProjectFile, with_settings: bool) -> [Job; 2] {
+    let image = |project: &ProjectFile| project.device_image(BUTTON).unwrap();
+    let (old, new) = (image(old), image(new));
+    [
+        Job::with_links(&old, &new, with_settings).unwrap(),
+        Job::with_links(&new, &old, with_settings).unwrap(),
+    ]
+}
+
+/// What was sent in the connection that writes, without the checks at its start.
+fn written(sent: &[Telegram]) -> Vec<String> {
+    let texts = sent
+        .iter()
+        .filter(|telegram| telegram.direction == Direction::Sent)
+        .map(|telegram| describe(&telegram.cemi))
+        .filter(|text| !text.contains(" Ack "));
+    let texts: Vec<String> = texts
+        .map(|text| text.split_once(' ').unwrap().1.to_owned())
+        .collect();
+    let connection = texts.split(|text| text == "Connect").nth(2).unwrap();
+    let start = connection.iter().position(|t| t.contains("property 5 "));
+    connection[start.unwrap()..].to_vec()
+}
+
+#[test]
+fn programs_links_like_ets() {
+    let simulator = button();
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let (plain, linked) = (open(), linked());
+    let [old, new] = link_jobs(&plain, &linked, true);
+    let before = old.read(&mut tunnel).unwrap();
+    assert_eq!(old.unexpected(&before), []);
+
+    let already_sent = tunnel.recording().len();
+    let after = new.program(&mut tunnel, &before).unwrap();
+    assert_eq!(new.changes(&after), []);
+    let control = |object: u8, value: &str| {
+        format!("PropertyWrite object {object} property 5 start 1 count 1 {value}")
+    };
+    let event = |object: u8, event: &str| control(object, &format!("{event}{}", " 00".repeat(9)));
+    assert_eq!(
+        written(&tunnel.recording()[already_sent..]),
+        [
+            event(1, "04"),
+            event(2, "04"),
+            event(1, "01"),
+            control(1, "03 00 40 00 00 11 FF 03 80 00"),
+            "PropertyRead object 0 property 14 start 1 count 1".to_owned(),
+            "PropertyWrite object 0 property 14 start 1 count 1 04".to_owned(),
+            "MemoryWrite 0x4000 (1) 03".to_owned(),
+            "MemoryWrite 0x4003 (4) 0A 03 0A 04".to_owned(),
+            control(1, "03 02 40 00 00 00 FA AF 02 01"),
+            event(1, "02"),
+            event(2, "01"),
+            control(2, "03 00 42 01 00 11 FF 03 80 00"),
+            // First the address that each object sends to.
+            "MemoryWrite 0x4201 (7) 03 01 00 02 01 01 01".to_owned(),
+            control(2, "03 02 42 01 00 00 FA AF 02 01"),
+            event(2, "02"),
+            event(3, "01"),
+            // Both objects communicate now. The product has more entries.
+            "MemoryWrite 0x4400 (11) 02 07 00 07 10 47 00 07 11 17 00".to_owned(),
+            "MemoryWrite 0x5004 (2) 00 14".to_owned(),
+            "MemoryWrite 0x5007 (3) 09 01 4D".to_owned(),
+            "MemoryWrite 0x500C (3) 08 09 0A".to_owned(),
+            event(3, "02"),
+            "Restart".to_owned(),
+            "Disconnect".to_owned(),
+        ]
+    );
+
+    // Back again, with shorter tables.
+    let before = new.read(&mut tunnel).unwrap();
+    assert_eq!(new.unexpected(&before), []);
+    let already_sent = tunnel.recording().len();
+    old.program(&mut tunnel, &before).unwrap();
+    let sent = written(&tunnel.recording()[already_sent..]);
+    let sent: Vec<_> = sent.iter().filter(|t| t.contains("Write 0x4")).collect();
+    assert_eq!(
+        sent,
+        [
+            "MemoryWrite 0x4000 (1) 01",
+            "MemoryWrite 0x4201 (1) 00",
+            "MemoryWrite 0x4400 (11) 02 07 00 07 10 43 00 07 11 DB 00",
+        ]
+    );
+}
+
+#[test]
+fn writes_no_settings_if_only_links_change() {
+    let old = linked();
+    let mut new = linked();
+    let group = new.groups().links().unwrap()[0].groups[0].id.clone();
+    new.groups_mut()
+        .remove_link(BUTTON, "O-1_R-1", &group)
+        .unwrap();
+    let [_, job] = link_jobs(&old, &new, false);
+    let written: Vec<_> = job.writes().iter().map(|block| block.address).collect();
+    assert_eq!(written, [0x4000, 0x4003, 0x4201, 0x4400]);
+}
+
+#[test]
+fn the_order_of_other_links_does_not_matter() {
+    let [_, job] = link_jobs(&open(), &linked(), false);
+    let simulator = button();
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let memory = job.result(&job.read(&mut tunnel).unwrap());
+    assert_eq!(job.unexpected(&memory), []);
+    let mut other = memory.clone();
+    // The same pairs, and each object still sends to the same address.
+    other[1].data = vec![3, 2, 1, 1, 0, 1, 1];
+    assert_eq!(job.unexpected(&other), []);
+    assert!(!job.changes(&other).is_empty());
+    // The object 1 sends to another address.
+    other[1].data = vec![3, 1, 0, 1, 1, 2, 1];
+    assert!(!job.unexpected(&other).is_empty());
+}
+
+#[test]
+fn finishes_an_interrupted_download_of_links() {
+    let simulator = button();
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let [old, new] = link_jobs(&open(), &linked(), false);
+    let before = old.read(&mut tunnel).unwrap();
+    {
+        let device = &mut lock(&simulator).device;
+        device.load_states[..2].copy_from_slice(&[LOADING, UNLOADED]);
+        device.memory[0x4000] = 3;
+        device.memory[0x4003] = 0x0A;
+    }
+    assert!(matches!(
+        new.read(&mut tunnel),
+        Err(Error::NotLoaded(LOADING))
+    ));
+    let after = new.program(&mut tunnel, &before).unwrap();
+    assert_eq!(new.changes(&after), []);
+    assert_eq!(lock(&simulator).device.load_states[..3], [LOADED; 3]);
+}
+
+#[test]
+fn hiding_an_object_removes_its_links() {
+    let mut project = linked();
+    let edit = project.set_parameter(BUTTON, "P-4_R-4", "0", "en").unwrap();
+    assert_eq!(edit.effects.hidden_objects[0].links.len(), 2);
+    let tables = project.device_image(BUTTON).unwrap().tables.unwrap();
+    assert_eq!(tables.addresses, [0x0A03]);
+    assert_eq!(tables.associations, [(1, 0)]);
+    project.set_parameter(BUTTON, "P-4_R-4", "1", "en").unwrap();
+    let device = project.device(BUTTON, "en").unwrap();
+    assert!(device.objects.iter().all(|o| o.links.len() < 2));
+}
+
+#[test]
+fn unknown_forms_of_objects_are_refused() {
+    let refuse = |from: &str, to: &str, reason: &str| {
+        let project = ProjectFile::from_bytes(archive_with_program(from, to)).unwrap();
+        let tables = project.device_image(BUTTON).unwrap().tables;
+        let error = tables.unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    };
+    let flag = r#"TransmitFlag="Enabled""#;
+    refuse(flag, r#"Priority="High""#, "priority");
+    refuse(flag, r#"ReadOnInitFlag="Enabled""#, "after a start");
+    refuse(
+        r#"ObjectSize="1 Bit" CommunicationFlag="Enabled" TransmitFlag"#,
+        r#"ObjectSize="5 Bytes" TransmitFlag"#,
+        "size",
+    );
+    refuse(
+        r#"Offset="0" MaxEntries="8""#,
+        r#"Offset="4" MaxEntries="8""#,
+        "AddressTable",
+    );
+    refuse(
+        "</ComObjectRefs>",
+        "</ComObjectRefs></Static><ModuleDefs /><Static>",
+        "modules",
     );
 }
 

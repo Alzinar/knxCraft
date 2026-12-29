@@ -8,8 +8,9 @@ use base64::engine::general_purpose::STANDARD;
 use crate::devices::stored;
 use crate::groups::find_mut;
 use crate::program::{Program, Visible};
+use crate::tables::{self, Tables};
 use crate::xml::Element;
-use crate::{Error, ProjectFile};
+use crate::{Device, Error, ProjectFile};
 
 /// What programming needs to know about a device.
 #[derive(Debug, Clone)]
@@ -29,6 +30,9 @@ pub struct DeviceImage {
     pub segments: Vec<Segment>,
     /// Settings that could not be placed, with the reason.
     pub problems: Vec<String>,
+    /// The group objects and their links, or the reason why their form in the
+    /// memory is unknown.
+    pub tables: Result<Tables, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +73,7 @@ impl ProjectFile {
             .ok_or_else(|| Error::NoProductData(application.clone()))?;
         let element = self.device_element(device_id)?;
         let visible = program.evaluate(&stored(&element, Some(&program)))?;
-        build(device.address, &program, &visible)
+        build(&device, &element, &program, &visible)
     }
 
     /// The place of one setting in the memory of the device. `None` if it is
@@ -124,7 +128,12 @@ struct Place<'a> {
     bits: usize,
 }
 
-fn build(address: String, program: &Program, visible: &Visible) -> Result<DeviceImage, Error> {
+fn build(
+    device: &Device,
+    element: &Element,
+    program: &Program,
+    visible: &Visible,
+) -> Result<DeviceImage, Error> {
     let root = program.root();
     let number = |name: &'static str| -> Result<u32, Error> {
         root.attribute(name)
@@ -190,8 +199,10 @@ fn build(address: String, program: &Program, visible: &Visible) -> Result<Device
             .ok_or_else(|| invalid(root, name))
     };
     let style = root.attribute("LoadProcedureStyle").unwrap_or_default();
+    let tables = tables::build(device, element, program, visible, &segments);
     Ok(DeviceImage {
-        address,
+        address: device.address.clone(),
+        tables,
         mask_version: hex(mask, "MaskVersion")?,
         manufacturer: hex(manufacturer, "Id")?,
         application_number: number("ApplicationNumber")? as u16,

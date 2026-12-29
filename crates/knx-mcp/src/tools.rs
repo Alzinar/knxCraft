@@ -151,6 +151,11 @@ pub fn list() -> Value {
                 "address": address,
                 "parameter": { "type": "string", "description": "ID from get_device" },
                 "value": { "type": "string", "description": "Value or text of a choice" },
+                "remove_links": {
+                    "type": "boolean",
+                    "description": "The user agreed that group objects which this setting hides \
+                        lose their links. Default: false"
+                },
                 "language": language
             }),
             vec!["project", "address", "parameter", "value"],
@@ -381,6 +386,7 @@ impl Server {
         let language = arguments.language()?;
         let project = self.project(arguments)?;
         let device = find(&project.file, arguments.text("address")?, language)?;
+        let before = project.file.groups().clone();
         let edit = project
             .file
             .set_parameter(
@@ -429,10 +435,22 @@ impl Server {
             hidden.iter().map(object).collect(),
         );
         if hidden.iter().any(|object| !object.links.is_empty()) {
-            answer["warning"] = json!(
-                "A group object with links is hidden now. Its links stay in the project, but the \
-                 object no longer works. Tell the user."
-            );
+            if !arguments.flag("remove_links")? {
+                *project.file.groups_mut() = before;
+                let objects: Vec<Value> = hidden
+                    .iter()
+                    .filter(|object| !object.links.is_empty())
+                    .map(object)
+                    .collect();
+                let answer = json!({
+                    "problem": "Nothing was changed. This setting would hide group objects that \
+                        have links, and these links would be deleted. They do not come back when \
+                        the setting is changed back. Ask the user, and then set remove_links.",
+                    "group_objects": objects,
+                });
+                return Err(format!("{answer:#}"));
+            }
+            answer["warning"] = json!("The links of the hidden group objects were deleted.");
         }
         Ok(answer)
     }
@@ -480,33 +498,34 @@ impl Server {
                 "the devices are locked with a key (BCU key), which is not supported".into(),
             );
         }
-        if !device.has_same_objects(&old_device) {
-            return Err(
-                "the edits change the group objects of the device or their links. Programming them \
-                 is not supported yet, only settings"
-                    .into(),
-            );
+        let mut job = Job::new(&image).map_err(text)?;
+        let mut old_job = Job::new(&old_image).map_err(text)?;
+        // Like ETS, write only the settings or only the links if that is enough.
+        let has_new_links = !device.has_same_objects(&old_device);
+        if has_new_links {
+            let with_settings = job.writes() != old_job.writes();
+            job = Job::with_links(&image, &old_image, with_settings).map_err(text)?;
+            old_job = Job::with_links(&old_image, &image, with_settings).map_err(text)?;
         }
-        let job = Job::new(&image).map_err(text)?;
-        let old_job = Job::new(&old_image).map_err(text)?;
         let interface = interface(arguments, &project.file)?;
         let settings = changed_settings(&project.file, &device, &old_device)?;
 
         let mut tunnel = connect(&interface)?;
         let before = job.read(&mut tunnel).map_err(text)?;
-        let unexpected = old_job.changes(&before);
+        let unexpected = old_job.unexpected(&before);
         let changes = job.changes(&before);
         let answer = json!({
             "device": format!("{} {}", device.address, device.name),
             "settings": settings,
+            "group_objects": changed_objects(project.file.groups().style(), &device, &old_device),
             "changed_bytes": bytes(&changes),
             "bytes_written": job.writes().iter().map(|b| b.data.len()).sum::<usize>(),
             "memory_before": hex_blocks(&before),
         });
         if !unexpected.is_empty() {
             let answer = json!({
-                "problem": "The device does not have the settings of the project file as it was \
-                    opened. Programming would also change the bytes below, so there is no plan. \
+                "problem": "The device does not have the settings or links of the project file as it \
+                    was opened. Programming would also change the bytes below, so there is no plan. \
                     Nothing was written.",
                 "unexpected_bytes": unexpected.iter().map(|c| json!({
                     "address": format!("0x{:04X}", c.address),
@@ -518,14 +537,21 @@ impl Server {
         }
         let mut answer = answer;
         if changes.is_empty() {
-            answer["note"] = json!("The device has all settings already. There is nothing to do.");
+            answer["note"] =
+                json!("The device has all settings and links already. There is nothing to do.");
             return Ok(answer);
         }
         answer["note"] = json!(
-            "Nothing was written. ETS and KnxCraft write all settings again, but only the changed \
-             bytes get a new content. The device restarts at the end. To undo it, set the old \
-             values and program again."
+            "Nothing was written. ETS and KnxCraft write all settings or links again, but only \
+             the changed bytes get a new content. The device restarts at the end. To undo it, \
+             restore the old values and links and program again."
         );
+        if has_new_links {
+            answer["warning"] = json!(
+                "Links and group objects have only been programmed on a simulated device so far, \
+                 not on a real one. Tell the user before you ask for the agreement."
+            );
+        }
         let plan = Plan {
             project: arguments.text("project")?.to_owned(),
             device_id: device.id.clone(),
@@ -569,7 +595,7 @@ impl Server {
         }
         let mut answer = json!({
             "result": "The device was programmed and restarted. Its memory was read again and \
-                holds the settings of the project.",
+                holds the settings and links of the project.",
             "changed_bytes": bytes(&differences(&plan.before, &after)),
             "memory_after": hex_blocks(&after),
         });
@@ -591,6 +617,12 @@ impl Server {
                 project
                     .file
                     .set_parameters_loaded(&plan.device_id)
+                    .map_err(text)?;
+            }
+            if current.has_same_objects(&plan.device) {
+                project
+                    .file
+                    .set_links_loaded(&plan.device_id)
                     .map_err(text)?;
             }
             project
@@ -688,6 +720,40 @@ fn changed_settings(
         }));
     }
     Ok(found)
+}
+
+/// The group objects that differ, with the group addresses before and after.
+fn changed_objects(style: GroupAddressStyle, device: &Device, old: &Device) -> Vec<Value> {
+    let visible = |device: &'_ Device| -> Vec<GroupObject> {
+        let objects = device.objects.iter().filter(|o| o.number.is_some());
+        objects.cloned().collect()
+    };
+    let (new, old) = (visible(device), visible(old));
+    let links = |object: Option<&GroupObject>| match object {
+        Some(object) => group_object(object, style)["group_addresses"].take(),
+        None => json!("(hidden)"),
+    };
+    let entry = |object: &GroupObject, before: Option<&GroupObject>, after| {
+        json!({
+            "number": object.number,
+            "name": object.name,
+            "function": object.function,
+            "before": links(before),
+            "after": links(after),
+        })
+    };
+    let mut found = Vec::new();
+    for object in &new {
+        let before = old.iter().find(|o| o.id == object.id);
+        let addresses =
+            |object: &GroupObject| object.links.iter().map(|l| l.address).collect::<Vec<_>>();
+        if before.is_none_or(|before| addresses(before) != addresses(object)) {
+            found.push(entry(object, before, Some(object)));
+        }
+    }
+    let hidden = old.iter().filter(|o| new.iter().all(|n| n.id != o.id));
+    found.extend(hidden.map(|object| entry(object, Some(object), None)));
+    found
 }
 
 fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<Interface, String> {

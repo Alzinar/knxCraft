@@ -121,5 +121,5 @@ the group objects. It is saved next to the project as `my-project.knxproj.html`,
   were compared with the ETS screen, and all of them match.
 - Values that a product calculates with a script are shown as ETS last saved them.
 - Times in packed units are shown as stored, followed by "(ETS)".
-- KnxCraft can program changed parameters, but only on some devices, and it cannot program
-  changed links yet. See the [limits of the MCP server](mcp-server.md#limits).
+- KnxCraft can program changed parameters and links, but only on some devices, and links
+  have only been tried with a simulated device. See the [limits of the MCP server](mcp-server.md#limits).
