@@ -2,7 +2,7 @@ use knx_project::{DatapointType, Error, GroupAddress, GroupAddressStyle, GroupAd
 
 /// Saved by ETS 6.4.1 (build 8718) after adding main group 0 "Testgruppe" to a
 /// new, empty project.
-const ETS_MAIN_GROUP: &str = include_str!("fixtures/ets-store-main-group.xml");
+const ETS_MAIN_GROUP: &str = include_str!("fixtures/ets-store-01-main-group.xml");
 
 /// Written by hand in the form of an exported project; not saved by ETS.
 const EXPORT: &str = r#"<?xml version="1.0" encoding="utf-8"?>

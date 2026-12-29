@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<GAs>
+  <GRs>
+    <GR Id="P-04EE-0_GR-1" RangeStart="1" RangeEnd="2047" Name="Testgruppe" Puid="10">
+      <GR Id="P-04EE-0_GR-2" RangeStart="1" RangeEnd="255" Name="Mitte A" Puid="11">
+        <GA Id="P-04EE-0_GA-1" Address="1" Name="Licht" DatapointType="DPST-1-1" Puid="13" />
+      </GR>
+      <GR Id="P-04EE-0_GR-3" RangeStart="256" RangeEnd="511" Name="Küche &amp; &lt;B&gt; &quot;x&quot;" Puid="12">
+        <GA Id="P-04EE-0_GA-3" Address="265" Name="Flur" Puid="15" />
+      </GR>
+    </GR>
+  </GRs>
+</GAs>
