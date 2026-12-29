@@ -178,3 +178,20 @@ fn reports_files_that_are_not_projects() {
     click(&mut app, "OK");
     assert_eq!(count(&app, "Es ist kein Projekt geöffnet."), 1);
 }
+
+#[test]
+fn asks_before_replacing_a_file_whose_extension_was_left_out() {
+    let file = File::new("source", false);
+    let other = File::new("other", false);
+    fs::write(&other.0, "other").unwrap();
+    let mut app = start(Language::German);
+    open(&mut app, &file);
+    wait_for(&mut app, "Erdgeschoss");
+    app.state_mut().save_as(other.0.with_extension(""));
+    app.run_ok();
+    assert_eq!(
+        count(&app, "Das Projekt konnte nicht gespeichert werden"),
+        1
+    );
+    assert_eq!(fs::read(&other.0).unwrap(), b"other");
+}

@@ -223,6 +223,15 @@ impl App {
         let Some(open) = &mut self.open else { return };
         if path.extension().is_none() {
             path.set_extension("knxproj");
+            // The dialog has asked only about the name without the extension.
+            if path.exists() {
+                let t = self.language.texts();
+                self.dialog = Some(Dialog::Message {
+                    title: t.not_saved.to_owned(),
+                    text: format!("{} {}", t.file_exists, path.display()),
+                });
+                return;
+            }
         }
         let result = open.file.save(&path).and_then(|()| open.file.to_bytes());
         match result {

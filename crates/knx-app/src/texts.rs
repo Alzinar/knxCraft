@@ -84,6 +84,7 @@ texts! {
     wrong_password: "Das Passwort ist falsch.", "The password is wrong.";
     not_opened: "Das Projekt konnte nicht geöffnet werden", "The project could not be opened";
     not_saved: "Das Projekt konnte nicht gespeichert werden", "The project could not be saved";
+    file_exists: "Diese Datei gibt es schon. Wähle einen anderen Namen, oder gib den Namen mit .knxproj ein, um sie zu ersetzen:", "This file exists already. Choose another name, or enter the name with .knxproj to replace it:";
     changed_outside: "Ein anderes Programm hat die Datei seit dem Öffnen geändert. Öffne sie neu, oder speichere unter einem anderen Namen.", "Another program has changed the file since it was opened. Open it again, or save under another name.";
     buildings: "Gebäude", "Buildings";
     topology: "Topologie", "Topology";
@@ -186,15 +187,33 @@ impl Texts {
             return error.to_string();
         }
         match error {
+            // The detail comes from the operating system, often in its language.
             Error::Io(detail) => format!("Zugriff auf die Datei fehlgeschlagen: {detail}"),
-            Error::Archive(detail) => format!("Die Datei ist kein lesbares Archiv: {detail}"),
+            Error::Archive(_) => {
+                "Die Datei ist beschädigt oder kein ETS-Projekt (.knxproj).".to_owned()
+            }
             Error::NotAProject => "Die Datei enthält nicht genau ein ETS-Projekt.".to_owned(),
             Error::PasswordProtected => "Das Projekt ist mit einem Passwort geschützt.".to_owned(),
             Error::WrongPassword => self.wrong_password.to_owned(),
+            Error::Xml(_) => "Das Projekt enthält beschädigte Daten (XML).".to_owned(),
+            Error::NoGroupAddressList => {
+                "Das Projekt enthält nicht genau eine Liste von Gruppenadressen.".to_owned()
+            }
+            Error::InvalidAttribute { element, attribute } => {
+                format!("Im Projekt fehlt eine Angabe oder ist ungültig: {attribute} in {element}")
+            }
+            Error::InvalidStyle(style) => {
+                format!("Unbekannte Darstellung der Gruppenadressen: {style}")
+            }
+            Error::InvalidAddress(address) => format!("Ungültige Gruppenadresse: {address}"),
+            Error::InvalidDatapointType(text) => format!("Ungültiger Datenpunkttyp: {text}"),
+            Error::NotFound(id) => format!("Nicht gefunden: {id}"),
+            Error::NoProductData(id) => format!("Die Produktdaten fehlen: {id}"),
             Error::ProductTooComplex(id) => {
                 format!("Die Produktdaten sind zu komplex zum Auswerten: {id}")
             }
-            other => format!("Das Projekt kann nicht gelesen werden: {other}"),
+            // The others belong to editing, which the app does not offer yet.
+            _ => "Unerwarteter Fehler beim Lesen des Projekts.".to_owned(),
         }
     }
 }
