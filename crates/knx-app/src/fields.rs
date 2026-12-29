@@ -17,7 +17,7 @@ struct Draft {
     text: String,
     state: State,
     edit: Edit,
-    /// Value in the project when the user began.
+    /// Value when the user began.
     before: String,
     /// When the field was shown the last time.
     frame: u64,
@@ -54,11 +54,17 @@ impl Fields {
             .desired_width(width);
         let response = ui.add(field).labelled_by(label);
         if response.changed() {
+            // An edit that is still being made counts as made.
+            let before = match draft {
+                Some(draft) if draft.state == State::Sent => &draft.text,
+                Some(draft) => &draft.before,
+                None => current,
+            };
             let draft = Draft {
+                before: before.to_owned(),
                 edit: make(text.clone()),
                 text,
                 state: State::Typing,
-                before: current.to_owned(),
                 frame,
             };
             self.drafts.insert(key.to_owned(), draft);
@@ -67,7 +73,7 @@ impl Fields {
         draft.frame = frame;
         let mut edit = None;
         if response.lost_focus() {
-            if ui.input(|input| input.key_pressed(Key::Escape)) || draft.text == current {
+            if ui.input(|input| input.key_pressed(Key::Escape)) || draft.text == draft.before {
                 self.drafts.remove(key);
                 return None;
             }

@@ -103,7 +103,7 @@ fn press(app: &mut Harness<App>, modifiers: Modifiers, key: Key) {
 
 fn open_kitchen(app: &mut Harness<App>, file: &File) {
     open(app, file);
-    wait_for(app, "Erdgeschoss");
+    wait_until_idle(app);
     click(app, "Küche");
     app.key_press(Key::ArrowRight);
     app.run_ok();
@@ -439,4 +439,26 @@ fn saves_a_protected_project_twice() {
         press(&mut app, Modifiers::COMMAND, Key::S);
         assert_eq!(count(&app, "The project could not be saved"), 0);
     }
+}
+
+#[test]
+fn asks_about_the_original_even_after_saving_the_same_content() {
+    let file = File::new("original", false);
+    let original = fs::read(&file.0).unwrap();
+    let copy = File::new("same", false);
+    let mut app = start(Language::English);
+    open_kitchen(&mut app, &file);
+    click(&mut app, "Function");
+    enter(&mut app, "Name", "Herd");
+    app.state_mut().save_as(copy.0.clone());
+    press(&mut app, Modifiers::COMMAND, Key::Z);
+    press(&mut app, Modifiers::COMMAND, Key::S);
+    assert_eq!(fs::read(&copy.0).unwrap(), original);
+
+    open_kitchen(&mut app, &file);
+    click(&mut app, "Function");
+    enter(&mut app, "Name", "Ofen");
+    press(&mut app, Modifiers::COMMAND, Key::S);
+    assert_eq!(count(&app, "Replace the file from ETS?"), 1);
+    assert_eq!(fs::read(&file.0).unwrap(), original);
 }

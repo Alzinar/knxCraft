@@ -230,7 +230,8 @@ fn read_time(text: &str) -> Option<u64> {
         return None;
     }
     let milliseconds = number(&format!("{fraction:0<3}"))?;
-    let seconds = number(hours)?.checked_mul(3600)? + minutes * 60 + seconds;
+    let hours = number(hours)?.checked_mul(3600)?;
+    let seconds = hours.checked_add(minutes * 60 + seconds)?;
     seconds.checked_mul(1000)?.checked_add(milliseconds)
 }
 
@@ -299,6 +300,7 @@ mod tests {
         );
         let parse = |text: &str, unit| time.parse(text, &ValueKind::Time(unit));
         assert_eq!(parse("01:30:00", 1000).as_deref(), Some("5400"));
+        assert_eq!(parse("5124095576030431:59:59", 1000), None);
         assert_eq!(parse("90", 1000).as_deref(), Some("90"));
         assert_eq!(parse("00:00:01.5", 100).as_deref(), Some("15"));
         // Too long, not a multiple of the unit, and not a time.

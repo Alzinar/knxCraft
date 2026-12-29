@@ -53,6 +53,8 @@ struct Open {
     fingerprint: u64,
     /// ETS cannot import this file any more, because KnxCraft has changed it.
     is_own: bool,
+    /// Fingerprint of the file from ETS, if it was one when it was opened.
+    original: Option<u64>,
     model: Arc<Model>,
     /// Numbers of the version that is shown and of the one on disk.
     version: u64,
@@ -215,13 +217,13 @@ impl App {
         });
     }
 
-    /// Opens a project. The one that is open now stays until this has worked.
     /// Whether something is going on in the background or waits for it.
     pub fn is_busy(&self) -> bool {
         self.busy.is_some() || !self.edits.is_empty()
     }
 
-    /// Changes that are not saved are lost.
+    /// Opens a project. The one that is open now stays until this has worked.
+    /// Its changes that are not saved are lost then.
     pub fn open_project(&mut self, ctx: &Context, path: PathBuf, password: Option<String>) {
         let language = self.language;
         self.status.clear();
@@ -509,8 +511,11 @@ impl App {
         match result {
             Ok(content) => {
                 open.fingerprint = fingerprint(&content);
-                // Without changes, the content is still that of ETS.
-                open.is_own |= open.is_modified();
+                // Without changes, or after undoing them, the content is still
+                // that of ETS. Remembering it would give up the original file.
+                let is_original = open.original == Some(open.fingerprint);
+                let is_changed = open.original.is_none() || open.version != 0;
+                open.is_own = is_changed && !is_original;
                 if open.is_own {
                     self.own_files.push(open.fingerprint);
                     let surplus = self.own_files.len().saturating_sub(MAX_OWN_FILES);
@@ -549,9 +554,11 @@ impl App {
             Done::Opened { path, result } => match result {
                 Ok(content) => {
                     let (file, fingerprint, model) = *content;
+                    let is_own = self.own_files.contains(&fingerprint);
                     self.editor = Editor::new();
                     self.open = Some(Open {
-                        is_own: self.own_files.contains(&fingerprint),
+                        is_own,
+                        original: (!is_own).then_some(fingerprint),
                         version: 0,
                         saved_version: 0,
                         last_version: 0,
