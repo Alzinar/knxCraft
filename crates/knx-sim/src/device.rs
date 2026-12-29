@@ -17,6 +17,8 @@ const PID_PROGRAM_VERSION: u8 = 13;
 const PID_DEVICE_CONTROL: u8 = 14;
 /// Bit of the device control: answer memory writes with the new content.
 const VERIFY_MODE: u8 = 4;
+/// Individual address of a device that never got one, 15.15.255.
+const NO_ADDRESS: u16 = 0xFFFF;
 /// The load states of the objects 1 to 4 can also be read here.
 const LOAD_STATE_MEMORY: usize = 0xB6EA;
 
@@ -30,6 +32,8 @@ pub struct SimulatedDevice {
     /// application, second application.
     pub load_states: [u8; 4],
     pub restarts: usize,
+    /// As after pressing the programming button. Ends with a restart.
+    pub programming_mode: bool,
     connected_to: Option<u16>,
     sent: u8,
     received: u8,
@@ -52,9 +56,37 @@ impl SimulatedDevice {
             properties,
             load_states: [LOADED, LOADED, LOADED, UNLOADED],
             restarts: 0,
+            programming_mode: false,
             connected_to: None,
             sent: 0,
             received: 0,
+        }
+    }
+
+    /// A new device without address and application, with the programming button
+    /// pressed.
+    pub fn empty(mask_version: u16) -> Self {
+        Self {
+            load_states: [UNLOADED; 4],
+            programming_mode: true,
+            ..Self::new(NO_ADDRESS, mask_version)
+        }
+    }
+
+    /// Handles a telegram to all devices and returns the answer, which also goes
+    /// to all devices.
+    pub fn handle_broadcast(&mut self, tpdu: &[u8]) -> Option<Vec<u8>> {
+        if !self.programming_mode {
+            return None;
+        }
+        match *tpdu {
+            [0x01, 0x00] => Some(vec![0x01, 0x40]),
+            [0x00, 0xC0, high, low] => {
+                self.address = u16::from_be_bytes([high, low]);
+                self.connected_to = None;
+                None
+            }
+            _ => None,
         }
     }
 
@@ -95,6 +127,7 @@ impl SimulatedDevice {
         let mut answers = vec![ack];
         if service == 0x380 {
             self.restarts += 1;
+            self.programming_mode = false;
             self.connected_to = None;
             self.properties.insert((0, PID_DEVICE_CONTROL), vec![0]);
             return answers;

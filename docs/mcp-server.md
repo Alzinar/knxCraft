@@ -83,6 +83,9 @@ connection, unless the user agrees to `skip_identity_check`.
 cargo run -p knx-sim -- 1.1.2 0705 telegrams.log 0/78=000000000A01
 ```
 
+With `new` instead of the address, the device is empty and in programming mode, so that
+it can get an individual address.
+
 In ETS, add a connection of the type KNXnet/IP Tunnelling (UDP) to 127.0.0.1, port 3671,
 and choose it before you program. Use a project made for tests. The recording contains
 data of the product, so do not commit it.
