@@ -77,7 +77,12 @@ The import deletes nothing, so check the following:
 
 Enter every change to devices, parameters and links that you made in KnxCraft by hand
 in ETS. Without this step, the ETS project still has the settings from before the
-switch.
+switch. This also applies to devices that you have already programmed with KnxCraft: they
+keep their new settings only until you program them from ETS, which then writes the old
+values back.
+
+If you made changes through the [MCP server](mcp-server.md), save them with `save_project`
+first. Unsaved changes are not on the page below, even if they are already in the device.
 
 This command writes a searchable HTML page with all current settings. It marks what
 differs from the original ETS project:
@@ -104,7 +109,8 @@ the group objects. It is saved next to the project as `my-project.knxproj.html`,
 3. Then program the other devices.
 
 > **Caution:** programming from ETS overwrites the settings in the device. A change you
-> missed in step 5 is then lost in the device as well.
+> missed in step 5 is then lost in the device as well, even if you programmed it with
+> KnxCraft.
 
 ## Still open
 
@@ -115,5 +121,5 @@ the group objects. It is saved next to the project as `my-project.knxproj.html`,
   were compared with the ETS screen, and all of them match.
 - Values that a product calculates with a script are shown as ETS last saved them.
 - Times in packed units are shown as stored, followed by "(ETS)".
-- In devices, KnxCraft can only change the links so far, not the parameters, and it cannot
-  program devices. Until then, step 5 only concerns links.
+- KnxCraft can program changed parameters, but only on some devices, and it cannot program
+  changed links yet. See the [limits of the MCP server](mcp-server.md#limits).
