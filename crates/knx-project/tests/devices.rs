@@ -312,3 +312,71 @@ fn an_impossible_result_changes_nothing() {
         assert_eq!(project.groups().to_xml(), before);
     }
 }
+
+#[test]
+fn a_new_device_has_the_settings_of_the_product() {
+    let mut project = open(PROGRAM, DEVICES);
+    let products = project.products("de").unwrap();
+    let product = &products[0];
+    assert_eq!(products.len(), 1);
+    assert_eq!(
+        (product.manufacturer.as_str(), product.name.as_str()),
+        ("Muster & Söhne", "Schaltaktor")
+    );
+    assert_eq!(
+        (product.application.as_str(), product.application_version),
+        ("Switching", Some(16))
+    );
+
+    let id = project.add_device("1.1.7", product, "Neu").unwrap();
+    assert_eq!(id, "P-0001-0_DI-3");
+    let device = project.device(&id, "de").unwrap();
+    assert_eq!(
+        (device.address.as_str(), device.name.as_str()),
+        ("1.1.7", "Neu")
+    );
+    assert!(device.has_product_data);
+    // Nothing else has changed.
+    let xml = project.groups().to_xml();
+    let start = xml.find(r#"<DeviceInstance Id="P-0001-0_DI-3""#).unwrap();
+    let end = start + xml[start..].find("/>").unwrap() + 2;
+    let rest = format!("{}{}", xml[..start].trim_end(), &xml[end..]);
+    assert_eq!(rest, DEVICES);
+
+    // It can be edited like the others, also after saving.
+    project.set_parameter(&id, "P-1_R-1", "2", "de").unwrap();
+    project
+        .add_link(&id, "MD-1_M-1_MI-2_O-1-0_R-1", "P-0001-0_GA-1")
+        .unwrap();
+    let saved = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+    let device = saved.device(&id, "de").unwrap();
+    assert_eq!(device.objects.last().unwrap().links[0].name, "Zentral");
+}
+
+#[test]
+fn a_new_device_needs_a_free_address() {
+    let end = r#"HP-AF01-10-0000" />
+</Segment>"#;
+    let tunnels = r#"HP-AF01-10-0000"><AdditionalAddresses><Address Address="200" /></AdditionalAddresses></DeviceInstance>
+</Segment>"#;
+    let devices = replace(DEVICES, end, tunnels);
+    let devices = replace(
+        &devices,
+        r#"Id="P-0001-0_S-1""#,
+        r#"Id="P-0001-0_S-1" MediumTypeRefId="MT-0""#,
+    );
+    let mut project = open(PROGRAM, &devices);
+    let product = project.products("en").unwrap().remove(0);
+    let mut add = |address: &str| project.add_device(address, &product, "").unwrap_err();
+    for used in ["1.1.2", "1.1.10", "1.1.200"] {
+        assert_eq!(add(used), Error::DeviceAddressInUse(used.to_owned()));
+    }
+    for invalid in ["1.1", "1.1.0", "1.16.1", "1.1.256", "1.1.1.1", "x"] {
+        assert_eq!(
+            add(invalid),
+            Error::InvalidDeviceAddress(invalid.to_owned())
+        );
+    }
+    assert_eq!(add("1.2.1"), Error::NotFound("line 1.2".to_owned()));
+    assert_eq!(project.groups().to_xml(), devices);
+}

@@ -174,6 +174,12 @@ impl ProjectFile {
         Document::parse(&read_text(&mut zip, path, None)?).map(Some)
     }
 
+    /// The files outside the protected part.
+    pub(crate) fn file_names(&self) -> Result<Vec<String>, Error> {
+        let zip = open_zip(&self.archive)?;
+        Ok(zip.file_names().map(str::to_owned).collect())
+    }
+
     fn read_devices(&self, language: &str, only: Option<&str>) -> Result<Vec<Device>, Error> {
         let mut zip = open_zip(&self.archive)?;
         devices::read(&self.groups, language, only, &mut |path| {

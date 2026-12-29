@@ -18,6 +18,8 @@ It supports the protocol version 2026-07-28 and the older ones with `initialize`
 | `list_devices` | Lists the devices | nothing |
 | `get_device` | Shows settings, allowed values and group objects | nothing |
 | `set_parameter` | Changes a setting and those that the product calculates from it, and lists what else appears, disappears or changes | the project in memory |
+| `list_products` | Lists the products that a new device can be made of | nothing |
+| `add_device` | Adds a device with default settings | the project in memory |
 | `list_group_addresses` | Lists groups and group addresses with the linked group objects | nothing |
 | `add_group_address` | Adds a group address, or a main or middle group | the project in memory |
 | `edit_group_address` | Changes name, address or datapoint type | the project in memory |
@@ -72,6 +74,8 @@ connection, unless the user agrees to `skip_identity_check`.
   of ETS 6.4.1 for one push button: it is the same.
 - Programming writes only settings. It is refused if the edits show, hide or change group
   objects of the device, their links, or a linked group address.
+- A new device needs a product that the project has data for already. It exists only in the
+  project: programming a device for the first time is not supported yet.
 - No devices with KNX Data Secure or with a BCU key.
 - If a product calculates settings from others, `set_parameter` does the same. This follows
   the product data and was not compared with ETS. The change is refused if a script fails,

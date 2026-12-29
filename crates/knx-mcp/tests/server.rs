@@ -109,7 +109,7 @@ fn speaks_both_forms_of_the_protocol() {
     )
     .unwrap();
     let tools = client.request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 15);
     let unknown = client.request("tools/call", json!({ "name": "nothing" }));
     assert_eq!(unknown["error"]["code"], -32602);
     assert_eq!(
@@ -404,4 +404,34 @@ fn edits_group_addresses_and_links() {
     }
     let empty = client.call("list_group_addresses", json!({ "project": project }));
     assert_eq!(empty.unwrap()["groups"], json!([]));
+}
+
+#[test]
+fn adds_a_device() {
+    let mut client = Client::start();
+    let project = client.open("add.knxproj");
+    let listed = client
+        .call("list_products", json!({ "project": project }))
+        .unwrap();
+    // The interface has no application program in the project.
+    assert_eq!(listed["products"].as_array().unwrap().len(), 1);
+    let product = &listed["products"][0];
+    assert_eq!(product["order_number"], "PB-1");
+    let add = |address: &str| {
+        json!({
+            "project": project, "address": address, "product": product["product"], "name": "New"
+        })
+    };
+    let taken = client.call("add_device", add("1.1.5")).unwrap_err();
+    assert!(taken.contains("already uses the address 1.1.5"), "{taken}");
+    client.call("add_device", add("1.1.7")).unwrap();
+    let device = json!({ "project": project, "address": "1.1.7" });
+    let found = client.call("get_device", device).unwrap();
+    assert_eq!(found["name"], "New");
+    assert_eq!(found["parameters"][0]["value"], "10");
+    let plan = json!({
+        "project": project, "address": "1.1.7", "interface": { "host": "127.0.0.1" }
+    });
+    let refused = client.call("plan_programming", plan).unwrap_err();
+    assert!(refused.contains("the device is new"), "{refused}");
 }

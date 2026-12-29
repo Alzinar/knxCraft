@@ -15,7 +15,7 @@ use knx_project::{
 };
 use serde_json::{Value, json};
 
-use crate::{groups, secret};
+use crate::{devices, groups, secret};
 
 pub(crate) type Outcome = Result<Value, String>;
 
@@ -202,7 +202,8 @@ pub fn list() -> Value {
     ];
     // Before the tools that save and program.
     let position = tools.len() - 3;
-    tools.splice(position..position, groups::list());
+    let more = devices::list().into_iter().chain(groups::list());
+    tools.splice(position..position, more);
     Value::Array(tools)
 }
 
@@ -237,6 +238,8 @@ impl Server {
             "list_devices" => self.list_devices(&arguments),
             "get_device" => self.get_device(&arguments),
             "set_parameter" => self.set_parameter(&arguments),
+            "list_products" => self.list_products(&arguments),
+            "add_device" => self.add_device(&arguments),
             "list_group_addresses" => self.list_group_addresses(&arguments),
             "add_group_address" => self.add_group_address(&arguments),
             "edit_group_address" => self.edit_group_address(&arguments),
@@ -449,6 +452,17 @@ impl Server {
         let address = arguments.text("address")?;
         let device = find(&project.file, address, language)?;
         let image = project.file.device_image(&device.id).map_err(text)?;
+        let is_new = matches!(
+            project.original.device(&device.id, language),
+            Err(ProjectError::NotFound(_))
+        );
+        if is_new {
+            return Err(
+                "the device is new in the project, and programming a new device is not \
+                 supported yet"
+                    .into(),
+            );
+        }
         let (old_device, old_image) = match project.programmed.get(&device.id) {
             Some((_, image)) => {
                 // Read again for the texts in the right language.

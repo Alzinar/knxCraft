@@ -99,6 +99,17 @@ impl GroupAddresses {
         }
     }
 
+    /// Whether devices can be edited in this document.
+    pub(crate) fn check_format(&self) -> Result<(), Error> {
+        self.check_devices()?;
+        let schema = self.root().attribute("xmlns").unwrap_or_default();
+        let version = schema.rsplit('/').next().and_then(|v| v.parse().ok());
+        if version.is_none_or(|version: u32| version < FIRST_SCHEMA) {
+            return Err(Error::OldFormat(schema.to_owned()));
+        }
+        Ok(())
+    }
+
     /// `create` is the object to add an entry for if the device has none yet.
     fn edit_links(
         &mut self,
@@ -107,12 +118,7 @@ impl GroupAddresses {
         create: Option<&GroupObject>,
         edit: impl FnOnce(&mut Vec<String>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.check_devices()?;
-        let schema = self.root().attribute("xmlns").unwrap_or_default();
-        let version = schema.rsplit('/').next().and_then(|v| v.parse().ok());
-        if version.is_none_or(|version: u32| version < FIRST_SCHEMA) {
-            return Err(Error::OldFormat(schema.to_owned()));
-        }
+        self.check_format()?;
 
         let (root, layout) = self.root_mut();
         let is_device =
