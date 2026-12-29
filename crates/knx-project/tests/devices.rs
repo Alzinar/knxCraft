@@ -110,6 +110,25 @@ fn a_fixed_value_that_is_visible_replaces_the_one_of_the_user() {
 }
 
 #[test]
+fn conditions_on_hidden_parameters_are_ignored() {
+    let entry = r#"<ParameterRefRef RefId="M-00FA_A-AF01-10-0000_P-2_R-1" />"#;
+    let below = |parameter: &str| {
+        let id = format!("M-00FA_A-AF01-10-0000_{parameter}_R-1");
+        // Neither parameter has the value 9, so the entry is hidden.
+        format!(r#"<choose ParamRefId="{id}"><when test="9">{entry}</when></choose>"#)
+    };
+    let has_object = |program: &str| {
+        let devices = open(program, DEVICES).devices("en").unwrap();
+        devices[1].objects.iter().any(|o| o.name == "Both channels")
+    };
+    assert!(has_object(PROGRAM));
+    assert!(!has_object(&replace(PROGRAM, entry, &below("P-1"))));
+    // Without a place of its own, the value counts.
+    assert!(has_object(&replace(PROGRAM, entry, "")));
+    assert!(has_object(&replace(PROGRAM, entry, &below("P-2"))));
+}
+
+#[test]
 fn compares_with_a_reference() {
     let project = open(PROGRAM, DEVICES);
     let old = replace(DEVICES, "Aktor Flur", "Aktor");

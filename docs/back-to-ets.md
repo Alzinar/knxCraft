@@ -83,7 +83,7 @@ This command writes a searchable HTML page with all current settings. It marks w
 differs from the original ETS project:
 
 ```
-cargo run --release -p knx-report -- my-project.knxproj --reference original.knxproj --language en --output settings.html
+cargo run --release -p knx-report -- my-project.knxproj --reference original.knxproj --language en
 ```
 
 1. Open the page in a browser and choose **Show: Changes only**.
@@ -92,7 +92,8 @@ cargo run --release -p knx-report -- my-project.knxproj --reference original.knx
 3. Work from top to bottom, because some values make further parameters visible.
 
 The page also lists new, replaced and removed devices, and changed links and flags of
-the group objects. An existing file with the same name is replaced.
+the group objects. It is saved next to the project as `my-project.knxproj.html`, or where
+`--output` says. An existing file with the same name is replaced.
 
 > **Caution:** the page can contain passwords and PINs that are set in devices.
 
@@ -109,10 +110,9 @@ the group objects. An existing file with the same name is replaced.
 
 - The import was checked with three-level group addresses only.
 - Importing the unchanged original file again was not checked separately.
-- The page for step 5 was compared with projects saved by ETS 4 and ETS 5.7. It showed the
-  same group objects as ETS on all seven devices. For ETS 6, only the group objects of one
-  switch actuator were compared, and they match. The parameters were not compared with the
-  ETS screen.
+- The page for step 5 was compared with projects saved by ETS 4, ETS 5.7 and ETS 6.4.1. It
+  showed the same group objects as ETS on all 54 devices. The parameters were not compared
+  with the ETS screen.
 - Values that a product calculates with a script are shown as ETS last saved them.
 - Times in packed units are shown as stored, followed by "(ETS)".
 - In devices, KnxCraft can only change the links so far, not the parameters, and it cannot

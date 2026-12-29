@@ -19,7 +19,7 @@ const MAX_STEPS: usize = 5_000_000;
 const MAX_MODULE_DEPTH: usize = 8;
 /// Entries can depend on others further down, so the tree is read again until
 /// nothing changes any more.
-const MAX_PASSES: usize = 10;
+const MAX_PASSES: usize = 50;
 
 /// A visible setting of a device.
 #[derive(Debug, Clone)]
@@ -154,6 +154,9 @@ pub(crate) struct Program<'a> {
     /// Translated texts by element ID and attribute.
     translations: HashMap<(&'a str, &'a str), &'a str>,
     kinds: HashMap<&'a str, Arc<ValueKind>>,
+    /// IDs of the parameters that have a place in the tree, visible or not.
+    /// Places below a condition on the same parameter are left out.
+    placed: HashSet<&'a str>,
 }
 
 impl<'a> Program<'a> {
@@ -168,11 +171,19 @@ impl<'a> Program<'a> {
             elements: HashMap::new(),
             translations: HashMap::new(),
             kinds: HashMap::new(),
+            placed: HashSet::new(),
         };
         this.index(root);
         for (key, text) in translations(document, language) {
             this.translations.insert((short(id, key.0), key.1), text);
         }
+        let mut dynamics = Vec::new();
+        collect(root, "Dynamic", &mut dynamics);
+        let mut placed = HashSet::new();
+        for dynamic in dynamics {
+            this.find_places(dynamic, &mut Vec::new(), &mut placed);
+        }
+        this.placed = placed;
         let types = this
             .elements
             .iter()
@@ -202,6 +213,37 @@ impl<'a> Program<'a> {
         }
         for child in element.elements() {
             self.index(child);
+        }
+    }
+
+    /// The ID of the parameter behind the ID of a reference to it.
+    fn parameter_id(&self, reference_id: Option<&str>) -> Option<&'a str> {
+        let id = self.get(reference_id?)?.attribute("RefId")?;
+        Some(short(&self.id, id))
+    }
+
+    /// `conditions` holds the parameters of the conditions around `element`.
+    fn find_places(
+        &self,
+        element: &'a Element,
+        conditions: &mut Vec<&'a str>,
+        placed: &mut HashSet<&'a str>,
+    ) {
+        for child in element.elements() {
+            let condition = match child.name.as_str() {
+                "choose" => self.parameter_id(child.attribute("ParamRefId")),
+                "ParameterRefRef" => {
+                    let id = self.parameter_id(child.attribute("RefId"));
+                    placed.extend(id.filter(|id| !conditions.contains(id)));
+                    None
+                }
+                _ => None,
+            };
+            conditions.extend(condition);
+            self.find_places(child, conditions, placed);
+            if condition.is_some() {
+                conditions.pop();
+            }
         }
     }
 
@@ -276,6 +318,7 @@ impl<'a> Program<'a> {
                 assigned: std::mem::take(&mut assigned),
                 changed: false,
                 before: &before,
+                is_first: pass == 1,
                 active: HashMap::new(),
                 scopes: Vec::new(),
                 allocated: HashMap::new(),
@@ -375,6 +418,7 @@ struct Run<'p, 'a> {
     /// Which reference to a parameter is in the visible part of the tree, by
     /// ID of the parameter. `before` is the result of the pass before.
     before: &'p HashMap<String, &'a str>,
+    is_first: bool,
     active: HashMap<String, &'a str>,
     scopes: Vec<Scope>,
     allocated: HashMap<String, i64>,
@@ -457,8 +501,13 @@ impl<'a> Run<'_, 'a> {
     /// user can set and one with a fixed value. The visible one counts.
     fn value(&self, reference_id: &str) -> Option<String> {
         let parameter = self.program.get(reference_id)?.attribute("RefId")?;
-        let active = self.before.get(&self.key(parameter)).copied();
+        let active = self.active_reference(parameter);
         self.own_value(active.unwrap_or(reference_id))
+    }
+
+    /// The reference to the parameter that is in the visible part of the tree.
+    fn active_reference(&self, parameter_id: &str) -> Option<&'a str> {
+        self.before.get(&self.key(parameter_id)).copied()
     }
 
     fn own_value(&self, reference_id: &str) -> Option<String> {
@@ -680,16 +729,29 @@ impl<'a> Run<'_, 'a> {
         }
     }
 
+    /// ETS ignores conditions on a parameter whose places in the tree are all
+    /// hidden. This follows from the group objects that ETS lists in projects.
+    /// A parameter counts with its value if it has no place at all, or only
+    /// below a condition on itself. One without access counts as visible.
     fn choose(
         &mut self,
         element: &'a Element,
         place: &mut Place<'a>,
         repeats: &[u32],
     ) -> Result<(), Error> {
-        let value = element
-            .attribute("ParamRefId")
-            .and_then(|id| self.value(id))
-            .unwrap_or_default();
+        let Some(id) = element.attribute("ParamRefId") else {
+            return Ok(());
+        };
+        let parameter = self.program.parameter_id(Some(id));
+        let is_hidden = parameter.is_some_and(|id| {
+            !self.is_first
+                && self.program.placed.contains(id)
+                && self.active_reference(id).is_none()
+        });
+        if is_hidden {
+            return Ok(());
+        }
+        let value = self.value(id).unwrap_or_default();
         let whens = || element.elements().filter(|e| e.name == "when");
         let mut matched = false;
         for when in whens() {

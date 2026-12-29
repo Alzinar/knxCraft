@@ -34,7 +34,7 @@ fn options(arguments: impl Iterator<Item = std::ffi::OsString>) -> Option<Option
     }
     let project = project?;
     Some(Options {
-        output: output.unwrap_or_else(|| project.with_extension("html")),
+        output: output.unwrap_or_else(|| project.with_extension("knxproj.html")),
         project,
         reference,
         language,
