@@ -18,6 +18,8 @@ pub use device::{LOADED, LOADING, SimulatedDevice, UNLOADED};
 const INTERFACE: u16 = 0xFFFA;
 /// Address that a tunnel gets, 15.15.251.
 const TUNNEL: u16 = 0xFFFB;
+/// Kind of a telegram from the bus.
+const INDICATION: u8 = 0x29;
 const TUNNEL_TYPE: u8 = 4;
 const MANAGEMENT_TYPE: u8 = 3;
 
@@ -166,16 +168,27 @@ impl Simulator {
         confirmation[2] &= 0xFE;
         confirmation[4..6].copy_from_slice(&source.to_be_bytes());
         let to_group = control & 0x80 != 0;
-        let is_ours = !to_group && u16::from_be_bytes([*d1, *d2]) == self.device.address;
+        let destination = u16::from_be_bytes([*d1, *d2]);
+        let is_ours = !to_group && destination == self.device.address;
         if !to_group && !is_ours {
             // No device acknowledges the telegram on the bus.
             confirmation[2] |= 1;
         }
         let mut replies = vec![confirmation];
+        if to_group && destination == 0 {
+            let address = self.device.address;
+            if let Some(answer) = self.device.handle_broadcast(tpdu) {
+                let mut reply = vec![INDICATION, 0, 0xB0, 0xE0];
+                reply.extend(address.to_be_bytes());
+                reply.extend([0, 0, answer.len() as u8 - 1]);
+                reply.extend(answer);
+                replies.push(reply);
+            }
+        }
         if is_ours && !tpdu.is_empty() {
             for answer in self.device.handle(source, tpdu) {
                 let length = answer.len() - 1;
-                let mut reply = vec![0x29, 0, if length > 15 { 0x30 } else { 0xB0 }, 0x60];
+                let mut reply = vec![INDICATION, 0, if length > 15 { 0x30 } else { 0xB0 }, 0x60];
                 reply.extend(self.device.address.to_be_bytes());
                 reply.extend(source.to_be_bytes());
                 reply.push(length as u8);

@@ -12,7 +12,8 @@ const USAGE: &str = "\
 knx-sim <device address> <mask version> <log file> [<object>/<property>=<hex>]...
 
 Simulates a KNXnet/IP interface at 127.0.0.1:3671 with one device behind it and
-writes every telegram to the log file.
+writes every telegram to the log file. With `new` as the address, the device is
+empty and waits for its individual address with the programming button pressed.
 
 Example: knx-sim 1.1.2 0705 log.txt 0/78=000000000A01";
 
@@ -36,7 +37,11 @@ fn options(arguments: &[String]) -> Option<(SimulatedDevice, String)> {
         return None;
     };
     let mask = u16::from_str_radix(mask, 16).ok()?;
-    let mut device = SimulatedDevice::new(knx_ip::parse_address(address)?, mask);
+    let mut device = if address == "new" {
+        SimulatedDevice::empty(mask)
+    } else {
+        SimulatedDevice::new(knx_ip::parse_address(address)?, mask)
+    };
     for property in properties {
         let (key, value) = property.split_once('=')?;
         let (object, id) = key.split_once('/')?;
