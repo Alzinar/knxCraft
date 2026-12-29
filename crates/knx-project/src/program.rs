@@ -361,6 +361,7 @@ impl<'a> Program<'a> {
     pub fn evaluate(&self, stored: &Stored) -> Result<Visible<'a>, Error> {
         let mut assigned = HashMap::new();
         let mut before = HashMap::new();
+        let mut titles = HashMap::new();
         for pass in 1.. {
             let mut run = Run {
                 program: self,
@@ -368,6 +369,8 @@ impl<'a> Program<'a> {
                 assigned: std::mem::take(&mut assigned),
                 changed: false,
                 before: &before,
+                titles: &titles,
+                renamed: HashMap::new(),
                 is_first: pass == 1,
                 active: HashMap::new(),
                 scopes: Vec::new(),
@@ -380,11 +383,11 @@ impl<'a> Program<'a> {
                 run.children(dynamic, &mut Place::default(), &[])?;
             }
             // Conditions that contradict each other never settle.
-            if pass == MAX_PASSES || (!run.changed && run.active == before) {
+            if pass == MAX_PASSES || (!run.changed && run.active == before && run.renamed == titles)
+            {
                 return Ok(run.visible);
             }
-            assigned = run.assigned;
-            before = run.active;
+            (assigned, before, titles) = (run.assigned, run.active, run.renamed);
         }
         unreachable!("the last pass returns")
     }
@@ -469,6 +472,10 @@ struct Run<'p, 'a> {
     /// ID of the parameter. `before` is the result of the pass before.
     before: &'p HashMap<String, &'a str>,
     is_first: bool,
+    /// Titles that replace the usual ones, by ID of the page. `titles` is the
+    /// result of the pass before.
+    titles: &'p HashMap<String, String>,
+    renamed: HashMap<String, String>,
     active: HashMap<String, &'a str>,
     scopes: Vec<Scope>,
     allocated: HashMap<String, i64>,
@@ -500,6 +507,14 @@ impl<'a> Run<'_, 'a> {
                     }
                 }
                 "Assign" => self.assign(element),
+                "Rename" => {
+                    if let (Some(id), Some(text)) = (
+                        element.attribute("RefId"),
+                        self.program.text(element, "Text"),
+                    ) {
+                        self.renamed.insert(self.key(id), text.to_owned());
+                    }
+                }
                 "choose" => self.choose(element, place, repeats)?,
                 "Channel" | "ParameterBlock" => self.page(element, place, repeats)?,
                 "Repeat" => {
@@ -848,7 +863,12 @@ impl<'a> Run<'_, 'a> {
             inner.channel = Some(self.key(id));
         }
         if !is_true(element.attribute("Inline")) {
-            let label = self.program.text(element, "Text").or_else(|| {
+            let new = element.attribute("Id").and_then(|id| {
+                let title = self.titles.get(&self.key(id))?;
+                Some(title.as_str())
+            });
+            let label = new.or_else(|| self.program.text(element, "Text"));
+            let label = label.or_else(|| {
                 let reference = self.program.get(element.attribute("ParamRefId")?)?;
                 let base = self.program.base(reference)?;
                 Some(self.inherited(reference, base, "Text"))
