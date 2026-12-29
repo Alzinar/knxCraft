@@ -28,7 +28,9 @@ signature is no longer valid. The way back therefore uses the original ETS proje
 2. Keep this `.knxproj` file unchanged. You need it for the way back.
 3. Work on a copy of the file in KnxCraft.
 
-KnxCraft cannot open projects with a password yet.
+If the project has a password, KnxCraft asks for it. It encrypts the project again with
+the same password when saving. Exported files, such as the group addresses and
+the settings page, are not encrypted.
 
 ## The way back
 

@@ -2,11 +2,13 @@
 //!
 //! `cargo run --example devices -- <project.knxproj> [language]`
 
+mod common;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
     let path = arguments.next().ok_or("give the path of a project")?;
     let language = arguments.next().unwrap_or_else(|| "en".to_owned());
-    for device in knx_project::ProjectFile::open(path)?.devices(&language)? {
+    for device in common::open(&path)?.devices(&language)? {
         println!(
             "DEVICE\t{}\t{}\t{}",
             device.id, device.address, device.product

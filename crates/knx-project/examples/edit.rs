@@ -2,7 +2,9 @@
 //!
 //! `cargo run --example edit -- <in.knxproj> <out.knxproj> <address> <name>`
 
-use knx_project::{GroupAddress, ProjectFile};
+mod common;
+
+use knx_project::GroupAddress;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -12,7 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::path::Path::new(target).exists() {
         return Err("the output file already exists".into());
     }
-    let mut project = ProjectFile::open(source)?;
+    let mut project = common::open(source)?;
     let address = GroupAddress::parse(address, project.groups().style())?;
     let id = project.groups_mut().add_group(address, name, None)?;
     project.save(target)?;

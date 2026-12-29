@@ -70,7 +70,11 @@ A project carries a copy of the product data of every device used in it.
   `http://knx.org/xml/project/21`. ETS 5.7 uses 20, ETS 6.0 uses 21, ETS 6.1 uses
   22, and KNX documents 23 for ETS 6.2 and 6.3. Read the version from the file. Do
   not assume it.
-- In a password-protected project, `P-xxxx` is a nested, encrypted ZIP file.
+- In a password-protected project, `P-xxxx` is a nested, encrypted ZIP file
+  (`P-xxxx.zip`). ETS 6 encrypts with AES-256. The ZIP password is
+  PBKDF2-HMAC-SHA256 of the project password (UTF-16LE, salt `21.project.ets.knx.org`,
+  65536 rounds, 32 bytes) in Base64. ETS 4 and 5 use ZipCrypto with the password itself.
+  KnxCraft always saves with AES.
 - ETS 6.4.1 imports an exported project only with a valid signature. It refused a
   project that KnxCraft had edited (tested December 2026).
 - An exported project contains the name and licence number of the ETS user in
