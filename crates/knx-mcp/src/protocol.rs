@@ -19,7 +19,8 @@ const INSTRUCTIONS: &str = "\
 Edits KNX projects that ETS has exported, and programs devices on the bus. \
 Open a project first, then use its handle in the other tools. Edits stay in \
 memory until save_project. Never ask for a password in the chat: open_project \
-takes the path of a password file. plan_programming only reads from the device. \
+takes the path of a password file or the name of a keychain entry, which the user \
+creates. Never read the password yourself. plan_programming only reads from the device. \
 Show its changes to the user and call program_device only after the user has \
 agreed to exactly these changes, because it writes to a real device and \
 restarts it.";

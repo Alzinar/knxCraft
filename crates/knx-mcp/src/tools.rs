@@ -99,6 +99,12 @@ pub fn list() -> Value {
                     "description": "For a protected project on Windows: file that the user has \
                         written with PowerShell: Read-Host -AsSecureString | \
                         ConvertFrom-SecureString | Set-Content FILE"
+                },
+                "keychain_entry": {
+                    "type": "string",
+                    "description": "For a protected project on a Mac: name that the user has \
+                        chosen for the password in Terminal: security add-generic-password -U \
+                        -s knxcraft -T \"\" -a NAME -w"
                 }
             }),
             vec!["path"],
@@ -253,24 +259,33 @@ impl Server {
 
     fn open_project(&mut self, arguments: &Arguments) -> Outcome {
         let path = arguments.text("path")?;
-        let open = || match arguments.optional("password_file")? {
-            Some(file) => {
-                let password = secret::read(Path::new(file))?;
-                ProjectFile::open_with_password(path, &password).map_err(text)
-            }
+        let password = match (
+            arguments.optional("password_file")?,
+            arguments.optional("keychain_entry")?,
+        ) {
+            (None, None) => None,
+            (Some(file), None) => Some(secret::read(Path::new(file))?),
+            (None, Some(name)) => Some(secret::read_keychain(name)?),
+            _ => return Err("give either password_file or keychain_entry".into()),
+        };
+        let file = match password {
+            Some(password) => ProjectFile::open_with_password(path, &password).map_err(text),
             None => ProjectFile::open(path).map_err(|error| match error {
-                ProjectError::PasswordProtected => {
-                    "the project is protected, so password_file is needed. Let the user create \
-                     it and do not ask for the password"
-                        .to_owned()
-                }
+                ProjectError::PasswordProtected => format!(
+                    "the project is protected, so {} is needed. Let the user create it and do \
+                     not ask for the password",
+                    if cfg!(target_os = "macos") {
+                        "keychain_entry"
+                    } else {
+                        "password_file"
+                    }
+                ),
                 error => text(error),
             }),
-        };
-        let file = open()?;
+        }?;
         let answer = json!({ "name": file.name(), "id": file.id() });
         let project = Project {
-            original: open()?,
+            original: file.clone(),
             file,
             programmed: HashMap::new(),
         };
