@@ -636,7 +636,6 @@ fn page(parameter: &Parameter) -> String {
     page
 }
 
-/// The settings that differ, with their places in the memory of the device.
 fn group_object(object: &GroupObject, style: GroupAddressStyle) -> Value {
     let links = object.links.iter();
     json!({
@@ -650,6 +649,7 @@ fn group_object(object: &GroupObject, style: GroupAddressStyle) -> Value {
     })
 }
 
+/// The settings that differ, with their places in the memory of the device.
 fn changed_settings(
     project: &ProjectFile,
     device: &Device,

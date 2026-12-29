@@ -29,6 +29,8 @@ pub struct Parameter {
     pub id: String,
     /// Names of the pages that lead to the setting in ETS.
     pub path: Vec<String>,
+    /// ID of the page within the device. Unlike the names, it is unique.
+    pub page_id: Option<String>,
     /// Headline above the setting within its page.
     pub heading: Option<String>,
     pub name: String,
@@ -459,6 +461,7 @@ struct Scope {
 #[derive(Default, Clone)]
 struct Place<'a> {
     path: Vec<String>,
+    page: Option<String>,
     heading: Option<String>,
     /// Page or table that contains the entry.
     block: Option<&'a Element>,
@@ -705,6 +708,7 @@ impl<'a> Run<'_, 'a> {
         let default = self.default(reference).unwrap_or_default().to_owned();
         self.visible.parameters.push(Parameter {
             path: place.path.clone(),
+            page_id: place.page.clone(),
             heading: place.heading.clone(),
             name,
             suffix: self
@@ -886,6 +890,7 @@ impl<'a> Run<'_, 'a> {
             );
             let label = one_line(&label);
             inner.heading = None;
+            inner.page = element.attribute("Id").map(|id| self.key(id));
             // A page often repeats the name of its channel.
             if !label.is_empty() && inner.path.last() != Some(&label) {
                 inner.path.push(label);

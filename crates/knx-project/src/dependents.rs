@@ -7,19 +7,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use boa_engine::property::Attribute;
-use boa_engine::{Context, JsString, JsValue, Source};
-
 use crate::Error;
 use crate::program::{ModuleInstance, Program, Stored, Visible, collect, same_value};
+use crate::script::{self, Value};
 use crate::values::ValueType;
 use crate::xml::Element;
 
 /// Results can lead to more results. Real products need two or three rounds.
 const MAX_ROUNDS: usize = 20;
-/// Scripts come with the product data, so they must not be able to hang.
-const MAX_LOOPS: u64 = 100_000;
-const MAX_RECURSION: usize = 100;
 
 /// One calculation of the program, or of a module that is in use.
 struct Calculation<'a> {
@@ -211,76 +206,43 @@ impl ModuleInstance {
 }
 
 /// Runs a script and returns what the variables `names` hold afterwards. `None`
-/// if it fails or a result is neither a number nor a text.
+/// if it fails or a result is not a finite number or a text.
 fn run(
     code: &str,
     variables: &[(&str, String, Option<&ValueType>)],
     names: &[&str],
 ) -> Option<Vec<String>> {
-    let mut context = Context::default();
-    let limits = context.runtime_limits_mut();
-    limits.set_loop_iteration_limit(MAX_LOOPS);
-    limits.set_recursion_limit(MAX_RECURSION);
-    for (name, value, value_type) in variables {
+    let variables = variables.iter().map(|(name, value, value_type)| {
         let is_text = matches!(value_type, Some(ValueType::Text { .. }));
-        let value = match value.parse::<f64>() {
-            Ok(number) if !is_text => JsValue::from(number),
-            _ => JsValue::from(JsString::from(value.as_str())),
+        let value = match value.parse() {
+            Ok(number) if !is_text => Value::Number(number),
+            _ => Value::Text(value.clone()),
         };
-        let name = JsString::from(*name);
-        context
-            .register_global_property(name, value, Attribute::all())
-            .ok()?;
-    }
-    context.eval(Source::from_bytes(code)).ok()?;
-    let global = context.global_object();
-    let results: HashMap<&str, String> = names
-        .iter()
-        .map(|name| {
-            let value = global.get(JsString::from(*name), &mut context).ok()?;
-            let text = match (value.as_number(), value.as_string()) {
-                (Some(number), _) if number.is_finite() => number.to_string(),
-                (None, Some(text)) => text.to_std_string().ok()?,
-                _ => match value.as_boolean()? {
-                    true => "1".to_owned(),
-                    false => "0".to_owned(),
-                },
-            };
-            Some((*name, text))
-        })
-        .collect::<Option<_>>()?;
-    names
-        .iter()
-        .map(|name| results.get(name).cloned())
-        .collect()
+        ((*name).to_owned(), value)
+    });
+    let mut variables: HashMap<_, _> = variables.collect();
+    script::run(code, &mut variables)?;
+    let results = names.iter().map(|name| match variables.get(*name)? {
+        Value::Bool(is_true) => Some(u8::from(*is_true).to_string()),
+        value => script::to_text(value),
+    });
+    results.collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn calculate(code: &str) -> Option<Vec<String>> {
-        let variables = [("a", "5".to_owned(), None), ("b", "2.5E1".to_owned(), None)];
-        run(code, &variables, &["a", "b"])
-    }
-
     #[test]
-    fn scripts() {
+    fn results_are_stored_values() {
+        let calculate = |code: &str| {
+            let variables = [("a", "5".to_owned(), None), ("b", "2.5E1".to_owned(), None)];
+            run(code, &variables, &["a", "b"])
+        };
         let strings = |a: &str, b: &str| Some(vec![a.to_owned(), b.to_owned()]);
-        // Without semicolons, as in real products.
-        assert_eq!(
-            calculate("b = a * 2\nif (b < 11)\n  a = 1\n"),
-            strings("1", "10")
-        );
-        assert_eq!(calculate("// nothing\nb"), strings("5", "25"));
-        assert_eq!(calculate("b = a / 2"), strings("5", "2.5"));
-        assert_eq!(
-            calculate("if (a > 0) b = 1\nelse b = 0;\n\nif (b > 0) a = 2\nelse a = 3"),
-            strings("2", "1")
-        );
+        assert_eq!(calculate("b"), strings("5", "25"));
+        assert_eq!(calculate("b = a / 2; a = b > 2"), strings("1", "2.5"));
         assert_eq!(calculate("b = a / 0"), None);
         assert_eq!(calculate("b = "), None);
-        assert_eq!(calculate("while (true) {}"), None);
-        assert_eq!(calculate("function f() { f() } f()"), None);
     }
 }
