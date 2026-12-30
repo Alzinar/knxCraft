@@ -217,12 +217,17 @@ texts! {
     interface_used: "Schnittstelle:", "Interface:";
     connecting: "Verbindung wird aufgebaut…", "Connecting…";
     connected: "Verbunden", "Connected";
-    reading_device: "Wird gelesen:", "Reading:";
+    reading_devices: "Geräte werden gelesen", "Reading the devices";
+    read_waiting: "Muss noch gelesen werden", "Still to be read";
+    read_active: "Wird gelesen", "Being read";
+    read_done: "Gelesen", "Read";
+    read_failed: "Konnte nicht geprüft werden", "Could not be checked";
     checking: "Dabei ändert sich nichts in den Geräten.", "This changes nothing in the devices.";
     devices_read: "Geräte gelesen, noch nichts geschrieben", "Devices read, nothing written yet";
     preview_note: "Soll KnxCraft das in die Geräte schreiben? Jedes Gerät startet am Ende neu.", "Should KnxCraft write this to the devices? Each device restarts at the end.";
     foreign: "Außerdem im Gerät anders", "Also different in the device";
     foreign_note: "Das hast du seit dem Öffnen des Projekts nicht geändert. Programmieren überschreibt es mit dem Stand des Projekts.", "You have not changed this since you opened the project. Programming overwrites it with what the project has.";
+    other_foreign: "Es gibt weitere Unterschiede bei Einstellungen oder Verknüpfungen.", "There are more differences in settings or links.";
     step_connect: "Verbinden", "Connect";
     step_check: "Prüfen, ob das Gerät noch unverändert ist", "Check that the device is still the same";
     step_write: "Schreiben", "Write";
@@ -299,23 +304,6 @@ impl Texts {
             word.to_lowercase()
         };
         format!("{count} {word}")
-    }
-
-    pub fn foreign_bytes(&self, count: usize) -> String {
-        if self.is_german {
-            format!("Weitere Unterschiede bei Einstellungen oder Verknüpfungen, in Bytes: {count}")
-        } else {
-            format!("Other differences in settings or links, in bytes: {count}")
-        }
-    }
-
-    pub fn bytes_change(&self, count: usize) -> String {
-        match (count, self.is_german) {
-            (1, true) => "1 Byte im Speicher ändert sich".to_owned(),
-            (_, true) => format!("{count} Bytes im Speicher ändern sich"),
-            (1, false) => "1 byte of the memory changes".to_owned(),
-            (_, false) => format!("{count} bytes of the memory change"),
-        }
     }
 
     pub fn problem(&self, problem: &Problem, style: Option<GroupAddressStyle>) -> String {

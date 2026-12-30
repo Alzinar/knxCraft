@@ -81,7 +81,6 @@ fn programs_a_device_after_the_user_has_agreed() {
 
     check(&mut app, BUTTON, "Program…", interface);
     assert_eq!((count(&app, "20"), count(&app, "30")), (1, 1));
-    assert_eq!(count(&app, "1 byte of the memory changes"), 1);
     // Up to here, the device was only read.
     click(&mut app, "Cancel");
     assert_eq!(memory(&simulator), LOADED_MEMORY);
@@ -135,7 +134,6 @@ fn shows_what_else_is_different_in_the_device() {
     check(&mut app, BUTTON, "Program…", interface);
     assert_eq!(count(&app, "Also different in the device"), 1);
     assert_eq!((count(&app, "Blue"), count(&app, "20")), (1, 1));
-    assert_eq!(count(&app, "2 bytes of the memory change"), 1);
     click(&mut app, "Cancel");
     assert_eq!(memory(&simulator)[3], 0x29);
     assert_eq!(lock(&simulator).device.restarts, 0);
@@ -179,7 +177,6 @@ fn programs_a_project_that_was_saved_with_changes() {
     wait_until_idle(&mut app);
     assert!(marks(&app, CHANGED) > 0);
     check(&mut app, BUTTON, "Program…", serve(&simulator));
-    assert_eq!(count(&app, "1 byte of the memory changes"), 1);
     click(&mut app, "Program 1 device");
     wait_for_the_end(&mut app);
     close_result(&mut app, FINISHED);
@@ -289,7 +286,7 @@ fn uses_the_only_interface_without_a_question() {
     click(&mut app, "Program…");
     assert_eq!(count(&app, "Searching for KNX IP interfaces…"), 1);
     is_seen.store(true, Ordering::Relaxed);
-    wait_for(&mut app, "1 byte of the memory changes");
+    wait_for(&mut app, "Program 1 device");
     let text = "Interface: 15.15.250 KnxCraft Simulator (127.0.0.1)";
     assert_eq!(count(&app, text), 1);
     // The device was only read.
@@ -328,4 +325,50 @@ fn says_that_no_interface_was_found() {
     let text = "No KNX IP interface was found. Search again, or enter the address.";
     assert_eq!(count(&app, text), 1);
     field(&app, "KNX IP interface");
+}
+
+#[test]
+fn needs_no_programming_after_setting_a_value_back() {
+    let file = File::with("back", &project_archive());
+    let mut app = changed(&file);
+    enter(&mut app, "Startup time", "20");
+    assert_eq!(marks(&app, CHANGED), 0);
+    let copy = File::with("back-saved", b"");
+    app.state_mut().save_as(copy.0.clone());
+    let saved = ProjectFile::open(&copy.0).unwrap();
+    let id = saved.device_id("1.1.5").unwrap();
+    assert!(saved.device_details(&id).unwrap().loaded.parameters);
+
+    // The same after the device was programmed.
+    let simulator = button();
+    enter(&mut app, "Startup time", "30");
+    check(&mut app, BUTTON, "Program…", serve(&simulator));
+    click(&mut app, "Program 1 device");
+    wait_for_the_end(&mut app);
+    close_result(&mut app, FINISHED);
+    enter(&mut app, "Startup time", "40");
+    assert_eq!(marks(&app, CHANGED), 3);
+    enter(&mut app, "Startup time", "30");
+    assert_eq!(marks(&app, CHANGED), 0);
+}
+
+#[test]
+fn lists_the_devices_while_it_reads_them() {
+    let file = File::with("reading", &project_archive());
+    let simulator = button();
+    let mut app = changed(&file);
+    let interface = serve(&simulator);
+    let paused = lock(&simulator);
+    right_click(&mut app, BUTTON);
+    click(&mut app, "Program…");
+    fill(&mut app, "Port", &interface.port().to_string());
+    fill(&mut app, "KNX IP interface", "127.0.0.1");
+    app.query_all_by_label("Connect and check")
+        .next()
+        .unwrap()
+        .click();
+    wait_for(&mut app, "Reading the devices");
+    assert_eq!(marks(&app, "Still to be read"), 1);
+    drop(paused);
+    wait_for(&mut app, "Program 1 device");
 }

@@ -612,10 +612,7 @@ impl App {
             }
         }
         // A protected file is encrypted anew each time, so read it again.
-        let result = match open.devices.have_news() {
-            true => open.file_to_save().and_then(|file| file.save(&path)),
-            false => open.file.save(&path),
-        };
+        let result = open.file_to_save().and_then(|file| file.save(&path));
         let result =
             result.and_then(|()| fs::read(&path).map_err(|error| Error::Io(error.to_string())));
         match result {

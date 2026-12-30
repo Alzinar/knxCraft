@@ -12,8 +12,8 @@ use knx_project::{Device, Error, GroupAddressStyle, Loaded, ProjectFile};
 use super::{App, Command, Dialog, Open};
 use crate::model::device_label;
 use crate::program::{
-    Answer, Check, Checked, Event, Item, Plan, Problem, ProgramForm, Row, RowState, State, Status,
-    check, program, show_rows,
+    Answer, Check, Checked, Event, Item, Mark, Plan, Problem, ProgramForm, Row, RowState, State,
+    Status, check, program, show_rows,
 };
 use crate::style::main_button;
 use crate::texts::Texts;
@@ -61,19 +61,26 @@ impl Devices {
     }
 
     /// Whether the settings and the links in the device are those of the project.
-    pub fn loaded(&self, device: &Device) -> Option<Loaded> {
+    /// `original` is the device when the project was opened.
+    pub fn loaded(&self, device: &Device, original: Option<&Device>) -> Option<Loaded> {
         let mut loaded = *self.loaded.get(&device.id)?;
         if self.interrupted.contains_key(&device.id) {
             (loaded.parameters, loaded.group_objects) = (false, false);
         } else if let Some(state) = self.programmed.get(&device.id) {
             loaded.parameters = device.has_same_settings(&state.device);
             loaded.group_objects = device.has_same_objects(&state.device);
+        } else if let (Some(was_loaded), Some(original)) = (self.original.get(&device.id), original)
+        {
+            // An edit clears the notes in the file. They are right again when the
+            // user has set everything back.
+            loaded.parameters |= was_loaded.parameters && device.has_same_settings(original);
+            loaded.group_objects |= was_loaded.group_objects && device.has_same_objects(original);
         }
         Some(loaded)
     }
 
     fn is_changed(&self, device: &Device, original: Option<&Device>) -> bool {
-        let Some(loaded) = self.loaded(device) else {
+        let Some(loaded) = self.loaded(device, original) else {
             return false;
         };
         if loaded.application {
@@ -124,13 +131,14 @@ impl Open {
     pub(super) fn file_to_save(&self) -> Result<ProjectFile, Error> {
         let mut file = (*self.file).clone();
         let devices = &self.devices;
-        for id in devices.programmed.keys().chain(devices.interrupted.keys()) {
-            let Some(device) = self.model.device(id) else {
+        for device in &self.model.devices {
+            let id = &device.id;
+            let Some(loaded) = devices.loaded(device, self.original_model.device(id)) else {
                 continue;
             };
-            let Some(loaded) = devices.loaded(device) else {
+            if devices.loaded.get(id) == Some(&loaded) {
                 continue;
-            };
+            }
             file.set_not_loaded(id)?;
             if loaded.parameters {
                 file.set_parameters_loaded(id)?;
@@ -176,7 +184,7 @@ impl App {
         }
         let loaded = self.editor.device().and_then(|id| {
             let device = open.model.device(id)?;
-            open.devices.loaded(device)
+            open.devices.loaded(device, open.original_model.device(id))
         });
         if let Some(loaded) = loaded {
             self.editor.set_loaded(loaded);
@@ -339,7 +347,12 @@ impl App {
         match event {
             Event::Checking(index) => {
                 if let Some(form) = form {
-                    form.checking(index);
+                    form.set_reading(index, Mark::Active);
+                }
+            }
+            Event::Read(index, is_read) => {
+                if let Some(form) = form {
+                    form.set_reading(index, if is_read { Mark::Done } else { Mark::Failed });
                 }
             }
             Event::NotConnected(problem) => {

@@ -12,7 +12,11 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread;
 
 use eframe::egui;
-use egui::{ComboBox, Context, Grid, Key, ProgressBar, RichText, ScrollArea, TextEdit, Ui};
+use egui::accesskit::Role;
+use egui::{
+    ComboBox, Context, Grid, Key, ProgressBar, Response, RichText, ScrollArea, TextEdit, Ui,
+    WidgetInfo,
+};
 use knx_ip::{FoundInterface, Identity, Interface, PORT, SecureUser, Tunnel};
 use knx_load::{Block, Error as LoadError, Job, Step, jobs};
 use knx_project::{
@@ -184,10 +188,8 @@ pub struct Plan {
     /// Settings that the user has not changed, but that the device has with
     /// another value.
     foreign: Vec<Difference>,
-    /// Number of other bytes that are not as the project expects them.
-    foreign_bytes: usize,
-    /// Number of bytes that get a new content.
-    changed: usize,
+    /// Something else is not as the project expects it.
+    has_other_foreign: bool,
     writes_links: bool,
     /// The project tells what the device has now.
     is_known: bool,
@@ -209,6 +211,8 @@ pub struct Checked {
 pub enum Event {
     /// There is a connection, and the device with this position is being checked.
     Checking(usize),
+    /// The device with this position was read, or could not be.
+    Read(usize, bool),
     Checked(Vec<Checked>),
     NotConnected(Problem),
     /// Programming the device with this ID has begun.
@@ -242,6 +246,7 @@ pub fn check(
             Some(plan) => Ok(Check::Ready(plan)),
             None => check_device(&item, file, original, interface, &mut tunnel),
         };
+        send(Event::Read(index, result.is_ok()));
         found.push(Checked {
             id: item.device.id.clone(),
             label: item.label,
@@ -304,8 +309,7 @@ fn check_device(
         device: Arc::clone(device),
         image: Arc::new(image),
     };
-    let changed = job.changes(&before).len();
-    if changed == 0 {
+    if job.changes(&before).is_empty() {
         return Ok(Check::UpToDate(state));
     }
     // What the device really has counts, not what the project says about it.
@@ -316,14 +320,14 @@ fn check_device(
         let mut listed = stored.iter().filter(|setting| !setting.is_same);
         listed.any(|setting| setting.addresses.contains(&address.into()))
     };
-    let foreign_bytes = unexpected.iter().filter(|c| !listed(c.address)).count();
+    let has_other_foreign = unexpected.iter().any(|change| !listed(change.address));
     let style = file.groups().style();
     Ok(Check::Ready(Box::new(Plan {
         id: device.id.clone(),
         label: item.label.clone(),
         settings,
         foreign,
-        foreign_bytes,
+        has_other_foreign,
         objects: changed_objects(device, known, style),
         writes_links: job.writes_links(),
         is_known: old.is_some(),
@@ -331,7 +335,6 @@ fn check_device(
         job,
         before,
         started: false,
-        changed,
     })))
 }
 
@@ -504,8 +507,8 @@ enum Stage {
     /// Searches for the interface, and asks if it is not clear which one to use.
     Connect(Option<Problem>),
     Connecting,
-    /// With the position of the device.
-    Checking(usize),
+    /// With what has been done with each device.
+    Checking(Vec<Mark>),
     Checked(Vec<Checked>),
 }
 
@@ -681,8 +684,16 @@ impl ProgramForm {
         self.stage = Stage::Connecting;
     }
 
-    pub fn checking(&mut self, index: usize) {
-        self.stage = Stage::Checking(index);
+    /// The device with this position is being read, or was read.
+    pub fn set_reading(&mut self, index: usize, mark: Mark) {
+        if !matches!(self.stage, Stage::Checking(_)) {
+            self.stage = Stage::Checking(vec![Mark::Waiting; self.labels.len()]);
+        }
+        if let Stage::Checking(marks) = &mut self.stage
+            && let Some(old) = marks.get_mut(index)
+        {
+            *old = mark;
+        }
     }
 
     pub fn checked(&mut self, found: Vec<Checked>) {
@@ -703,22 +714,45 @@ impl ProgramForm {
             Stage::Connecting => {
                 show_step(ui, Mark::Done, &interface);
                 show_step(ui, Mark::Active, t.connecting);
+                self.show_reading(ui, t, &vec![Mark::Waiting; self.labels.len()]);
                 ui.add_space(14.0);
                 ui.button(t.cancel).clicked().then_some(Answer::Close)
             }
-            Stage::Checking(index) => {
+            Stage::Checking(marks) => {
                 show_step(ui, Mark::Done, &interface);
                 show_step(ui, Mark::Done, t.connected);
-                let label = self.labels.get(*index).map_or("", |label| label);
-                let count = self.devices.len();
-                let text = format!("{} {label} ({} / {count})", t.reading_device, index + 1);
-                show_step(ui, Mark::Active, &text);
-                ui.weak(t.checking);
+                self.show_reading(ui, t, marks);
                 ui.add_space(14.0);
                 ui.button(t.cancel).clicked().then_some(Answer::Close)
             }
             Stage::Checked(_) => self.preview(ui, t, style),
         }
+    }
+
+    /// All devices, and which of them have been read.
+    fn show_reading(&self, ui: &mut Ui, t: &Texts, marks: &[Mark]) {
+        ui.add_space(8.0);
+        ui.strong(t.reading_devices);
+        ui.weak(t.checking);
+        ui.add_space(4.0);
+        ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (label, mark) in self.labels.iter().zip(marks) {
+                let meaning = match mark {
+                    Mark::Waiting => t.read_waiting,
+                    Mark::Active => t.read_active,
+                    Mark::Done => t.read_done,
+                    Mark::Failed => t.read_failed,
+                };
+                let icon = show_step(ui, *mark, label);
+                icon.widget_info(|| WidgetInfo::labeled(Role::Image, true, meaning));
+                if *mark == Mark::Active {
+                    // Follows the work through a long list.
+                    icon.scroll_to_me(None);
+                }
+                icon.on_hover_text(meaning);
+            }
+        });
     }
 
     fn connect(
@@ -735,8 +769,12 @@ impl ProgramForm {
         let mut has_choice = false;
         if is_searching && !self.is_manual {
             show_step(ui, Mark::Active, t.searching);
+            // No marks here, because none of them is chosen yet.
             for found in self.found() {
-                show_step(ui, Mark::Done, &format!("{} {}", t.found, self.name(found)));
+                ui.horizontal(|ui| {
+                    ui.add_space(22.0);
+                    ui.weak(format!("{} {}", t.found, self.name(found)));
+                });
             }
         } else if has_search && !self.is_manual {
             self.show_found(ui, t);
@@ -932,18 +970,15 @@ fn show_plan(ui: &mut Ui, t: &Texts, plan: &Plan) {
     let own: Vec<_> = plan.settings.iter().chain(&plan.objects).collect();
     let foreign: Vec<_> = plan.foreign.iter().collect();
     show_differences(ui, t, ("own", &plan.id), &own);
-    if !foreign.is_empty() || plan.foreign_bytes > 0 {
+    if !foreign.is_empty() || plan.has_other_foreign {
         ui.add_space(8.0);
         ui.strong(t.foreign);
         ui.colored_label(ui.visuals().warn_fg_color, t.foreign_note);
         show_differences(ui, t, ("foreign", &plan.id), &foreign);
-        if plan.foreign_bytes > 0 {
-            ui.label(t.foreign_bytes(plan.foreign_bytes));
+        if plan.has_other_foreign {
+            ui.label(t.other_foreign);
         }
     }
-    ui.add_space(2.0);
-    let text = t.bytes_change(plan.changed);
-    ui.label(RichText::new(text).small().weak());
 }
 
 fn show_differences(ui: &mut Ui, t: &Texts, id: (&str, &str), differences: &[&Difference]) {
@@ -986,14 +1021,16 @@ pub enum Mark {
     Failed,
 }
 
-fn show_step(ui: &mut Ui, mark: Mark, text: &str) {
+/// Returns the icon.
+fn show_step(ui: &mut Ui, mark: Mark, text: &str) -> Response {
     ui.horizontal(|ui| {
-        if mark == Mark::Active {
-            ui.add(egui::Spinner::new().size(14.0));
+        let icon = if mark == Mark::Active {
+            ui.add(egui::Spinner::new().size(14.0))
         } else {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+            let (rect, icon) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
             paint_mark(ui, rect, mark);
-        }
+            icon
+        };
         let text = RichText::new(text);
         ui.add(
             egui::Label::new(if mark == Mark::Waiting {
@@ -1003,7 +1040,9 @@ fn show_step(ui: &mut Ui, mark: Mark, text: &str) {
             })
             .wrap(),
         );
-    });
+        icon
+    })
+    .inner
 }
 
 /// A device on its way through the queue.
@@ -1065,8 +1104,7 @@ fn show_progress(ui: &mut Ui, t: &Texts, step: Option<Step>) {
         show_step(ui, mark, text);
         if let (2, Some(Step::Writing { done, total })) = (index, step) {
             let part = done as f32 / total.max(1) as f32;
-            let text = format!("{done} / {total} Bytes");
-            ui.add(ProgressBar::new(part).text(text));
+            ui.add(ProgressBar::new(part).show_percentage());
         }
     }
 }
