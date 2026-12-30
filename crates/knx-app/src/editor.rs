@@ -5,17 +5,17 @@ use egui::{Align, Button, Frame, Grid, Id, Label, Layout, Panel, RichText, Scrol
 use egui_extras::{Column, TableBuilder};
 use knx_project::{
     Device, DeviceDetails, Flags, GroupAddress, GroupAddressStyle, GroupDetails, GroupObject,
-    Parameter, Place, PlaceKind, ProjectFile,
+    Loaded, Parameter, Place, PlaceKind, ProjectFile,
 };
 
 use crate::app::Command;
 use crate::edit::{Edit, LinkId, NewKind, parse_type};
 use crate::fields::Fields;
+use crate::icons::{Icon, paint_icon};
 use crate::model::{
     Model, Page, Selection, datapoint_types, device_label, device_name, join, pages,
 };
 use crate::texts::Texts;
-use crate::tree::{Icon, paint_icon};
 
 const NONE: &str = "–";
 
@@ -91,6 +91,21 @@ impl Editor {
                 }
             }
             Selection::Project | Selection::Place(_) => {}
+        }
+    }
+
+    /// The ID of the device that is shown.
+    pub fn device(&self) -> Option<&str> {
+        match &self.details {
+            Details::Device(id, ..) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Knows more than the project if devices were programmed.
+    pub fn set_loaded(&mut self, loaded: Loaded) {
+        if let Details::Device(_, details, _) = &mut self.details {
+            details.loaded = loaded;
         }
     }
 
@@ -437,9 +452,9 @@ pub fn new_entries(
 
 fn header(ui: &mut Ui, icon: Icon, kind: &str, title: &str) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
-        paint_icon(ui.painter(), rect, icon, ui.visuals().strong_text_color());
-        ui.add(Label::new(RichText::new(title).heading().strong()).truncate());
+        let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::hover());
+        paint_icon(ui.painter(), rect, icon);
+        ui.add(Label::new(crate::style::title(ui, title, 19.0)).truncate());
     });
     ui.weak(kind);
     ui.add_space(6.0);
@@ -613,8 +628,7 @@ fn place(ui: &mut Ui, t: &Texts, model: &Model, place: &Place, link: &mut Option
         &place.name
     };
     let icon = match &place.kind {
-        PlaceKind::Space(kind) if kind == "Building" => Icon::Building,
-        PlaceKind::Space(_) => Icon::Room,
+        PlaceKind::Space(kind) => Icon::of_space(kind),
         _ => Icon::Line,
     };
     header(ui, icon, &kind, &join(&[&address, name], " "));

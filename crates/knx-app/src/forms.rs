@@ -74,7 +74,9 @@ impl NewForm {
         let mut answer = None;
         ui.horizontal(|ui| {
             let is_filled = !self.address.trim().is_empty();
-            let add = ui.add_enabled(is_filled, Button::new(t.add)).clicked();
+            let add = ui
+                .add_enabled(is_filled, crate::style::main_button(ui, t.add))
+                .clicked();
             if is_filled && (add || enter) {
                 answer = Some(Answer::Run(Edit::Add {
                     kind: self.kind,

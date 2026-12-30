@@ -1,10 +1,13 @@
 //! The buildings and the topology of a project, and the properties that only
 //! describe an entry.
 
+use std::collections::HashMap;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::ProjectFile;
+use crate::devices::find_devices;
 use crate::rtf::plain_text;
 use crate::xml::Element;
 
@@ -97,9 +100,19 @@ impl ProjectFile {
         })
     }
 
+    /// What ETS has loaded into each device, by the ID of the device.
+    pub fn loaded_parts(&self) -> HashMap<String, Loaded> {
+        let mut devices = Vec::new();
+        find_devices(self.groups().root(), ["-", "-"], &mut devices);
+        let parts = devices.into_iter().filter_map(|(_, element)| {
+            let id = element.attribute("Id")?;
+            Some((id.to_owned(), loaded(element)))
+        });
+        parts.collect()
+    }
+
     pub fn device_details(&self, id: &str) -> Option<DeviceDetails> {
         let element = find(self.groups().root(), &["DeviceInstance"], id)?;
-        let flag = |name| matches!(element.attribute(name), Some("true" | "1"));
         let filled = |name| {
             let value = element.attribute(name).filter(|value| !value.is_empty());
             value.map(str::to_owned)
@@ -110,13 +123,18 @@ impl ProjectFile {
             serial_number: element.attribute("SerialNumber").and_then(serial_number),
             last_modified: filled("LastModified"),
             last_download: filled("LastDownload"),
-            loaded: Loaded {
-                address: flag("IndividualAddressLoaded"),
-                application: flag("ApplicationProgramLoaded"),
-                parameters: flag("ParametersLoaded"),
-                group_objects: flag("CommunicationPartLoaded"),
-            },
+            loaded: loaded(element),
         })
+    }
+}
+
+fn loaded(device: &Element) -> Loaded {
+    let flag = |name| matches!(device.attribute(name), Some("true" | "1"));
+    Loaded {
+        address: flag("IndividualAddressLoaded"),
+        application: flag("ApplicationProgramLoaded"),
+        parameters: flag("ParametersLoaded"),
+        group_objects: flag("CommunicationPartLoaded"),
     }
 }
 

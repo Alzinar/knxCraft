@@ -3,6 +3,8 @@
 //! Reading a project can take seconds, so it happens in the background. The
 //! results come back through a channel.
 
+mod programming;
+
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,27 +14,32 @@ use std::thread;
 
 use eframe::egui;
 use egui::{
-    CentralPanel, Context, Id, Key, KeyboardShortcut, MenuBar, Modal, Modifiers, Panel, ScrollArea,
-    Sense, TextEdit, Ui, ViewportCommand, vec2,
+    CentralPanel, Context, Frame, Id, Key, KeyboardShortcut, Label, Margin, MenuBar, Modal,
+    Modifiers, Panel, ScrollArea, Sense, TextEdit, Ui, ViewportCommand, vec2,
 };
 use knx_project::{Error, GroupAddressStyle, ProjectFile};
 
 use crate::edit::{Change, Edit, Edited, NewKind, Version, go};
 use crate::editor::{Editor, Output, new_entries};
 use crate::forms::{Answer, NewForm, Picker};
+use crate::icons::{Icon, paint_choice, paint_icon};
 use crate::model::{Model, Selection, fingerprint};
+use crate::program::{self, Connection, ProgramForm, Status};
+use crate::style;
 use crate::texts::{Language, Texts};
-use crate::tree::{Icon, Tree, paint_icon};
+use crate::tree::{Node, Tree};
+use programming::{Devices, Running};
 
-const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
-const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
-const SAVE_AS: KeyboardShortcut =
+pub const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+pub const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+pub const SAVE_AS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
-const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
-const REDO: KeyboardShortcut =
+pub const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+pub const REDO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
-const QUIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
+pub const QUIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
 const LANGUAGE_KEY: &str = "language";
+const CONNECTION_KEY: &str = "connection";
 /// Fingerprints of files that KnxCraft has changed.
 const OWN_FILES_KEY: &str = "own_files";
 const MAX_OWN_FILES: usize = 100;
@@ -41,7 +48,7 @@ const MAX_CHANGES: usize = 200;
 
 /// Which of the two views the left column shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeviceView {
+pub enum DeviceView {
     Buildings,
     Topology,
 }
@@ -56,6 +63,10 @@ struct Open {
     /// Fingerprint of the file from ETS, if it was one when it was opened.
     original: Option<u64>,
     model: Arc<Model>,
+    /// As the project was opened, which is what the devices should have.
+    original_file: Arc<ProjectFile>,
+    original_model: Arc<Model>,
+    devices: Devices,
     /// Numbers of the version that is shown and of the one on disk.
     version: u64,
     saved_version: u64,
@@ -71,7 +82,7 @@ struct Open {
 
 impl Open {
     fn is_modified(&self) -> bool {
-        self.version != self.saved_version
+        self.version != self.saved_version || self.devices.is_unsaved()
     }
 }
 
@@ -129,6 +140,12 @@ enum Dialog {
     Unsaved(Command),
     /// Asks whether to replace the file that ETS has exported.
     Original,
+    Program(Box<ProgramForm>),
+    /// Asks whether to leave devices that do not work now.
+    Interrupted {
+        command: Command,
+        devices: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +166,8 @@ pub enum Command {
         object: String,
     },
     LinkGroup(String),
+    /// Devices, by ID.
+    Program(Vec<String>),
 }
 
 pub struct App {
@@ -170,11 +189,23 @@ pub struct App {
     window_title: String,
     done: Receiver<Done>,
     sender: Sender<Done>,
+    connection: Connection,
+    running: Option<Running>,
+    /// What the thread for the bus reports, with the number of its run.
+    events: Receiver<(u64, program::Event)>,
+    events_sender: Sender<(u64, program::Event)>,
+    last_run: u64,
+    /// Why devices were not programmed. Waits until no dialog is open.
+    report: Option<String>,
+    may_leave_interrupted: bool,
+    #[cfg(target_os = "macos")]
+    native_menu: Option<crate::mac::NativeMenu>,
 }
 
 impl App {
     pub fn new(language: Language) -> Self {
         let (sender, done) = channel();
+        let (events_sender, events) = channel();
         Self {
             language,
             open: None,
@@ -191,7 +222,64 @@ impl App {
             window_title: String::new(),
             done,
             sender,
+            connection: Connection::restored(""),
+            running: None,
+            events,
+            events_sender,
+            last_run: 0,
+            report: None,
+            may_leave_interrupted: false,
+            #[cfg(target_os = "macos")]
+            native_menu: None,
         }
+    }
+
+    /// Sets up what belongs to a real window: colors, fonts, and on macOS the
+    /// menu bar.
+    pub fn use_window(&mut self, ctx: &Context) {
+        style::apply(ctx);
+        #[cfg(target_os = "macos")]
+        {
+            self.native_menu = Some(crate::mac::NativeMenu::new(ctx));
+        }
+    }
+
+    /// Then the window has neither a menu nor a title bar of its own.
+    fn has_native_menu(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.native_menu.is_some();
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn native_menu(&mut self, ctx: &Context) -> Option<Command> {
+        use crate::mac::{Choice, State};
+
+        let is_typing = ctx.text_edit_focused();
+        let open = self.open.as_ref();
+        let state = State {
+            language: self.language,
+            view: self.view,
+            is_open: open.is_some(),
+            // Text fields undo what was typed in them.
+            can_undo: is_typing || open.is_some_and(|open| !open.undo.is_empty()),
+            can_redo: is_typing || open.is_some_and(|open| !open.redo.is_empty()),
+            is_choosing_file: self.busy == Some(Busy::Dialog),
+        };
+        let menu = self.native_menu.as_mut()?;
+        let mut command = None;
+        for choice in menu.choices(ctx) {
+            match choice {
+                Choice::View(view) => self.view = view,
+                Choice::Language(language) if language != self.language => {
+                    command = Some(Command::Language(language));
+                }
+                Choice::Language(_) => {}
+            }
+        }
+        menu.update(state);
+        command
     }
 
     /// Uses the language of the last time, or that of the operating system.
@@ -203,6 +291,8 @@ impl App {
         let mut app = Self::new(Language::from_code(&language));
         let own = storage.and_then(|storage| storage.get_string(OWN_FILES_KEY));
         let own = own.unwrap_or_default();
+        let connection = storage.and_then(|storage| storage.get_string(CONNECTION_KEY));
+        app.connection = Connection::restored(&connection.unwrap_or_default());
         app.own_files = own.split(',').filter_map(|n| n.parse().ok()).collect();
         app
     }
@@ -219,7 +309,8 @@ impl App {
 
     /// Whether something is going on in the background or waits for it.
     pub fn is_busy(&self) -> bool {
-        self.busy.is_some() || !self.edits.is_empty()
+        let is_checking = matches!(&self.dialog, Some(Dialog::Program(form)) if form.is_checking());
+        self.busy.is_some() || !self.edits.is_empty() || self.running.is_some() || is_checking
     }
 
     /// Opens a project. The one that is open now stays until this has worked.
@@ -402,6 +493,9 @@ impl App {
     fn carry_out(&mut self, ctx: &Context, frame: &eframe::Frame, command: Command) {
         let t = self.language.texts();
         let is_modified = self.open.as_ref().is_some_and(Open::is_modified);
+        if matches!(command, Command::Open | Command::Quit) && self.is_kept_open(&command) {
+            return;
+        }
         match command {
             Command::Open | Command::Quit if is_modified => {
                 self.dialog = Some(Dialog::Unsaved(command));
@@ -441,6 +535,7 @@ impl App {
             Command::Delete(Selection::Group(id)) => self.edit(ctx, Edit::DeleteGroup(id)),
             Command::Delete(Selection::Range(id)) => self.edit(ctx, Edit::DeleteRange(id)),
             Command::Delete(_) => {}
+            Command::Program(ids) => self.ask_for_programming(&ids),
             Command::LinkObject { device, object } => {
                 let model = self.open.as_ref().map(|open| &open.model);
                 let picker = model.and_then(|model| Picker::groups(model, &device, &object, t));
@@ -504,17 +599,20 @@ impl App {
             }
         }
         // A protected file is encrypted anew each time, so read it again.
-        let result = open
-            .file
-            .save(&path)
-            .and_then(|()| fs::read(&path).map_err(|error| Error::Io(error.to_string())));
+        let result = match open.devices.have_news() {
+            true => open.file_to_save().and_then(|file| file.save(&path)),
+            false => open.file.save(&path),
+        };
+        let result =
+            result.and_then(|()| fs::read(&path).map_err(|error| Error::Io(error.to_string())));
         match result {
             Ok(content) => {
                 open.fingerprint = fingerprint(&content);
                 // Without changes, or after undoing them, the content is still
                 // that of ETS. Remembering it would give up the original file.
                 let is_original = open.original == Some(open.fingerprint);
-                let is_changed = open.original.is_none() || open.version != 0;
+                let is_changed =
+                    open.original.is_none() || open.version != 0 || open.devices.have_news();
                 open.is_own = is_changed && !is_original;
                 if open.is_own {
                     self.own_files.push(open.fingerprint);
@@ -522,6 +620,7 @@ impl App {
                     self.own_files.drain(..surplus);
                 }
                 open.saved_version = open.version;
+                open.devices.is_saved();
                 self.status = format!("{} {}", self.language.texts().saved, path.display());
                 open.path = path;
                 self.command = self.after_saving.take();
@@ -555,8 +654,15 @@ impl App {
                 Ok(content) => {
                     let (file, fingerprint, model) = *content;
                     let is_own = self.own_files.contains(&fingerprint);
+                    let (file, model) = (Arc::new(file), Arc::new(model));
                     self.editor = Editor::new();
+                    // It belongs to the project before.
+                    self.command = None;
+                    self.may_leave_interrupted = false;
                     self.open = Some(Open {
+                        devices: Devices::new(&file),
+                        original_file: Arc::clone(&file),
+                        original_model: Arc::clone(&model),
                         is_own,
                         original: (!is_own).then_some(fingerprint),
                         version: 0,
@@ -564,10 +670,10 @@ impl App {
                         last_version: 0,
                         undo: Vec::new(),
                         redo: Vec::new(),
-                        file: Arc::new(file),
+                        file,
                         path,
                         fingerprint,
-                        model: Arc::new(model),
+                        model,
                         buildings: Tree::default(),
                         topology: Tree::default(),
                         groups: Tree::default(),
@@ -612,7 +718,9 @@ impl App {
         open.buildings.nodes = model.place_tree(&model.buildings, t, t.no_location);
         open.topology.nodes = model.place_tree(&model.topology, t, t.no_line);
         open.groups.nodes = model.group_tree();
+        open.devices.show(&open.file);
         self.editor.load(&open.file, model, &open.selection, t);
+        self.mark_devices();
     }
 
     fn open_first_levels(&mut self) {
@@ -645,6 +753,7 @@ impl App {
         }
         self.editor.load(&open.file, &open.model, &selection, t);
         open.selection = selection;
+        self.mark_devices();
     }
 
     fn menu_bar(&mut self, ui: &mut Ui, command: &mut Option<Command>) {
@@ -680,6 +789,8 @@ impl App {
     fn device_column(&mut self, ui: &mut Ui, command: &mut Option<Command>) -> Option<Selection> {
         let t = self.language.texts();
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(8.0);
             for (view, icon, name) in [
                 (DeviceView::Buildings, Icon::Building, t.buildings),
                 (DeviceView::Topology, Icon::Line, t.topology),
@@ -688,13 +799,15 @@ impl App {
                     self.view = view;
                 }
             }
+            ui.add_space(4.0);
             let name = match self.view {
                 DeviceView::Buildings => t.buildings,
                 DeviceView::Topology => t.topology,
             };
-            ui.strong(name);
+            ui.label(style::title(ui, name, 13.0));
         });
-        ui.separator();
+        ui.add_space(4.0);
+        let is_running = self.running.is_some();
         let (tree, salt) = match (&mut self.open, self.view) {
             (Some(open), DeviceView::Buildings) => {
                 (Some((&mut open.buildings, &open.selection)), "buildings")
@@ -704,7 +817,7 @@ impl App {
             }
             (None, _) => (None, "empty"),
         };
-        show_tree(ui, t, tree, salt, None, command)
+        show_tree(ui, t, tree, salt, None, is_running, command)
     }
 
     fn group_column(&mut self, ui: &mut Ui, command: &mut Option<Command>) -> Option<Selection> {
@@ -712,13 +825,15 @@ impl App {
         ui.horizontal(|ui| {
             // As high as the column with the buttons.
             ui.set_min_height(BUTTON);
-            ui.strong(t.groups);
+            ui.add_space(8.0);
+            ui.label(style::title(ui, t.groups, 13.0));
         });
-        ui.separator();
+        ui.add_space(4.0);
+        let is_running = self.running.is_some();
         let model = self.open.as_ref().map(|open| Arc::clone(&open.model));
         let open = self.open.as_mut();
         let tree = open.map(|open| (&mut open.groups, &open.selection));
-        show_tree(ui, t, tree, "groups", model.as_deref(), command)
+        show_tree(ui, t, tree, "groups", model.as_deref(), is_running, command)
     }
 
     fn editor(&mut self, ui: &mut Ui, out: &mut Output) {
@@ -753,6 +868,11 @@ impl App {
     fn status_bar(&self, ui: &mut Ui) {
         let t = self.language.texts();
         ui.horizontal(|ui| match self.busy {
+            _ if self.running.is_some() => {
+                if let Some(running) = &self.running {
+                    self.programming_bar(ui, t, running);
+                }
+            }
             Some(Busy::Opening) => {
                 ui.spinner();
                 ui.label(t.opening);
@@ -780,20 +900,46 @@ impl App {
         let mut is_refused = false;
         let mut answer = None;
         let mut is_closed = false;
+        let mut program_answer = None;
+        let group_style = self.open.as_ref().map(|open| open.model.style);
+        let is_wide = matches!(dialog, Dialog::Program(_));
         // A click next to it would lose what the user has typed.
         let keeps_input = !matches!(dialog, Dialog::Message { .. } | Dialog::Picker(_));
-        let response = Modal::new(Id::unique("dialog")).show(ctx, |ui| {
-            ui.set_width(380.0);
+        let frame_style = Frame::popup(&ctx.global_style())
+            .corner_radius(10.0)
+            .inner_margin(20.0);
+        let modal = Modal::new(Id::unique("dialog"))
+            .frame(frame_style)
+            .backdrop_color(egui::Color32::from_black_alpha(70));
+        let response = modal.show(ctx, |ui| {
+            ui.set_width(if is_wide { 540.0 } else { 380.0 });
             match dialog {
                 Dialog::Message { title, text } => {
                     ui.heading(&*title);
                     ui.add_space(6.0);
-                    ui.label(&*text);
+                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        ui.label(&*text);
+                    });
                     ui.add_space(10.0);
-                    is_closed = ui.button(t.ok).clicked();
+                    is_closed = ui.add(style::main_button(ui, t.ok)).clicked();
                 }
                 Dialog::New(form) => answer = form.show(ui, t),
                 Dialog::Picker(picker) => answer = picker.show(ui, t),
+                Dialog::Program(form) => program_answer = form.show(ui, t, group_style),
+                Dialog::Interrupted { devices, .. } => {
+                    ui.heading(t.leave_interrupted);
+                    ui.add_space(6.0);
+                    ui.label(t.leave_interrupted_text);
+                    ui.add_space(4.0);
+                    for device in &*devices {
+                        ui.label(format!("• {device}"));
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        is_closed = ui.button(t.cancel).clicked();
+                        is_confirmed = ui.button(t.leave_anyway).clicked();
+                    });
+                }
                 Dialog::LostLinks { edited, text } => {
                     ui.heading(t.lose_links);
                     ui.add_space(6.0);
@@ -806,7 +952,7 @@ impl App {
                     });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        is_confirmed = ui.button(t.delete).clicked();
+                        is_confirmed = ui.add(style::main_button(ui, t.delete)).clicked();
                         is_closed = ui.button(t.cancel).clicked();
                     });
                 }
@@ -816,7 +962,7 @@ impl App {
                     ui.label(t.unsaved_text);
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        is_confirmed = ui.button(t.save).clicked();
+                        is_confirmed = ui.add(style::main_button(ui, t.save)).clicked();
                         is_refused = ui.button(t.do_not_save).clicked();
                         is_closed = ui.button(t.cancel).clicked();
                     });
@@ -827,7 +973,7 @@ impl App {
                     ui.label(t.original_text);
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        is_confirmed = ui.button(t.save_as).clicked();
+                        is_confirmed = ui.add(style::main_button(ui, t.save_as)).clicked();
                         is_refused = ui.button(t.replace).clicked();
                         is_closed = ui.button(t.cancel).clicked();
                     });
@@ -857,7 +1003,7 @@ impl App {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         let is_filled = !input.is_empty();
-                        let ok = ui.add_enabled(is_filled, egui::Button::new(t.ok));
+                        let ok = ui.add_enabled(is_filled, style::main_button(ui, t.ok));
                         is_confirmed = is_filled && (ok.clicked() || enter);
                         is_closed = ui.button(t.cancel).clicked();
                     });
@@ -869,7 +1015,12 @@ impl App {
             // `should_close` takes the key away, so look for it first.
             || ctx.input(|input| input.key_pressed(Key::Escape))
             || (response.should_close() && !keeps_input);
-        if let Some(Answer::Run(edit)) = answer {
+        if matches!(self.dialog, Some(Dialog::Program(_))) {
+            let answer = program_answer.or(is_closed.then_some(program::Answer::Close));
+            if let Some(answer) = answer {
+                self.answer_program(ctx, answer);
+            }
+        } else if let Some(Answer::Run(edit)) = answer {
             if matches!(self.dialog, Some(Dialog::Picker(_))) {
                 self.dialog = None;
             }
@@ -891,6 +1042,10 @@ impl App {
                     self.save();
                 }
                 Some(Dialog::Unsaved(command)) => self.leave_project(ctx, frame, &command),
+                Some(Dialog::Interrupted { command, .. }) => {
+                    self.may_leave_interrupted = true;
+                    self.command = Some(command);
+                }
                 Some(Dialog::Original) if is_confirmed => self.command = Some(Command::SaveAs),
                 Some(Dialog::Original) => {
                     if let Some(path) = self.open.as_ref().map(|open| open.path.clone()) {
@@ -918,7 +1073,11 @@ impl App {
         }
         let is_modified = self.open.as_ref().is_some_and(Open::is_modified);
         let is_editing = self.busy == Some(Busy::Editing) || !self.edits.is_empty();
-        if is_modified || is_editing || self.editor.fields.has_input() {
+        if is_modified
+            || is_editing
+            || self.has_work_with_devices()
+            || self.editor.fields.has_input()
+        {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.command(ctx, Command::Quit);
         }
@@ -944,12 +1103,16 @@ impl eframe::App for App {
         while let Ok(done) = self.done.try_recv() {
             self.finish(ctx, done);
         }
+        self.handle_events();
         self.check_quit(ctx);
         self.update_title(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "macos")]
+        let mut command = self.native_menu(&ctx);
+        #[cfg(not(target_os = "macos"))]
         let mut command = None;
         for (shortcut, shortcut_command) in [
             // The one with more keys has to come first.
@@ -972,24 +1135,54 @@ impl eframe::App for App {
 
         let mut selection = None;
         let mut out = Output::default();
-        Panel::top("menu").show(ui, |ui| self.menu_bar(ui, &mut command));
-        Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        let has_bar = self.has_native_menu();
+        let content = ui.visuals().panel_fill;
+        let sidebar = Frame::new().fill(style::sidebar(ui.visuals()));
+        let bar = Frame::new()
+            .fill(content)
+            .inner_margin(Margin::symmetric(8, 3));
+        if !has_bar {
+            Panel::top("menu")
+                .frame(sidebar.inner_margin(Margin::symmetric(8, 3)))
+                .show(ui, |ui| self.menu_bar(ui, &mut command));
+        }
         Panel::left("devices")
-            .default_size(230.0)
-            .size_range(140.0..=500.0)
+            .default_size(250.0)
+            .size_range(160.0..=500.0)
+            .frame(sidebar)
             .show(ui, |ui| {
+                if has_bar {
+                    // The buttons of the window are here.
+                    title_bar(ui, None);
+                } else {
+                    ui.add_space(6.0);
+                }
                 selection = self.device_column(ui, &mut command);
             });
+        if has_bar {
+            Panel::top("title")
+                .frame(Frame::new().fill(content))
+                .show(ui, |ui| title_bar(ui, Some(&self.window_title)));
+        }
+        Panel::bottom("status")
+            .frame(bar)
+            .show(ui, |ui| self.status_bar(ui));
         Panel::left("groups")
-            .default_size(250.0)
-            .size_range(140.0..=500.0)
+            .default_size(270.0)
+            .size_range(160.0..=500.0)
+            .frame(Frame::new().fill(content))
             .show(ui, |ui| {
+                ui.add_space(6.0);
                 selection = self.group_column(ui, &mut command).or(selection.take());
             });
-        CentralPanel::default_margins().show(ui, |ui| {
-            self.editor(ui, &mut out);
-        });
+        let margin = Margin::symmetric(16, 12);
+        CentralPanel::no_frame()
+            .frame(Frame::new().fill(content).inner_margin(margin))
+            .show(ui, |ui| {
+                self.editor(ui, &mut out);
+            });
         self.dialog(&ctx, frame);
+        style::mark_focus(&ctx);
 
         out.edits.extend(self.editor.fields.leave_hidden(&ctx));
         for edit in out.edits {
@@ -1002,6 +1195,11 @@ impl eframe::App for App {
         if let Some(command) = command.or(out.command) {
             self.command(&ctx, command);
         }
+        if self.dialog.is_none()
+            && let Some(report) = self.report.take()
+        {
+            self.message(self.language.texts().not_programmed, report);
+        }
         if self.is_idle()
             && let Some(command) = self.command.take()
         {
@@ -1010,7 +1208,15 @@ impl eframe::App for App {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+        if let Some(menu) = &mut self.native_menu {
+            input.events.append(&mut menu.keys);
+        }
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(CONNECTION_KEY, self.connection.stored());
         storage.set_string(LANGUAGE_KEY, self.language.code().to_owned());
         let own: Vec<_> = self.own_files.iter().map(u64::to_string).collect();
         storage.set_string(OWN_FILES_KEY, own.join(","));
@@ -1102,6 +1308,25 @@ fn group_menu(
     ui.separator();
 }
 
+/// Programs the device of a row, or all devices below it that need it.
+fn program_menu(
+    ui: &mut Ui,
+    t: &Texts,
+    node: &Node,
+    is_running: bool,
+    command: &mut Option<Command>,
+) {
+    let Some(status) = node.status else { return };
+    let is_device = matches!(node.target, Some(Selection::Device(_)));
+    let name = if is_device { t.program } else { t.program_all };
+    let is_waiting = matches!(status, Status::Queued | Status::Programming);
+    let ids = node.marked_devices().into_iter().map(str::to_owned);
+    let entry = Command::Program(ids.collect());
+    let can_program = !is_running && !is_waiting;
+    menu_entry(ui, name, None, can_program, entry, command);
+    ui.separator();
+}
+
 /// With a `model`, the context menu can change the group addresses.
 fn show_tree(
     ui: &mut Ui,
@@ -1109,6 +1334,7 @@ fn show_tree(
     tree: Option<(&mut Tree, &Selection)>,
     salt: &str,
     model: Option<&Model>,
+    is_running: bool,
     command: &mut Option<Command>,
 ) -> Option<Selection> {
     let is_open = tree.is_some();
@@ -1118,25 +1344,64 @@ fn show_tree(
         None => (&mut nothing.0, &nothing.1),
     };
     if is_open && tree.nodes.is_empty() {
-        ui.weak(t.nothing_here);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.weak(t.nothing_here);
+        });
     }
-    tree.show(ui, salt, selection, &mut |ui, target| {
+    tree.show(ui, t, salt, selection, &mut |ui, node| {
+        if let Some(node) = node {
+            program_menu(ui, t, node, is_running, command);
+        }
         if let Some(model) = model {
+            let target = node.and_then(|node| node.target.as_ref());
             group_menu(ui, t, model, target, command);
         }
         project_menu(ui, t, is_open, command);
     })
 }
 
-const BUTTON: f32 = 24.0;
+/// Replaces the title bar of macOS, so that the content reaches up to the edge
+/// of the window like in the Finder. It moves the window.
+fn title_bar(ui: &mut Ui, title: Option<&str>) {
+    let size = vec2(ui.available_width(), TITLE_BAR);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    if response.drag_started() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    if response.double_clicked() {
+        let is_maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+        let command = ViewportCommand::Maximized(!is_maximized);
+        ui.ctx().send_viewport_cmd(command);
+    }
+    if let Some(title) = title {
+        let title = Label::new(style::title(ui, title, 14.0))
+            .truncate()
+            .selectable(false);
+        let area = rect.shrink2(vec2(14.0, 0.0));
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(layout), |ui| {
+            ui.add(title);
+        });
+    }
+}
+
+const TITLE_BAR: f32 = 40.0;
+const BUTTON: f32 = 26.0;
 
 fn icon_button(ui: &mut Ui, icon: Icon, name: &str, is_selected: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(BUTTON, BUTTON), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, is_selected, name)
     });
-    let visuals = ui.style().interact_selectable(&response, is_selected);
-    ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
-    paint_icon(ui.painter(), rect.shrink(5.0), icon, visuals.text_color());
+    let visuals = ui.visuals();
+    if is_selected {
+        let fill = visuals.widgets.inactive.bg_fill;
+        paint_choice(ui.painter(), rect, fill, visuals.widgets.inactive.bg_stroke);
+    } else if response.hovered() {
+        let fill = style::inactive_selection(visuals);
+        paint_choice(ui.painter(), rect, fill, egui::Stroke::NONE);
+    }
+    paint_icon(ui.painter(), rect.shrink(5.0), icon);
     response.on_hover_text(name).clicked()
 }

@@ -10,8 +10,17 @@ English.
 
 You can change the settings of devices, add, change and delete group addresses, and link them to
 group objects. If a change deletes links, the app asks first. All edits can be undone. ETS does not
-import a project that was changed outside of ETS, so keep the original file. The app cannot
-program devices yet.
+import a project that was changed outside of ETS, so keep the original file.
+
+An icon marks every device that has other settings or links in the project than in its memory,
+and everything above it in the trees. Right-click it and choose **Program…**, or **Program
+all…** on a building, line or group. The app connects to your KNX IP interface, reads the devices
+and shows what will change. It writes only after you agree. Many devices cannot be programmed yet,
+and the app says why. The [limits of the MCP server](docs/mcp-server.md#limits) apply here too. New
+devices can only be put into operation through the MCP server so far.
+
+If you program a device, save the project afterwards. Otherwise the project does not match the
+device any more, and KnxCraft refuses to program it the next time.
 
 ```
 cargo run --release -p knx-app
@@ -19,6 +28,10 @@ cargo run --release -p knx-app
 
 To try it without a project of your own, create a made-up one with
 `cargo run -p knx-app --example demo_project -- demo.knxproj`.
+
+To try programming without a real device, run
+`cargo run -p knx-app --example simulated_button -- button.knxproj`. Open that project, change a
+setting of the button and program it through the interface `127.0.0.1`.
 
 ## Test builds
 

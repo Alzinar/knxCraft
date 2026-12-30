@@ -1,104 +1,22 @@
 //! Uses the app like a person would, without a window.
 
 mod common;
+mod window;
 
 use std::fs;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
-use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Modifiers};
+use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::{Harness, Node};
 use knx_app::{App, Language};
 use knx_project::{Device, Group, GroupAddressStyle, ProjectFile};
+use window::{
+    File, click, count, enter, field, marks, open, press, right_click, start, wait_for,
+    wait_until_idle,
+};
 
-/// A project file that is removed after the test.
-struct File(PathBuf);
-
-impl File {
-    fn new(name: &str, is_protected: bool) -> Self {
-        let name = format!("knx-app-{}-{name}.knxproj", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        fs::write(&path, common::project(is_protected)).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for File {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-fn start(language: Language) -> Harness<'static, App> {
-    let builder = Harness::builder().with_size([1400.0, 900.0]);
-    builder.build_eframe(|_| App::new(language))
-}
-
-fn open(app: &mut Harness<App>, file: &File) {
-    let ctx = app.ctx.clone();
-    app.state_mut().open_project(&ctx, file.0.clone(), None);
-}
-
-/// Waits for the thread in the background.
-fn wait_for(app: &mut Harness<App>, label: &str) {
-    let end = Instant::now() + Duration::from_secs(60);
-    while app.query_all_by_label(label).next().is_none() {
-        assert!(Instant::now() < end, "{label} does not appear");
-        std::thread::sleep(Duration::from_millis(10));
-        app.step();
-    }
-    app.run_ok();
-}
-
-fn click(app: &mut Harness<App>, label: &str) {
-    app.query_all_by_label(label)
-        .next()
-        .unwrap_or_else(|| panic!("{label} is missing"))
-        .click();
-    app.run_ok();
-}
-
-fn count(app: &Harness<App>, label: &str) -> usize {
-    app.query_all_by_label(label).count()
-}
-
-/// The text field with this label. A dialog comes after what is behind it.
-fn field<'a>(app: &'a Harness<App>, label: &'a str) -> Node<'a> {
-    app.query_all_by_role_and_label(Role::TextInput, label)
-        .last()
-        .unwrap_or_else(|| panic!("{label} is missing"))
-}
-
-/// Replaces the text of a field and confirms it.
-fn enter(app: &mut Harness<App>, label: &str, text: &str) {
-    field(app, label).focus();
-    app.run_ok();
-    app.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    app.run_ok();
-    field(app, label).type_text(text);
-    app.run_ok();
-    app.key_press(Key::Enter);
-    app.run_ok();
-    wait_until_idle(app);
-}
-
-/// Waits until all edits are made.
-fn wait_until_idle(app: &mut Harness<App>) {
-    let end = Instant::now() + Duration::from_secs(60);
-    app.run_ok();
-    while app.state().is_busy() {
-        assert!(Instant::now() < end, "the edit does not finish");
-        std::thread::sleep(Duration::from_millis(10));
-        app.step();
-    }
-    app.run_ok();
-}
-
-fn press(app: &mut Harness<App>, modifiers: Modifiers, key: Key) {
-    app.key_press_modifiers(modifiers, key);
-    wait_until_idle(app);
+fn demo(name: &str, is_protected: bool) -> File {
+    File::with(name, &common::project(is_protected))
 }
 
 fn open_kitchen(app: &mut Harness<App>, file: &File) {
@@ -112,7 +30,7 @@ fn open_kitchen(app: &mut Harness<App>, file: &File) {
 
 /// Saves a copy and reads it.
 fn saved(app: &mut Harness<App>, name: &str) -> ProjectFile {
-    let copy = File::new(name, false);
+    let copy = demo(name, false);
     app.state_mut().save_as(copy.0.clone());
     app.run_ok();
     ProjectFile::open(&copy.0).unwrap()
@@ -136,7 +54,7 @@ fn kitchen(file: &ProjectFile) -> Device {
 
 #[test]
 fn shows_a_device_from_every_tree() {
-    let file = File::new("trees", false);
+    let file = demo("trees", false);
     let mut app = start(Language::German);
     assert_eq!(count(&app, "Es ist kein Projekt geöffnet."), 1);
     open(&mut app, &file);
@@ -185,7 +103,7 @@ fn shows_a_device_from_every_tree() {
 
 #[test]
 fn asks_for_the_password() {
-    let file = File::new("password", true);
+    let file = demo("password", true);
     let mut app = start(Language::English);
     open(&mut app, &file);
     wait_for(&mut app, "Enter password");
@@ -206,7 +124,7 @@ fn asks_for_the_password() {
 
 #[test]
 fn changes_the_language() {
-    let file = File::new("language", false);
+    let file = demo("language", false);
     let mut app = start(Language::English);
     open(&mut app, &file);
     wait_for(&mut app, "Erdgeschoss");
@@ -224,8 +142,8 @@ fn changes_the_language() {
 
 #[test]
 fn saves_without_losing_changes_of_others() {
-    let file = File::new("save", false);
-    let copy = File::new("copy", false);
+    let file = demo("save", false);
+    let copy = demo("copy", false);
     fs::remove_file(&copy.0).unwrap();
     let mut app = start(Language::English);
     open(&mut app, &file);
@@ -244,7 +162,7 @@ fn saves_without_losing_changes_of_others() {
 
 #[test]
 fn reports_files_that_are_not_projects() {
-    let file = File::new("broken", false);
+    let file = demo("broken", false);
     fs::write(&file.0, "no archive").unwrap();
     let mut app = start(Language::German);
     open(&mut app, &file);
@@ -255,8 +173,8 @@ fn reports_files_that_are_not_projects() {
 
 #[test]
 fn asks_before_replacing_a_file_whose_extension_was_left_out() {
-    let file = File::new("source", false);
-    let other = File::new("other", false);
+    let file = demo("source", false);
+    let other = demo("other", false);
     fs::write(&other.0, "other").unwrap();
     let mut app = start(Language::German);
     open(&mut app, &file);
@@ -272,7 +190,7 @@ fn asks_before_replacing_a_file_whose_extension_was_left_out() {
 
 #[test]
 fn asks_before_a_setting_deletes_links() {
-    let file = File::new("setting", false);
+    let file = demo("setting", false);
     let mut app = start(Language::English);
     open_kitchen(&mut app, &file);
 
@@ -332,7 +250,7 @@ fn asks_before_a_setting_deletes_links() {
 
 #[test]
 fn edits_group_addresses() {
-    let file = File::new("groups", false);
+    let file = demo("groups", false);
     let mut app = start(Language::German);
     open(&mut app, &file);
     wait_for(&mut app, "Erdgeschoss");
@@ -371,7 +289,7 @@ fn edits_group_addresses() {
 
 #[test]
 fn edits_links() {
-    let file = File::new("links", false);
+    let file = demo("links", false);
     let mut app = start(Language::English);
     open_kitchen(&mut app, &file);
     click(&mut app, "Group objects");
@@ -395,7 +313,7 @@ fn edits_links() {
 
 #[test]
 fn asks_before_changes_get_lost() {
-    let file = File::new("unsaved", false);
+    let file = demo("unsaved", false);
     let original = fs::read(&file.0).unwrap();
     let mut app = start(Language::English);
     open_kitchen(&mut app, &file);
@@ -428,7 +346,7 @@ fn asks_before_changes_get_lost() {
 
 #[test]
 fn saves_a_protected_project_twice() {
-    let file = File::new("twice", true);
+    let file = demo("twice", true);
     let mut app = start(Language::English);
     let ctx = app.ctx.clone();
     let password = Some(common::PASSWORD.to_owned());
@@ -443,9 +361,9 @@ fn saves_a_protected_project_twice() {
 
 #[test]
 fn asks_about_the_original_even_after_saving_the_same_content() {
-    let file = File::new("original", false);
+    let file = demo("original", false);
     let original = fs::read(&file.0).unwrap();
-    let copy = File::new("same", false);
+    let copy = demo("same", false);
     let mut app = start(Language::English);
     open_kitchen(&mut app, &file);
     click(&mut app, "Function");
@@ -461,4 +379,38 @@ fn asks_about_the_original_even_after_saving_the_same_content() {
     press(&mut app, Modifiers::COMMAND, Key::S);
     assert_eq!(count(&app, "Replace the file from ETS?"), 1);
     assert_eq!(fs::read(&file.0).unwrap(), original);
+}
+
+#[test]
+fn marks_changed_devices_in_every_tree() {
+    let status = "Changed, programming needed";
+    let file = demo("marks", false);
+    let mut app = start(Language::English);
+    open_kitchen(&mut app, &file);
+    assert_eq!(marks(&app, status), 0);
+    click(&mut app, "Function");
+    enter(&mut app, "Name", "Herd");
+    // The device, its room, the floor, the building, and the main group
+    assert_eq!(marks(&app, status), 4 + 1);
+    // Topology: the device, its line and the area
+    click(&mut app, "Topology");
+    assert_eq!(marks(&app, status), 3 + 1);
+    // Groups: the main group already, then the middle groups with the lights and
+    // with the central address
+    click(&mut app, "1 Licht");
+    app.key_press(Key::ArrowRight);
+    app.run_ok();
+    assert_eq!(marks(&app, status), 3 + 3);
+
+    right_click(&mut app, "1.1 Hauptlinie");
+    assert_eq!(count(&app, "Program all…"), 1);
+    app.key_press(Key::Escape);
+    app.run_ok();
+    right_click(&mut app, "1/2 OG");
+    assert_eq!(count(&app, "Program all…"), 0);
+    app.key_press(Key::Escape);
+    app.run_ok();
+
+    press(&mut app, Modifiers::COMMAND, Key::Z);
+    assert_eq!(marks(&app, status), 0);
 }

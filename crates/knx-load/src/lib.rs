@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel, parse_address};
-use knx_project::{DeviceImage, SegmentKind, Tables};
+use knx_project::{Device as ProjectDevice, DeviceImage, SegmentKind, Tables};
 
 pub use full::FullDownload;
 
@@ -179,6 +179,24 @@ pub struct Job {
     /// In the order of the telegrams.
     areas: Vec<Area>,
     links: Option<Links>,
+}
+
+/// A state of a device in the project, with its memory.
+pub type State<'a> = (&'a ProjectDevice, &'a DeviceImage);
+
+/// A job for the new state, and one for the old state about the same memory.
+/// Like ETS, they are only about the settings or only about the links if that is
+/// enough.
+pub fn jobs(new: State, old: State) -> Result<(Job, Job), Error> {
+    let (job, old_job) = (Job::new(new.1)?, Job::new(old.1)?);
+    if new.0.has_same_objects(old.0) {
+        return Ok((job, old_job));
+    }
+    let with_settings = job.writes() != old_job.writes();
+    Ok((
+        Job::with_links(new.1, old.1, with_settings)?,
+        Job::with_links(old.1, new.1, with_settings)?,
+    ))
 }
 
 impl Area {
@@ -396,6 +414,11 @@ impl Job {
             reserve(segment)?,
             task(task_step, self.application)?,
         ))
+    }
+
+    /// Whether this job is also about the group objects and their links.
+    pub fn writes_links(&self) -> bool {
+        self.links.is_some()
     }
 
     /// The memory that this job writes, in the order of the telegrams.

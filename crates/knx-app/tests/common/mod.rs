@@ -112,7 +112,7 @@ fn installation() -> String {
                 "<DeviceInstance Id=\"P-0001-0_DI-{device}\" Address=\"{}\" Name=\"Aktor {name}\" \
                  Description=\"\" Comment=\"{{\\rtf1 Verteiler, Reihe {device}\\par}}\" \
                  SerialNumber=\"APoAAAE{device}\" LastModified=\"2026-12-01T10:00:0{device}.123Z\" \
-                 ApplicationProgramLoaded=\"true\" ParametersLoaded=\"true\" \
+                 ApplicationProgramLoaded=\"true\" CommunicationPartLoaded=\"true\" ParametersLoaded=\"true\" \
                  ProductRefId=\"M-00FA_H-1-1_P-SW2\" \
                  Hardware2ProgramRefId=\"M-00FA_H-1-1_HP-AF01-10-0000\">\
                  <ParameterInstanceRefs><ParameterInstanceRef RefId=\"{PROGRAM}_P-1_R-1\" Value=\"2\" />\

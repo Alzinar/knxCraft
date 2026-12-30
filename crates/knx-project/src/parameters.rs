@@ -154,6 +154,17 @@ impl ProjectFile {
         self.set_loaded(device_id, "CommunicationPartLoaded")
     }
 
+    /// Notes that the device has other settings or links than the project.
+    pub fn set_not_loaded(&mut self, device_id: &str) -> Result<(), Error> {
+        let device = self.device_mut(device_id)?;
+        for part in ["CommunicationPartLoaded", "ParametersLoaded"] {
+            if device.attribute(part).is_some() {
+                device.set_attribute(part, "false", "");
+            }
+        }
+        Ok(())
+    }
+
     /// Notes that a new device has its address and everything else now.
     pub fn set_all_loaded(&mut self, device_id: &str) -> Result<(), Error> {
         let device = self.device_mut(device_id)?;

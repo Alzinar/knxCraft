@@ -1,28 +1,26 @@
 //! A tree that draws only its visible rows, so that large projects stay fast.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Duration;
 
 use eframe::egui;
 use egui::{
-    Align, Color32, EventFilter, Id, Key, Modifiers, Painter, Pos2, Rect, Response, ScrollArea,
-    Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, WidgetInfo, pos2, vec2,
+    Align, EventFilter, Id, Key, Modifiers, Rect, Response, ScrollArea, Sense, TextStyle, Ui,
+    WidgetInfo, pos2, vec2,
 };
 
+use crate::icons::{Icon, paint_arrow, paint_icon, paint_status};
 use crate::model::Selection;
+use crate::program::Status;
+use crate::style::inactive_selection;
+use crate::texts::Texts;
 
 const INDENT: f32 = 14.0;
 const ARROW: f32 = 16.0;
-const ICON: f32 = 14.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Icon {
-    Building,
-    Room,
-    Line,
-    Device,
-    Folder,
-    Group,
-}
+const ICON: f32 = 16.0;
+const STATUS: f32 = 14.0;
+/// Next to the rows.
+const MARGIN: f32 = 6.0;
 
 pub struct Node {
     /// Unique within the tree.
@@ -31,7 +29,42 @@ pub struct Node {
     pub target: Option<Selection>,
     pub label: String,
     pub icon: Icon,
+    /// Of the device, or the one that matters most of the devices below.
+    pub status: Option<Status>,
     pub children: Vec<Node>,
+}
+
+impl Node {
+    /// The IDs of the devices here and below that have a status, each once.
+    pub fn marked_devices(&self) -> Vec<&str> {
+        let (mut found, mut known) = (Vec::new(), HashSet::new());
+        self.collect(&mut |id, _| {
+            if known.insert(id) {
+                found.push(id);
+            }
+        });
+        found
+    }
+
+    fn collect<'a>(&'a self, found: &mut dyn FnMut(&'a str, Status)) {
+        let Some(status) = self.status else { return };
+        if let Some(Selection::Device(id)) = &self.target {
+            found(id, status);
+        }
+        for child in &self.children {
+            child.collect(found);
+        }
+    }
+
+    fn mark(&mut self, statuses: &HashMap<String, Status>) -> Option<Status> {
+        let own = match &self.target {
+            Some(Selection::Device(id)) => statuses.get(id).copied(),
+            _ => None,
+        };
+        let below = self.children.iter_mut().map(|child| child.mark(statuses));
+        self.status = below.fold(own, Option::max);
+        self.status
+    }
 }
 
 #[derive(Default)]
@@ -64,14 +97,22 @@ impl Tree {
         }
     }
 
+    /// Shows these statuses next to the devices and everything above them.
+    pub fn mark(&mut self, statuses: &HashMap<String, Status>) {
+        for node in &mut self.nodes {
+            node.mark(statuses);
+        }
+    }
+
     /// Gives the new selection, if the user made one. `menu` adds the entries of
     /// the context menu for a row, or for the empty part.
     pub fn show(
         &mut self,
         ui: &mut Ui,
+        t: &Texts,
         id_salt: &str,
         selection: &Selection,
-        menu: &mut dyn FnMut(&mut Ui, Option<&Selection>),
+        menu: &mut dyn FnMut(&mut Ui, Option<&Node>),
     ) -> Option<Selection> {
         let id = ui.scope_id().with(id_salt);
         let mut rows = Vec::new();
@@ -125,7 +166,8 @@ impl Tree {
             }
         }
 
-        let height = ui.text_style_height(&TextStyle::Body) + 6.0;
+        let height = ui.text_style_height(&TextStyle::Body) + 8.0;
+        let has_focus = background.has_focus();
         let to_show = if self.scroll_to_current {
             chosen.or(current)
         } else {
@@ -150,10 +192,14 @@ impl Tree {
                 let first = (viewport.min.y / height).max(0.0) as usize;
                 let last = (viewport.max.y / height).ceil().max(0.0) as usize;
                 for (index, row) in rows.iter().enumerate().take(last).skip(first) {
-                    let is_selected = row.node.target.as_ref() == Some(selection);
+                    let look = match row.node.target.as_ref() == Some(selection) {
+                        false => Look::Plain,
+                        true if has_focus => Look::Focused,
+                        true => Look::Selected,
+                    };
                     let (response, on_arrow) =
-                        show_row(ui, id.with(&row.node.key), place(index), row, is_selected);
-                    response.context_menu(|ui| menu(ui, row.node.target.as_ref()));
+                        show_row(ui, t, id.with(&row.node.key), place(index), row, look);
+                    response.context_menu(|ui| menu(ui, Some(row.node)));
                     let has_children = !row.node.children.is_empty();
                     if response.clicked() {
                         ui.memory_mut(|memory| memory.request_focus(id));
@@ -214,45 +260,63 @@ fn visible_rows<'a>(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Plain,
+    /// Selected, while the user works somewhere else.
+    Selected,
+    Focused,
+}
+
 /// Also tells whether the pointer is on the arrow.
-fn show_row(ui: &Ui, id: Id, rect: Rect, row: &Row, is_selected: bool) -> (Response, bool) {
+fn show_row(ui: &Ui, t: &Texts, id: Id, rect: Rect, row: &Row, look: Look) -> (Response, bool) {
+    let node = row.node;
     let response = ui.interact(rect, id, Sense::CLICK);
     response.widget_info(|| {
-        WidgetInfo::selected(
-            egui::accesskit::Role::TreeItem,
-            ui.is_enabled(),
-            is_selected,
-            &row.node.label,
-        )
+        let (role, is_enabled) = (egui::accesskit::Role::TreeItem, ui.is_enabled());
+        WidgetInfo::selected(role, is_enabled, look != Look::Plain, &node.label)
     });
     let visuals = ui.visuals();
-    let color = if is_selected {
-        visuals.selection.stroke.color
+    let (color, arrow_color) = if look == Look::Focused {
+        let color = visuals.selection.stroke.color;
+        (color, color)
     } else {
-        visuals.text_color()
+        (visuals.text_color(), visuals.weak_text_color())
     };
     let painter = ui.painter();
-    if is_selected {
-        painter.rect_filled(rect, 3.0, visuals.selection.bg_fill);
-    } else if response.hovered() {
-        painter.rect_filled(rect, 3.0, visuals.widgets.hovered.weak_bg_fill);
+    let fill = match look {
+        Look::Focused => Some(visuals.selection.bg_fill),
+        Look::Selected => Some(inactive_selection(visuals)),
+        Look::Plain => None,
+    };
+    if let Some(fill) = fill {
+        painter.rect_filled(rect.shrink2(vec2(MARGIN, 0.0)), 6.0, fill);
     }
 
-    let left = rect.left() + 2.0 + INDENT * row.depth as f32;
+    let left = rect.left() + MARGIN + 2.0 + INDENT * row.depth as f32;
     let arrow = Rect::from_min_size(pos2(left, rect.top()), vec2(ARROW, rect.height()));
-    if !row.node.children.is_empty() {
-        paint_arrow(painter, arrow.center(), row.is_open, color);
+    if !node.children.is_empty() {
+        paint_arrow(painter, arrow.center(), row.is_open, arrow_color);
     }
-    let icon = Rect::from_center_size(
-        pos2(arrow.right() + ICON / 2.0, rect.center().y),
-        vec2(ICON, ICON),
+    let center = pos2(arrow.right() + ICON / 2.0, rect.center().y);
+    paint_icon(
+        painter,
+        Rect::from_center_size(center, vec2(ICON, ICON)),
+        node.icon,
     );
-    paint_icon(painter, icon, row.node.icon, color);
 
-    let start = icon.right() + 5.0;
+    let mut right = rect.right() - MARGIN - 6.0;
+    if let Some(status) = node.status {
+        let center = pos2(right - STATUS / 2.0, rect.center().y);
+        let place = Rect::from_center_size(center, vec2(STATUS, STATUS));
+        right = place.left() - 5.0;
+        show_status(ui, t, id.with("status"), place, node, status);
+    }
+
+    let start = arrow.right() + ICON + 6.0;
     let font = TextStyle::Body.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::simple_singleline(row.node.label.clone(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - start).max(0.0));
+    let mut job = egui::text::LayoutJob::simple_singleline(node.label.clone(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - start).max(0.0));
     let galley = painter.layout_job(job);
     let is_cut = galley.elided;
     let top = rect.center().y - galley.size().y / 2.0;
@@ -261,77 +325,38 @@ fn show_row(ui: &Ui, id: Id, rect: Rect, row: &Row, is_selected: bool) -> (Respo
     let on_arrow = response
         .interact_pointer_pos()
         .is_some_and(|pointer| arrow.contains(pointer));
-    let response = if is_cut {
-        response.on_hover_text(&row.node.label)
+    let on_status = ui.rect_contains_pointer(Rect::everything_right_of(right));
+    let response = if is_cut && !on_status {
+        response.on_hover_text(&node.label)
     } else {
         response
     };
     (response, on_arrow)
 }
 
-fn paint_arrow(painter: &Painter, center: Pos2, is_open: bool, color: Color32) {
-    let points = if is_open {
-        [vec2(-4.0, -2.0), vec2(4.0, -2.0), vec2(0.0, 3.0)]
-    } else {
-        [vec2(-2.0, -4.0), vec2(3.0, 0.0), vec2(-2.0, 4.0)]
-    };
-    let points = points.map(|offset| center + offset).to_vec();
-    painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
-}
-
-/// Drawn here, because fonts lack fitting symbols on some systems.
-pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
-    let stroke = Stroke::new(1.2, color);
-    let at = |x: f32, y: f32| rect.min + vec2(x * rect.width(), y * rect.height());
-    let outline = |points: Vec<Pos2>| {
-        painter.add(Shape::closed_line(points, stroke));
-    };
-    let square = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        let square = Rect::from_min_max(at(x0, y0), at(x1, y1));
-        painter.rect_stroke(square, 1.0, stroke, StrokeKind::Middle);
-    };
-    match icon {
-        Icon::Building => {
-            outline(vec![
-                at(0.5, 0.05),
-                at(0.95, 0.45),
-                at(0.82, 0.45),
-                at(0.82, 0.95),
-                at(0.18, 0.95),
-                at(0.18, 0.45),
-                at(0.05, 0.45),
-            ]);
-            painter.line_segment([at(0.5, 0.65), at(0.5, 0.95)], stroke);
-        }
-        Icon::Room => {
-            square(0.2, 0.08, 0.8, 0.92);
-            painter.circle_filled(at(0.64, 0.52), 1.2, color);
-        }
-        Icon::Line => {
-            square(0.35, 0.05, 0.65, 0.32);
-            square(0.05, 0.68, 0.35, 0.95);
-            square(0.65, 0.68, 0.95, 0.95);
-            painter.line_segment([at(0.5, 0.32), at(0.5, 0.5)], stroke);
-            painter.line_segment([at(0.2, 0.5), at(0.8, 0.5)], stroke);
-            painter.line_segment([at(0.2, 0.5), at(0.2, 0.68)], stroke);
-            painter.line_segment([at(0.8, 0.5), at(0.8, 0.68)], stroke);
-        }
-        Icon::Device => {
-            square(0.12, 0.12, 0.88, 0.88);
-            painter.circle_stroke(rect.center(), rect.width() * 0.17, stroke);
-        }
-        Icon::Folder => outline(vec![
-            at(0.05, 0.15),
-            at(0.4, 0.15),
-            at(0.5, 0.3),
-            at(0.95, 0.3),
-            at(0.95, 0.88),
-            at(0.05, 0.88),
-        ]),
-        Icon::Group => {
-            painter.circle_stroke(at(0.25, 0.5), rect.width() * 0.17, stroke);
-            painter.circle_stroke(at(0.75, 0.5), rect.width() * 0.17, stroke);
-            painter.line_segment([at(0.42, 0.5), at(0.58, 0.5)], stroke);
-        }
+fn show_status(ui: &Ui, t: &Texts, id: Id, place: Rect, node: &Node, status: Status) {
+    let time = ui.input(|input| input.time);
+    if status == Status::Programming {
+        ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
+    paint_status(ui.painter(), place, status, time);
+    let text = t.status(status);
+    let response = ui.interact(place.expand(3.0), id, Sense::hover());
+    response
+        .widget_info(|| WidgetInfo::labeled(egui::accesskit::Role::Image, ui.is_enabled(), text));
+    response.on_hover_ui(|ui| {
+        if node.children.is_empty() {
+            ui.label(text);
+            return;
+        }
+        // How many of the devices below have which status.
+        let mut counts: BTreeMap<Status, HashSet<&str>> = BTreeMap::new();
+        node.collect(&mut |id, status| {
+            counts.entry(status).or_default().insert(id);
+        });
+        for (status, devices) in counts.iter().rev() {
+            let count = t.device_count(devices.len());
+            ui.label(format!("{}: {count}", t.status(*status)));
+        }
+    });
 }

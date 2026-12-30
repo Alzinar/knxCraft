@@ -9,8 +9,9 @@ use knx_project::{
     Place, PlaceKind, ProjectFile,
 };
 
+use crate::icons::Icon;
 use crate::texts::Texts;
-use crate::tree::{Icon, Node};
+use crate::tree::Node;
 
 /// What the editor shows. The IDs are those of the project.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -120,6 +121,11 @@ impl Model {
             .map(|index| &*self.devices[*index])
     }
 
+    /// Where the device is in the list of devices.
+    pub fn position(&self, id: &str) -> Option<usize> {
+        self.device_index.get(id).copied()
+    }
+
     pub fn object(&self, usage: Use) -> (&Device, &GroupObject) {
         let device = &self.devices[usage.device];
         (device, &device.objects[usage.object])
@@ -183,6 +189,7 @@ impl Model {
                 target: None,
                 label: others.to_owned(),
                 icon: Icon::Folder,
+                status: None,
                 children: missing,
             });
         }
@@ -210,9 +217,9 @@ impl Model {
             label: place_label(place, &address, t),
             icon: match &place.kind {
                 PlaceKind::Area | PlaceKind::Line => Icon::Line,
-                PlaceKind::Space(kind) if kind == "Building" => Icon::Building,
-                PlaceKind::Space(_) => Icon::Room,
+                PlaceKind::Space(kind) => Icon::of_space(kind),
             },
+            status: None,
             children,
         }
     }
@@ -237,6 +244,7 @@ impl Model {
                 target: Some(Selection::Group(group.id.clone())),
                 label: join(&[&group.address.format(self.style), &group.name], " "),
                 icon: Icon::Group,
+                status: None,
                 children: devices
                     .map(|device| device_node(device, &group.id))
                     .collect(),
@@ -247,6 +255,7 @@ impl Model {
             target: Some(Selection::Range(range.id.clone())),
             label: join(&[&self.range_address(range, level), &range.name], " "),
             icon: Icon::Folder,
+            status: None,
             children,
         }
     }
@@ -299,6 +308,7 @@ fn device_node(device: &Device, parent: &str) -> Node {
         target: Some(Selection::Device(device.id.clone())),
         label: device_label(device),
         icon: Icon::Device,
+        status: None,
         children: Vec::new(),
     }
 }

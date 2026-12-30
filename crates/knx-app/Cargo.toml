@@ -1,6 +1,6 @@
 [package]
 name = "knx-app"
-description = "KnxCraft, the graphical app for viewing KNX projects"
+description = "KnxCraft, the graphical app for KNX projects"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,15 +13,21 @@ path = "src/main.rs"
 [dependencies]
 eframe = { version = "0.38.1", features = ["persistence"] }
 egui_extras = { version = "0.38.1", default-features = false }
+knx-ip = { path = "../knx-ip" }
+knx-load = { path = "../knx-load" }
 knx-project = { path = "../knx-project" }
 pollster = "1.0.3"
 rfd = "0.18.0"
 sys-locale = "0.3.2"
 
-# Only for the menu that winit adds. The version has to be the one of eframe.
 [target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22.2", default-features = false }
+# Only to leave out its menu. The version has to be the one of eframe.
 winit = { version = "0.30.13", default-features = false }
+
 
 [dev-dependencies]
 egui_kittest = { version = "0.38.1", features = ["eframe"] }
+base64 = "0.23.1"
+knx-sim = { path = "../knx-sim" }
 zip = { version = "8", default-features = false, features = ["aes-crypto"] }
