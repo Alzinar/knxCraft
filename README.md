@@ -41,9 +41,15 @@ setting of the button and program it through the interface `127.0.0.1`.
 
 The [Release workflow](https://github.com/Alzinar/knxCraft/actions/workflows/release.yml)
 builds the app and the command-line tools for macOS, Windows and Linux and puts them into a draft
-release. Start it with **Run workflow**, or push a tag such as `v0.1.0`. Drafts are only
+release. Start it with **Run workflow**. Drafts are only
 visible to people who can write to this repository. A release contains a `.dmg` for macOS and an
 `.msi` for Windows that install the app. The release notes explain how.
+
+Every release build raises the third number of the version, also for drafts: 0.1.1, 0.1.2 and so
+on. The workflow marks each release with a tag such as `v0.1.1` and counts on from the highest
+one, so keep these tags. To start a new series, push a tag such as `v0.2.0`. That builds
+exactly this version. The app shows its version under **Help > About KnxCraft**, on macOS in the
+**KnxCraft** menu. A version that you build yourself has the number from `Cargo.toml`.
 
 ## Contributing
 

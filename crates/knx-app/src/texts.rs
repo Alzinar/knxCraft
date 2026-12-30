@@ -193,6 +193,7 @@ texts! {
     hidden: "ausgeblendet", "hidden";
     view: "Darstellung", "View";
     window: "Fenster", "Window";
+    help: "Hilfe", "Help";
     about: "Über KnxCraft", "About KnxCraft";
     services: "Dienste", "Services";
     hide: "KnxCraft ausblenden", "Hide KnxCraft";
