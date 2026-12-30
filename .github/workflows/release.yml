@@ -14,6 +14,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Otherwise the programs need the Visual C++ runtime, which Windows does not include
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
 
 defaults:
   run:
@@ -91,7 +93,13 @@ jobs:
                 lipo "$output" -verify_arch arm64 x86_64
                 codesign --verify --strict "$output"
                 ;;
-              Windows) cp "target/$TARGETS/release/$tool.exe" "$folder/" ;;
+              Windows)
+                cp "target/$TARGETS/release/$tool.exe" "$folder/"
+                if grep -qai 'vcruntime140' "$folder/$(basename "$tool").exe"; then
+                  echo "$tool needs the Visual C++ runtime"
+                  exit 1
+                fi
+                ;;
               *) cp "target/$TARGETS/release/$tool" "$folder/" ;;
             esac
           done
@@ -115,6 +123,71 @@ jobs:
             Windows) 7z a "dist/$folder.zip" "$folder" ;;
             *) tar -czf "dist/$folder.tar.gz" "$folder" ;;
           esac
+
+      - name: Create the disk image
+        if: runner.os == 'macOS'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          image="dist/knxcraft-$TAG-$NAME.dmg"
+          mkdir image
+          cp -R "knxcraft-$TAG-$NAME/KnxCraft.app" image/
+          ln -s /Applications image/Applications
+          hdiutil create -volname KnxCraft -srcfolder image -fs HFS+ -format UDZO "$image"
+          hdiutil attach "$image" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mounted"
+          codesign --verify --strict "$RUNNER_TEMP/mounted/KnxCraft.app"
+          [[ "$(readlink "$RUNNER_TEMP/mounted/Applications")" == /Applications ]]
+          hdiutil detach "$RUNNER_TEMP/mounted"
+
+      - name: Create the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # Later versions of WiX ask for a fee in some cases
+          dotnet tool install --global wix --version 5.0.2
+          $app = "target/$env:TARGETS/release/knxcraft.exe"
+          $version = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq knx-app).version
+          $build = [int]$env:GITHUB_RUN_NUMBER
+          wix build .github/release/knxcraft.wxs -arch x64 -d "Version=$version.$build" -d "App=$app" `
+            -pdbtype none -o "dist/knxcraft-$env:TAG-$env:NAME.msi"
+          # Only to test an update
+          wix build .github/release/knxcraft.wxs -arch x64 -d "Version=$version.$($build + 1)" -d "App=$app" `
+            -pdbtype none -o "$env:RUNNER_TEMP/next.msi"
+
+      - name: Test the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          function Invoke-Installer($action, $package) {
+            $log = "$env:RUNNER_TEMP/msi.log"
+            $process = Start-Process msiexec -Wait -PassThru -ArgumentList $action, "`"$package`"", '/qn', '/l*v', "`"$log`""
+            if ($process.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "msiexec $action ended with $($process.ExitCode)" }
+          }
+          function Get-Installed {
+            @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq KnxCraft)
+          }
+          $app = "$env:ProgramFiles\KnxCraft\knxcraft.exe"
+          $shortcut = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\KnxCraft.lnk"
+          $next = "$env:RUNNER_TEMP\next.msi"
+
+          Invoke-Installer /i (Resolve-Path "dist/knxcraft-$env:TAG-$env:NAME.msi")
+          if (-not (Test-Path $app) -or -not (Test-Path $shortcut)) { throw 'The app or its shortcut is missing' }
+          $first = Get-Installed
+
+          Invoke-Installer /i $next
+          $second = Get-Installed
+          if ($second.Count -ne 1 -or $second.DisplayVersion -eq $first.DisplayVersion) { throw 'The update did not replace the first version' }
+          if ((Get-FileHash $app).Hash -ne (Get-FileHash "target/$env:TARGETS/release/knxcraft.exe").Hash) { throw 'The installed app differs' }
+
+          Invoke-Installer /x $next
+          if ((Test-Path $app) -or (Test-Path $shortcut) -or (Get-Installed)) { throw 'Something is left after uninstalling' }
+          "Installed $($first.DisplayVersion), updated to $($second.DisplayVersion), uninstalled"
 
       - uses: actions/upload-artifact@v7
         with:

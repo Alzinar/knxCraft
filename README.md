@@ -25,8 +25,8 @@ To try it without a project of your own, create a made-up one with
 The [Release workflow](https://github.com/Alzinar/knxCraft/actions/workflows/release.yml)
 builds the app and the command-line tools for macOS, Windows and Linux and puts them into a draft
 release. Start it with **Run workflow**, or push a tag such as `v0.1.0`. Drafts are only
-visible to people who can write to this repository. The release notes explain how to start
-them on macOS.
+visible to people who can write to this repository. A release contains a `.dmg` for macOS and an
+`.msi` for Windows that install the app. The release notes explain how.
 
 ## Contributing
 

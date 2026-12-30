@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Installer for Windows. It has no dialogs of its own, so Windows shows its progress window
+     in the language of the user. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Never change the UpgradeCode: with it, Windows finds the installed version and replaces it. -->
+  <Package Name="KnxCraft" Manufacturer="KnxCraft" Version="$(Version)" Language="0"
+           UpgradeCode="d1f3be4b-dc41-45c5-aef7-f6a9f1a60a75" Scope="perMachine">
+    <!-- Windows ignores the fourth part of the version, which is the build number. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of KnxCraft is already installed. / Eine neuere Version von KnxCraft ist bereits installiert." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Alzinar/knxCraft" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="KnxCraft">
+        <Component>
+          <File Source="$(App)">
+            <Shortcut Name="KnxCraft" Directory="ProgramMenuFolder" WorkingDirectory="INSTALLFOLDER" Advertise="yes" />
+          </File>
+        </Component>
+        <Component>
+          <File Source="LICENSE" Name="LICENSE.txt" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+  </Package>
+</Wix>
