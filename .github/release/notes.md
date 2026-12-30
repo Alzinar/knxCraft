@@ -9,25 +9,34 @@ Work on copies of your ETS projects.
 
 ## macOS
 
-The download runs on Macs with Apple silicon and with Intel processors. It is not
-notarized by Apple, so macOS blocks it until you remove the download mark.
+The app runs on Macs with Apple silicon and with Intel processors. It is not notarized by
+Apple, so macOS blocks it until you remove the download mark.
 
-1. Download the `macos-universal` file. If Safari has not unpacked it, double-click it.
-2. Run this in the Terminal:
+1. Open the `macos-universal.dmg` file and drag KnxCraft to Applications.
+2. Run this in the Terminal, also after each update:
+
+```
+xattr -dr com.apple.quarantine /Applications/KnxCraft.app
+```
+
+After that, start KnxCraft like any other app.
+
+The command-line tools are in the `macos-universal.zip` file. If Safari has not unpacked it,
+double-click it. Then run this, with the path of your project copy:
 
 ```
 cd ~/Downloads/knxcraft-*-macos-universal
 xattr -dr com.apple.quarantine .
-open KnxCraft.app
-```
-
-After that, you can also start the app with a double-click.
-
-The command-line tools run in the same folder, with the path of your project copy:
-
-```
 ./knx-report ~/Downloads/my-project.knxproj --language en --output settings.html
 open settings.html
 ```
 
 The page can contain passwords and PINs that are set in devices.
+
+## Windows
+
+Open the `windows-x64.msi` file. It installs KnxCraft for all users, replaces an older version
+and adds it to the Start menu. It is not signed, so Windows may warn about it. If it does,
+choose **More info** and **Run anyway**. The installer needs administrator rights.
+
+The `windows-x64.zip` file contains the app and the command-line tools without an installer.
