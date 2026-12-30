@@ -6,6 +6,7 @@
 
 mod cemi;
 mod device;
+mod discovery;
 mod interface;
 mod network;
 mod secure;
@@ -15,6 +16,7 @@ use std::fmt;
 
 pub use cemi::{Direction, Telegram, describe};
 pub use device::{Access, Device};
+pub use discovery::{FoundInterface, search, search_at};
 pub use interface::{Interface, PORT};
 pub use network::{NO_ADDRESS, assign_address, check_new_device, in_programming_mode, is_used};
 pub use secure::{Identity, SecureUser, crypto};

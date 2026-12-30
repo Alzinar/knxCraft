@@ -14,8 +14,9 @@ import a project that was changed outside of ETS, so keep the original file.
 
 An icon marks every device that has other settings or links in the project than in its memory,
 and everything above it in the trees. Right-click it and choose **Program…**, or **Program
-all…** on a building, line or group. The app connects to your KNX IP interface, reads the devices
-and shows what will change. It writes only after you agree. Many devices cannot be programmed yet,
+all…** on a building, line or group. The app lists the KNX IP interfaces that it finds in your
+network. You can also type an address. It then reads the devices and shows what will change. It
+writes only after you agree. Many devices cannot be programmed yet,
 and the app says why. The [limits of the MCP server](docs/mcp-server.md#limits) apply here too. New
 devices can only be put into operation through the MCP server so far.
 

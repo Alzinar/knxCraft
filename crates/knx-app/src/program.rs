@@ -5,12 +5,15 @@
 //! has agreed to them. If a device has other content than expected, it is left
 //! alone.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread;
 
 use eframe::egui;
-use egui::{ComboBox, Grid, Key, ProgressBar, RichText, ScrollArea, TextEdit, Ui};
-use knx_ip::{Identity, Interface, PORT, SecureUser, Tunnel};
+use egui::{ComboBox, Context, Grid, Key, ProgressBar, RichText, ScrollArea, TextEdit, Ui};
+use knx_ip::{FoundInterface, Identity, Interface, PORT, SecureUser, Tunnel};
 use knx_load::{Block, Error as LoadError, Job, jobs};
 use knx_project::{
     Device, DeviceImage, Error, GroupAddressStyle, GroupObject, Loaded, ProjectFile,
@@ -407,6 +410,50 @@ fn changed_objects(device: &Device, old: &Device, style: GroupAddressStyle) -> V
     changed.collect()
 }
 
+/// Searches for interfaces and reports the whole list whenever it changes.
+pub type Finder = Arc<dyn Fn(&mut dyn FnMut(&[FoundInterface])) + Send + Sync>;
+
+/// The interfaces that answer in the local network.
+struct Search {
+    finder: Finder,
+    /// Ends together with the search.
+    news: Option<Receiver<Vec<FoundInterface>>>,
+    found: Vec<FoundInterface>,
+}
+
+impl Search {
+    fn start(&mut self, ctx: &Context) {
+        let (sender, news) = channel();
+        self.news = Some(news);
+        self.found.clear();
+        let (finder, ctx) = (Arc::clone(&self.finder), ctx.clone());
+        thread::spawn(move || {
+            finder(&mut |found| {
+                // Fails only if the dialog is closed already.
+                let _ = sender.send(found.to_vec());
+                ctx.request_repaint();
+            });
+            drop(sender);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Returns whether the search has just ended.
+    fn update(&mut self) -> bool {
+        while let Some(news) = &self.news {
+            match news.try_recv() {
+                Ok(found) => self.found = found,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => {
+                    self.news = None;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 enum Stage {
     /// Asks for the connection.
     Connect(Option<Problem>),
@@ -428,6 +475,9 @@ pub struct ProgramForm {
     pub connection: Connection,
     /// Addresses and names of the interfaces that the project has keys for.
     interfaces: Vec<(String, String)>,
+    /// Names of the devices in the project by their address.
+    names: HashMap<String, String>,
+    search: Option<Search>,
     stage: Stage,
     pub is_cancelled: Arc<AtomicBool>,
     has_focus: bool,
@@ -438,6 +488,7 @@ impl ProgramForm {
         devices: Vec<String>,
         mut connection: Connection,
         interfaces: Vec<(String, String)>,
+        names: HashMap<String, String>,
     ) -> Self {
         let is_known = |address: &String| interfaces.iter().any(|(known, _)| known == address);
         connection.secure = connection.secure.filter(is_known);
@@ -446,10 +497,93 @@ impl ProgramForm {
             devices,
             connection,
             interfaces,
+            names,
+            search: None,
             stage: Stage::Connect(None),
             is_cancelled: Arc::default(),
             has_focus: false,
         }
+    }
+
+    /// Lists the interfaces in the local network.
+    pub fn search(&mut self, ctx: &Context, finder: Finder) {
+        let search = self.search.insert(Search {
+            finder,
+            news: None,
+            found: Vec::new(),
+        });
+        search.start(ctx);
+    }
+
+    /// Uses this interface, with KNX IP Secure if it needs that.
+    fn choose(&mut self, found: &FoundInterface) {
+        let connection = &mut self.connection;
+        connection.host = found.address.ip().to_string();
+        connection.port = found.address.port().to_string();
+        let address = &found.individual_address;
+        let has_keys = self.interfaces.iter().any(|(known, _)| known == address);
+        let is_secure = has_keys && found.needs_secure == Some(true);
+        connection.secure = is_secure.then(|| address.clone());
+    }
+
+    fn show_found(&mut self, ui: &mut Ui, t: &Texts) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let has_ended = search.update();
+        let is_running = search.news.is_some();
+        let found = search.found.clone();
+        // With several, only the user knows which one it is.
+        if has_ended
+            && self.connection.host.trim().is_empty()
+            && let [only] = &found[..]
+        {
+            self.choose(only);
+        }
+
+        ui.horizontal(|ui| {
+            ui.strong(t.found_interfaces);
+            if is_running {
+                ui.spinner();
+            } else if ui.small_button(t.search_again).clicked()
+                && let Some(search) = &mut self.search
+            {
+                search.start(ui.ctx());
+            }
+        });
+        for interface in &found {
+            let address = &interface.individual_address;
+            let own_name = format!("{address} {}", interface.name);
+            let label = self.names.get(address).unwrap_or(&own_name);
+            let is_chosen = self.connection.host.trim() == interface.address.ip().to_string()
+                && self.connection.port.trim() == interface.address.port().to_string();
+            let response = ui.selectable_label(is_chosen, label);
+            let mut details = vec![interface.address.ip().to_string()];
+            if *label != own_name && !interface.name.is_empty() {
+                details.insert(0, interface.name.clone());
+            }
+            let needs_secure = interface.needs_secure == Some(true);
+            if needs_secure {
+                details.push(t.ip_secure.to_owned());
+            }
+            ui.indent(("details", interface.address), |ui| {
+                ui.label(RichText::new(details.join(", ")).small().weak());
+                let has_keys = self.interfaces.iter().any(|(known, _)| known == address);
+                if needs_secure && !has_keys {
+                    ui.colored_label(ui.visuals().warn_fg_color, t.no_keys);
+                }
+            });
+            if response.clicked() {
+                self.choose(interface);
+            }
+        }
+        if found.is_empty() && !is_running {
+            ui.label(t.none_found);
+            if cfg!(target_os = "macos") {
+                ui.weak(t.local_network);
+            }
+        }
+        ui.add_space(8.0);
     }
 
     pub fn is_checking(&self) -> bool {
@@ -500,6 +634,7 @@ impl ProgramForm {
     ) -> Option<Answer> {
         ui.label(t.connect_note);
         ui.add_space(8.0);
+        self.show_found(ui, t);
         let mut enter = false;
         let connection = &mut self.connection;
         Grid::new("connection")

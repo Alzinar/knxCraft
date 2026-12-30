@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui::ViewportBuilder;
 use knx_app::App;
@@ -36,6 +37,10 @@ fn main() -> eframe::Result {
         Box::new(|context| {
             let mut app = App::restored(context.storage);
             app.use_window(&context.egui_ctx);
+            app.find_interfaces_with(Arc::new(|report| {
+                // Without a network, the list stays empty.
+                let _ = knx_ip::search(report);
+            }));
             if let Some(project) = project {
                 app.open_project(&context.egui_ctx, project, None);
             }

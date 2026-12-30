@@ -2,7 +2,7 @@
 //! symbols on some systems.
 
 use eframe::egui;
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::program::Status;
 
@@ -40,114 +40,129 @@ impl Icon {
     }
 }
 
-/// White on a tile with the color of the kind. So it looks right on every
-/// background.
-pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon) {
+/// Outlines in the color of the kind. On a colored background, `plain` replaces
+/// that color.
+pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, plain: Option<Color32>) {
+    let painter = ui.painter();
     let size = rect.width();
-    let at = |x: f32, y: f32| rect.min + vec2(x * size, y * size);
-    let fill = icon.color();
-    let area = |points: Vec<Pos2>, color| {
-        painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+    let at = |(x, y): (f32, f32)| rect.min + vec2(x * size, y * size);
+    let color = plain.unwrap_or_else(|| readable(ui, icon.color()));
+    let line = Stroke::new((0.075 * size).max(1.2), color);
+    let open = |points: &[(f32, f32)]| {
+        let points = points.iter().copied().map(at).collect();
+        painter.add(Shape::line(points, line));
     };
-    let block = |x0: f32, y0: f32, x1: f32, y1: f32, color| {
-        painter.rect_filled(
-            Rect::from_min_max(at(x0, y0), at(x1, y1)),
-            0.06 * size,
-            color,
-        );
+    let closed = |points: &[(f32, f32)]| {
+        let points = points.iter().copied().map(at).collect();
+        painter.add(Shape::closed_line(points, line));
     };
-    if icon == Icon::Folder {
-        let back = Color32::from_rgb(0x23, 0x82, 0xD6);
-        block(0.04, 0.14, 0.46, 0.5, back);
-        block(0.04, 0.22, 0.96, 0.6, back);
-        painter.rect_filled(
-            Rect::from_min_max(at(0.04, 0.32), at(0.96, 0.88)),
-            0.1 * size,
-            fill,
-        );
-        return;
-    }
-    painter.rect_filled(rect, 0.24 * size, fill);
-    let white = Color32::WHITE;
-    let line = Stroke::new((0.08 * size).max(1.0), white);
+    let block = |from: (f32, f32), to: (f32, f32), corner: f32| {
+        let area = Rect::from_min_max(at(from), at(to));
+        painter.rect_stroke(area, corner * size, line, StrokeKind::Middle);
+    };
+    let circle = |center: (f32, f32), radius: f32| {
+        painter.circle_stroke(at(center), radius * size, line);
+    };
     match icon {
         Icon::Building => {
-            area(vec![at(0.5, 0.18), at(0.86, 0.5), at(0.14, 0.5)], white);
-            block(0.25, 0.48, 0.75, 0.82, white);
-            block(0.43, 0.58, 0.57, 0.82, fill);
+            open(&[(0.06, 0.5), (0.5, 0.1), (0.94, 0.5)]);
+            open(&[(0.19, 0.4), (0.19, 0.9), (0.81, 0.9), (0.81, 0.4)]);
+            open(&[(0.4, 0.9), (0.4, 0.62), (0.6, 0.62), (0.6, 0.9)]);
         }
+        // Two storeys, one above the other.
         Icon::Floor => {
-            for top in [0.24, 0.45, 0.66] {
-                block(0.2, top, 0.8, top + 0.12, white);
-            }
+            closed(&[(0.5, 0.14), (0.94, 0.37), (0.5, 0.6), (0.06, 0.37)]);
+            open(&[(0.06, 0.62), (0.5, 0.85), (0.94, 0.62)]);
         }
+        // A door.
         Icon::Room => {
-            block(0.29, 0.16, 0.71, 0.84, white);
-            painter.circle_filled(at(0.61, 0.51), 0.06 * size, fill);
+            open(&[(0.24, 0.9), (0.24, 0.1), (0.76, 0.1), (0.76, 0.9)]);
+            open(&[(0.08, 0.9), (0.92, 0.9)]);
+            painter.circle_filled(at((0.61, 0.52)), 0.06 * size, color);
         }
         Icon::Line => {
-            painter.line_segment([at(0.5, 0.35), at(0.5, 0.52)], line);
-            painter.line_segment([at(0.27, 0.52), at(0.73, 0.52)], line);
-            painter.line_segment([at(0.27, 0.52), at(0.27, 0.7)], line);
-            painter.line_segment([at(0.73, 0.52), at(0.73, 0.7)], line);
-            block(0.37, 0.16, 0.63, 0.38, white);
-            block(0.15, 0.62, 0.39, 0.83, white);
-            block(0.61, 0.62, 0.85, 0.83, white);
+            block((0.35, 0.1), (0.65, 0.36), 0.06);
+            block((0.07, 0.64), (0.37, 0.9), 0.06);
+            block((0.63, 0.64), (0.93, 0.9), 0.06);
+            open(&[(0.5, 0.36), (0.5, 0.5)]);
+            open(&[(0.22, 0.64), (0.22, 0.5), (0.78, 0.5), (0.78, 0.64)]);
         }
+        // A push button.
         Icon::Device => {
-            block(0.2, 0.2, 0.8, 0.8, white);
-            let green = Color32::from_rgb(0x34, 0xC7, 0x59);
-            painter.circle_filled(at(0.65, 0.35), 0.08 * size, green);
-            painter.circle_stroke(at(0.47, 0.55), 0.14 * size, Stroke::new(line.width, fill));
+            block((0.1, 0.1), (0.9, 0.9), 0.16);
+            circle((0.5, 0.5), 0.18);
         }
+        Icon::Folder => closed(&[
+            (0.06, 0.18),
+            (0.36, 0.18),
+            (0.47, 0.31),
+            (0.94, 0.31),
+            (0.94, 0.84),
+            (0.06, 0.84),
+        ]),
         Icon::Group => {
-            painter.line_segment([at(0.3, 0.5), at(0.72, 0.28)], line);
-            painter.line_segment([at(0.3, 0.5), at(0.72, 0.72)], line);
-            painter.circle_filled(at(0.28, 0.5), 0.13 * size, white);
-            painter.circle_filled(at(0.72, 0.28), 0.12 * size, white);
-            painter.circle_filled(at(0.72, 0.72), 0.12 * size, white);
+            open(&[(0.36, 0.43), (0.65, 0.28)]);
+            open(&[(0.36, 0.57), (0.65, 0.72)]);
+            circle((0.23, 0.5), 0.14);
+            circle((0.78, 0.22), 0.14);
+            circle((0.78, 0.78), 0.14);
         }
-        Icon::Folder => {}
+    }
+}
+
+/// Lighter on a dark background.
+fn readable(ui: &Ui, color: Color32) -> Color32 {
+    if ui.visuals().dark_mode {
+        color.lerp_to_gamma(Color32::WHITE, 0.25)
+    } else {
+        color
     }
 }
 
 /// Small enough for the end of a row. `time` moves the one for programming.
-pub fn paint_status(painter: &Painter, rect: Rect, status: Status, time: f64) {
-    let (center, radius) = (rect.center(), rect.width() / 2.0);
-    let white = Color32::WHITE;
-    // A rim keeps it visible on a selected row.
-    let disc = |color| {
-        painter.circle(center, radius, color, Stroke::new(1.0, white));
-    };
-    let line = Stroke::new(1.5, white);
+pub fn paint_status(ui: &Ui, rect: Rect, status: Status, plain: Option<Color32>, time: f64) {
+    let painter = ui.painter();
+    let line_width = 1.3;
+    let (center, radius) = (rect.center(), (rect.width() - line_width) / 2.0);
+    let color = plain.unwrap_or_else(|| {
+        let color = match status {
+            Status::Changed => Color32::from_rgb(0xE8, 0x7A, 0x00),
+            Status::Queued => Color32::from_rgb(0x7A, 0x83, 0x91),
+            Status::Programming => Color32::from_rgb(0x0A, 0x7A, 0xFF),
+            Status::Interrupted => Color32::from_rgb(0xE0, 0x35, 0x2B),
+        };
+        readable(ui, color)
+    });
+    let line = Stroke::new(line_width, color);
     let at = |x: f32, y: f32| center + vec2(x, y) * radius;
+    if status != Status::Programming {
+        painter.circle_stroke(center, radius, line);
+    }
     match status {
         // An arrow down into the device.
         Status::Changed => {
-            disc(Color32::from_rgb(0xF5, 0x8B, 0x00));
-            painter.line_segment([at(0.0, -0.55), at(0.0, 0.1)], line);
-            let tip = vec![at(-0.45, 0.02), at(0.45, 0.02), at(0.0, 0.58)];
-            painter.add(Shape::convex_polygon(tip, white, Stroke::NONE));
+            painter.line_segment([at(0.0, -0.52), at(0.0, 0.48)], line);
+            let tip = vec![at(-0.4, 0.1), at(0.0, 0.5), at(0.4, 0.1)];
+            painter.add(Shape::line(tip, line));
         }
         // A clock.
         Status::Queued => {
-            disc(Color32::from_rgb(0x7A, 0x83, 0x91));
-            painter.line_segment([at(0.0, -0.55), at(0.0, 0.05)], line);
-            painter.line_segment([at(0.0, 0.05), at(0.4, 0.25)], line);
+            let hands = vec![at(0.0, -0.55), at(0.0, 0.05), at(0.4, 0.28)];
+            painter.add(Shape::line(hands, line));
         }
+        // A ring with a gap that turns.
         Status::Programming => {
-            disc(Color32::from_rgb(0x0A, 0x7A, 0xFF));
             let start = time as f32 * 5.0;
-            let points = (0..=12).map(|step| {
-                let angle = start + step as f32 * 0.36;
-                at(0.52 * angle.cos(), 0.52 * angle.sin())
+            let points = (0..=20).map(|step| {
+                let angle = start + step as f32 * 0.24;
+                at(angle.cos(), angle.sin())
             });
             painter.add(Shape::line(points.collect(), line));
+            painter.circle_filled(center, 0.25 * radius, color);
         }
         Status::Interrupted => {
-            disc(Color32::from_rgb(0xE0, 0x35, 0x2B));
             painter.line_segment([at(0.0, -0.55), at(0.0, 0.12)], line);
-            painter.circle_filled(at(0.0, 0.48), 0.9, white);
+            painter.circle_filled(at(0.0, 0.48), 0.9, color);
         }
     }
 }

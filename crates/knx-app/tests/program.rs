@@ -5,16 +5,18 @@ mod common;
 mod window;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{LOADED_MEMORY, START, button, project_archive, serve, serve_cut};
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use knx_app::{App, Language};
+use knx_ip::{FoundInterface, search_at};
 use knx_project::ProjectFile;
 use knx_sim::{LOADING, Shared, lock};
 use window::{
-    File, click, count, enter, fill, marks, open, press, right_click, start, wait_for,
+    File, click, count, enter, field, fill, marks, open, press, right_click, start, wait_for,
     wait_until_idle,
 };
 
@@ -198,4 +200,69 @@ fn asks_again_without_a_connection() {
     wait_for(&mut app, "Connect and check");
     click(&mut app, "Cancel");
     assert_eq!(marks(&app, CHANGED), 3);
+}
+
+/// Opens the dialog and waits until the search has ended.
+fn search(app: &mut Harness<App>) {
+    right_click(app, BUTTON);
+    click(app, "Program…");
+    wait_for(app, "Search again");
+}
+
+#[test]
+fn finds_the_interface() {
+    let file = File::with("search", &project_archive());
+    let simulator = button();
+    let mut app = changed(&file);
+    let interface = serve(&simulator);
+    app.state_mut()
+        .find_interfaces_with(Arc::new(move |report| {
+            search_at(interface, Duration::from_millis(300), report).unwrap();
+        }));
+    search(&mut app);
+    assert_eq!(count(&app, "15.15.250 KnxCraft Simulator"), 1);
+    // It is the only one, so it is chosen already.
+    click(&mut app, "Connect and check");
+    wait_until_idle(&mut app);
+    assert_eq!(count(&app, "1 byte of the memory changes"), 1);
+}
+
+#[test]
+fn lets_the_user_choose_between_interfaces() {
+    let found = |last: u8, individual: &str, needs_secure| FoundInterface {
+        address: format!("192.0.2.{last}:3671").parse().unwrap(),
+        individual_address: individual.into(),
+        name: format!("Model {last}"),
+        needs_secure,
+    };
+    let interfaces = [
+        found(1, "1.1.6", Some(false)),
+        found(2, "1.1.7", Some(true)),
+    ];
+    let file = File::with("choice", &project_archive());
+    let mut app = changed(&file);
+    app.state_mut()
+        .find_interfaces_with(Arc::new(move |report| report(&interfaces)));
+    search(&mut app);
+    let host = |app: &Harness<App>| field(app, "KNX IP interface").value();
+    assert_eq!(host(&app).unwrap_or_default(), "");
+    // One has a name in the project, the other one only its own.
+    assert_eq!(count(&app, "Model 1, 192.0.2.1"), 1);
+    assert_eq!(count(&app, "192.0.2.2, KNX IP Secure"), 1);
+    assert_eq!(
+        count(&app, "The project has no keys for this interface."),
+        1
+    );
+    click(&mut app, "1.1.7 Model 2");
+    assert_eq!(host(&app).as_deref(), Some("192.0.2.2"));
+}
+
+#[test]
+fn says_that_no_interface_was_found() {
+    let file = File::with("none", &project_archive());
+    let mut app = changed(&file);
+    app.state_mut().find_interfaces_with(Arc::new(|_| {}));
+    search(&mut app);
+    let text = "No interface was found. You can enter the address below.";
+    assert_eq!(count(&app, text), 1);
 }

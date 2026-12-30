@@ -453,7 +453,7 @@ pub fn new_entries(
 fn header(ui: &mut Ui, icon: Icon, kind: &str, title: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::hover());
-        paint_icon(ui.painter(), rect, icon);
+        paint_icon(ui, rect, icon, None);
         ui.add(Label::new(crate::style::title(ui, title, 19.0)).truncate());
     });
     ui.weak(kind);

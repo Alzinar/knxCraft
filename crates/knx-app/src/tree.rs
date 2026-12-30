@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui::{
-    Align, EventFilter, Id, Key, Modifiers, Rect, Response, ScrollArea, Sense, TextStyle, Ui,
-    WidgetInfo, pos2, vec2,
+    Align, Color32, EventFilter, Id, Key, Modifiers, Rect, Response, ScrollArea, Sense, TextStyle,
+    Ui, WidgetInfo, pos2, vec2,
 };
 
 use crate::icons::{Icon, paint_arrow, paint_icon, paint_status};
@@ -283,6 +283,7 @@ fn show_row(ui: &Ui, t: &Texts, id: Id, rect: Rect, row: &Row, look: Look) -> (R
     } else {
         (visuals.text_color(), visuals.weak_text_color())
     };
+    let plain = (look == Look::Focused).then_some(color);
     let painter = ui.painter();
     let fill = match look {
         Look::Focused => Some(visuals.selection.bg_fill),
@@ -300,9 +301,10 @@ fn show_row(ui: &Ui, t: &Texts, id: Id, rect: Rect, row: &Row, look: Look) -> (R
     }
     let center = pos2(arrow.right() + ICON / 2.0, rect.center().y);
     paint_icon(
-        painter,
+        ui,
         Rect::from_center_size(center, vec2(ICON, ICON)),
         node.icon,
+        plain,
     );
 
     let mut right = rect.right() - MARGIN - 6.0;
@@ -310,7 +312,7 @@ fn show_row(ui: &Ui, t: &Texts, id: Id, rect: Rect, row: &Row, look: Look) -> (R
         let center = pos2(right - STATUS / 2.0, rect.center().y);
         let place = Rect::from_center_size(center, vec2(STATUS, STATUS));
         right = place.left() - 5.0;
-        show_status(ui, t, id.with("status"), place, node, status);
+        show_status(ui, t, id.with("status"), place, node, status, plain);
     }
 
     let start = arrow.right() + ICON + 6.0;
@@ -334,12 +336,20 @@ fn show_row(ui: &Ui, t: &Texts, id: Id, rect: Rect, row: &Row, look: Look) -> (R
     (response, on_arrow)
 }
 
-fn show_status(ui: &Ui, t: &Texts, id: Id, place: Rect, node: &Node, status: Status) {
+fn show_status(
+    ui: &Ui,
+    t: &Texts,
+    id: Id,
+    place: Rect,
+    node: &Node,
+    status: Status,
+    plain: Option<Color32>,
+) {
     let time = ui.input(|input| input.time);
     if status == Status::Programming {
         ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
-    paint_status(ui.painter(), place, status, time);
+    paint_status(ui, place, status, plain, time);
     let text = t.status(status);
     let response = ui.interact(place.expand(3.0), id, Sense::hover());
     response

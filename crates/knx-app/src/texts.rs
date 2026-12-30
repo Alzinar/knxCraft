@@ -208,6 +208,11 @@ texts! {
     program_all: "Alle programmieren…", "Program all…";
     program_title: "Geräte programmieren", "Program devices";
     connect_note: "KnxCraft liest zuerst die Geräte und zeigt, was sich ändert. Geschrieben wird erst, wenn du zustimmst.", "KnxCraft first reads the devices and shows what will change. Nothing is written before you agree.";
+    found_interfaces: "Schnittstellen in deinem Netzwerk", "Interfaces in your network";
+    search_again: "Erneut suchen", "Search again";
+    none_found: "Es wurde keine Schnittstelle gefunden. Du kannst die Adresse unten eingeben.", "No interface was found. You can enter the address below.";
+    local_network: "Erlaube KnxCraft den Zugriff in den Systemeinstellungen unter „Datenschutz & Sicherheit“ > „Lokales Netzwerk“, falls er dort ausgeschaltet ist.", "If it is turned off, allow KnxCraft in System Settings under Privacy & Security > Local Network.";
+    no_keys: "Das Projekt enthält keine Schlüssel für diese Schnittstelle.", "The project has no keys for this interface.";
     interface: "KNX-IP-Schnittstelle", "KNX IP interface";
     port: "Port", "Port";
     ip_secure: "KNX IP Secure", "KNX IP Secure";

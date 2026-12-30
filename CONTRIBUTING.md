@@ -37,7 +37,7 @@ then, and do not add a special case for one device.
 
 Every crate has its own folder in `crates/`. `knx-project` holds the project data
 and its editing rules, without user interface or network. `knx-app` is the graphical app, which also programs devices. `knx-report` writes the device
-settings as an HTML page. `knx-ip` talks to devices through a KNXnet/IP interface,
+settings as an HTML page. `knx-ip` finds KNXnet/IP interfaces and talks to devices through them,
 also with KNX IP Secure, and `knx-load` writes settings to them. `knx-sim` is a
 simulated interface with one device, for tests and for recording what ETS sends.
 `knx-mcp` is the MCP server; see [docs/mcp-server.md](docs/mcp-server.md). Before a pull request, run

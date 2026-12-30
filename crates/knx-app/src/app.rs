@@ -24,7 +24,7 @@ use crate::editor::{Editor, Output, new_entries};
 use crate::forms::{Answer, NewForm, Picker};
 use crate::icons::{Icon, paint_choice, paint_icon};
 use crate::model::{Model, Selection, fingerprint};
-use crate::program::{self, Connection, ProgramForm, Status};
+use crate::program::{self, Connection, Finder, ProgramForm, Status};
 use crate::style;
 use crate::texts::{Language, Texts};
 use crate::tree::{Node, Tree};
@@ -190,6 +190,8 @@ pub struct App {
     done: Receiver<Done>,
     sender: Sender<Done>,
     connection: Connection,
+    /// Without it, the user has to type the address of the interface.
+    finder: Option<Finder>,
     running: Option<Running>,
     /// What the thread for the bus reports, with the number of its run.
     events: Receiver<(u64, program::Event)>,
@@ -223,6 +225,7 @@ impl App {
             done,
             sender,
             connection: Connection::restored(""),
+            finder: None,
             running: None,
             events,
             events_sender,
@@ -242,6 +245,11 @@ impl App {
         {
             self.native_menu = Some(crate::mac::NativeMenu::new(ctx));
         }
+    }
+
+    /// Offers the interfaces that this finds when devices are programmed.
+    pub fn find_interfaces_with(&mut self, finder: Finder) {
+        self.finder = Some(finder);
     }
 
     /// Then the window has neither a menu nor a title bar of its own.
@@ -535,7 +543,7 @@ impl App {
             Command::Delete(Selection::Group(id)) => self.edit(ctx, Edit::DeleteGroup(id)),
             Command::Delete(Selection::Range(id)) => self.edit(ctx, Edit::DeleteRange(id)),
             Command::Delete(_) => {}
-            Command::Program(ids) => self.ask_for_programming(&ids),
+            Command::Program(ids) => self.ask_for_programming(ctx, &ids),
             Command::LinkObject { device, object } => {
                 let model = self.open.as_ref().map(|open| &open.model);
                 let picker = model.and_then(|model| Picker::groups(model, &device, &object, t));
@@ -1402,6 +1410,6 @@ fn icon_button(ui: &mut Ui, icon: Icon, name: &str, is_selected: bool) -> bool {
         let fill = style::inactive_selection(visuals);
         paint_choice(ui.painter(), rect, fill, egui::Stroke::NONE);
     }
-    paint_icon(ui.painter(), rect.shrink(5.0), icon);
+    paint_icon(ui, rect.shrink(5.0), icon, None);
     response.on_hover_text(name).clicked()
 }

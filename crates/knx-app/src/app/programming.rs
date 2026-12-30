@@ -161,7 +161,7 @@ impl App {
     }
 
     /// Asks how to reach the bus. After that, the devices are checked.
-    pub(super) fn ask_for_programming(&mut self, ids: &[String]) {
+    pub(super) fn ask_for_programming(&mut self, ctx: &Context, ids: &[String]) {
         let Some(open) = &self.open else { return };
         if self.running.is_some() {
             return;
@@ -179,7 +179,17 @@ impl App {
             tunnels.is_ok_and(|tunnels| !tunnels.is_empty())
         });
         let interfaces = interfaces.map(|device| (device.address.clone(), device_label(device)));
-        let form = ProgramForm::new(ids, self.connection.clone(), interfaces.collect());
+        let names = open.model.devices.iter();
+        let names = names.map(|device| (device.address.clone(), device_label(device)));
+        let mut form = ProgramForm::new(
+            ids,
+            self.connection.clone(),
+            interfaces.collect(),
+            names.collect(),
+        );
+        if let Some(finder) = &self.finder {
+            form.search(ctx, Arc::clone(finder));
+        }
         self.dialog = Some(Dialog::Program(Box::new(form)));
     }
 
