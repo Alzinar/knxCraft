@@ -11,7 +11,7 @@ use egui_kittest::kittest::Queryable;
 use knx_app::{App, Language};
 use knx_project::{Device, Group, GroupAddressStyle, ProjectFile};
 use window::{
-    File, click, count, enter, field, marks, open, press, right_click, start, wait_for,
+    File, click, count, enter, field, fill, marks, open, press, right_click, start, wait_for,
     wait_until_idle,
 };
 
@@ -413,4 +413,45 @@ fn marks_changed_devices_in_every_tree() {
 
     press(&mut app, Modifiers::COMMAND, Key::Z);
     assert_eq!(marks(&app, status), 0);
+}
+
+#[test]
+fn changes_the_properties_of_devices_and_rooms() {
+    let file = demo("properties", false);
+    let mut app = start(Language::English);
+    open_kitchen(&mut app, &file);
+    click(&mut app, "Properties");
+    enter(&mut app, "Name", "Dimmer");
+    // The trees and the heading show the new name.
+    assert!(count(&app, "1.1.10 Dimmer") > 1);
+    fill(&mut app, "Comment", "Line 1");
+    app.key_press(Key::Enter);
+    app.run_ok();
+    field(&app, "Comment").type_text("Line 2");
+    app.run_ok();
+    field(&app, "Description").focus();
+    wait_until_idle(&mut app);
+    // None of this is in the memory of the device.
+    assert_eq!(marks(&app, "Changed, programming needed"), 0);
+
+    click(&mut app, "Küche");
+    enter(&mut app, "Name", "Wohnküche");
+    enter(&mut app, "Number", "0.2");
+    click(&mut app, "1.1.10 Dimmer");
+    let location = app.query_all_by_label_contains("Wohnküche").count();
+    assert!(location > 1);
+
+    let project = saved(&mut app, "properties-saved");
+    let id = project.device_id("1.1.10").unwrap();
+    let device = project.device(&id, "en-US").unwrap();
+    assert_eq!(device.name, "Dimmer");
+    assert_eq!(device.location.last().unwrap(), "Wohnküche");
+    let comment = project.device_details(&id).unwrap().comment;
+    assert_eq!(comment, "Line 1\nLine 2");
+
+    for _ in 0..4 {
+        press(&mut app, Modifiers::COMMAND, Key::Z);
+    }
+    assert!(count(&app, "1.1.10 Aktor Küche") > 1);
+    assert!(!app.state().is_busy());
 }

@@ -3,7 +3,9 @@
 //! An edit works on a copy of the project, so that it can run in the
 //! background and be dropped if the user does not agree to its effects.
 
-use knx_project::{DatapointType, Error, GroupAddress, GroupAddressStyle, ProjectFile, Step};
+use knx_project::{
+    DatapointType, Error, GroupAddress, GroupAddressStyle, ProjectFile, Property, Step,
+};
 
 use crate::model::{Model, Selection, device_label, join};
 
@@ -15,13 +17,10 @@ pub enum Edit {
         parameter: String,
         value: String,
     },
-    Rename {
+    SetProperty {
         id: String,
-        name: String,
-    },
-    Describe {
-        id: String,
-        text: String,
+        property: Property,
+        value: String,
     },
     SetAddress {
         id: String,
@@ -114,8 +113,16 @@ impl Edit {
                     }));
                 }
             }
-            Self::Rename { id, name } => file.groups_mut().rename(id, name.trim())?,
-            Self::Describe { id, text } => file.groups_mut().set_description(id, text.trim())?,
+            Self::SetProperty {
+                id,
+                property,
+                value,
+            } => {
+                file.set_property(id, *property, value.trim())?;
+                if model.device(id).is_some() {
+                    devices.push(id.clone());
+                }
+            }
             Self::SetAddress { id, address } => {
                 let address = GroupAddress::parse(address.trim(), model.style)?;
                 file.groups_mut().set_address(id, address)?;

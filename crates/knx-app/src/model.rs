@@ -83,7 +83,35 @@ impl Model {
                 }
             }
         }
-        Self::new(file, devices)
+        let mut model = Self::new(file, devices)?;
+        model.update_locations();
+        Ok(model)
+    }
+
+    /// Devices know the names of the rooms and so on that they are in.
+    fn update_locations(&mut self) {
+        fn walk<'a>(
+            places: &'a [Place],
+            path: &mut Vec<&'a str>,
+            found: &mut Vec<(&'a str, Vec<String>)>,
+        ) {
+            for place in places {
+                path.push(&place.name);
+                let names = || path.iter().map(|name| (*name).to_owned()).collect();
+                found.extend(place.devices.iter().map(|id| (id.as_str(), names())));
+                walk(&place.places, path, found);
+                path.pop();
+            }
+        }
+        let mut found = Vec::new();
+        walk(&self.buildings, &mut Vec::new(), &mut found);
+        for (id, location) in found {
+            if let Some(index) = self.device_index.get(id)
+                && self.devices[*index].location != location
+            {
+                Arc::make_mut(&mut self.devices[*index]).location = location;
+            }
+        }
     }
 
     fn new(file: &ProjectFile, devices: Vec<Arc<Device>>) -> Result<Self, Error> {

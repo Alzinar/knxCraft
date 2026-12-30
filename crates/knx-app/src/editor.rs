@@ -5,7 +5,7 @@ use egui::{Align, Button, Frame, Grid, Id, Label, Layout, Panel, RichText, Scrol
 use egui_extras::{Column, TableBuilder};
 use knx_project::{
     Device, DeviceDetails, Flags, GroupAddress, GroupAddressStyle, GroupDetails, GroupObject,
-    Loaded, Parameter, Place, PlaceKind, ProjectFile,
+    Loaded, Parameter, Place, PlaceKind, ProjectFile, Property,
 };
 
 use crate::app::Command;
@@ -125,7 +125,7 @@ impl Editor {
             (Selection::Device(id), Details::Device(_, details, _)) => {
                 let device = model.device(id)?;
                 header(ui, Icon::Device, t.device, &device_label(device));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.tab, Tab::Parameters, t.parameters);
                     ui.selectable_value(&mut self.tab, Tab::Objects, t.objects);
                     ui.selectable_value(&mut self.tab, Tab::Properties, t.properties);
@@ -135,9 +135,9 @@ impl Editor {
                     Tab::Parameters => self.parameters(ui, t, device, out),
                     Tab::Objects => objects(ui, t, model, device, out),
                     Tab::Properties => {
-                        ScrollArea::vertical()
-                            .auto_shrink(false)
-                            .show(ui, |ui| device_properties(ui, t, device, details));
+                        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                            device_properties(ui, t, fields, device, details, out);
+                        });
                     }
                 }
             }
@@ -158,7 +158,14 @@ impl Editor {
                         address,
                     };
                     edit_fact(ui, fields, id, t.address, &address, make, check, out);
-                    names(ui, t, fields, id, &group.name, &details.description, out);
+                    let mut texts = Properties { fields, id, out };
+                    texts.text(ui, t.name, &group.name, Property::Name);
+                    texts.text(
+                        ui,
+                        t.description,
+                        &details.description,
+                        Property::Description,
+                    );
                     let types = group.datapoint_type.as_deref().unwrap_or_default();
                     let types = datapoint_types(types);
                     let make = |datapoint_type| Edit::SetType {
@@ -170,7 +177,8 @@ impl Editor {
                         error.map(|error| t.error(&error, None))
                     };
                     edit_fact(ui, fields, id, t.datapoint_type, &types, make, check, out);
-                    group_facts(ui, t, details, true);
+                    let texts = Properties { fields, id, out };
+                    group_facts(ui, t, texts, details, true);
                 });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -196,8 +204,15 @@ impl Editor {
                 header(ui, Icon::Folder, kind, &title);
                 facts(ui, |ui| {
                     fact(ui, t.address, &address);
-                    names(ui, t, fields, id, &range.name, &details.description, out);
-                    group_facts(ui, t, details, false);
+                    let mut texts = Properties { fields, id, out };
+                    texts.text(ui, t.name, &range.name, Property::Name);
+                    texts.text(
+                        ui,
+                        t.description,
+                        &details.description,
+                        Property::Description,
+                    );
+                    group_facts(ui, t, texts, details, false);
                 });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -235,7 +250,7 @@ impl Editor {
                     &mut out.selection,
                 );
             }
-            (Selection::Place(id), _) => place(ui, t, model, model.place(id)?, &mut out.selection),
+            (Selection::Place(id), _) => place(ui, t, fields, model, model.place(id)?, out),
             _ => {
                 header(ui, Icon::Building, t.project, file.name());
                 facts(ui, |ui| {
@@ -406,7 +421,7 @@ fn parameter_field(
                 })
             };
             let current = parameter.input_text();
-            fields.text(ui, &key, label, &current, width, make, check)
+            fields.text(ui, &key, label, &current, (width, 1), make, check)
         };
         if !unit.is_empty() {
             ui.label(unit);
@@ -492,41 +507,53 @@ fn edit_fact(
     let label = ui.label(name).id;
     let key = format!("{id}/{name}");
     ui.vertical(|ui| {
-        let edit = fields.text(ui, &key, label, value, 340.0, make, check);
+        let edit = fields.text(ui, &key, label, value, (340.0, 1), make, check);
         out.edits.extend(edit);
     });
     ui.end_row();
 }
 
-/// Name and description of a group address, or of a main or middle group.
-fn names(
-    ui: &mut Ui,
-    t: &Texts,
-    fields: &mut Fields,
-    id: &str,
-    name: &str,
-    description: &str,
-    out: &mut Output,
-) {
-    let rename = |name| Edit::Rename {
-        id: id.to_owned(),
-        name,
-    };
-    edit_fact(ui, fields, id, t.name, name, rename, |_| None, out);
-    let describe = |text| Edit::Describe {
-        id: id.to_owned(),
-        text,
-    };
-    edit_fact(
-        ui,
-        fields,
-        id,
-        t.description,
-        description,
-        describe,
-        |_| None,
-        out,
-    );
+/// Shows the properties of an entry that the user can change.
+struct Properties<'a> {
+    fields: &'a mut Fields,
+    id: &'a str,
+    out: &'a mut Output,
+}
+
+impl Properties<'_> {
+    fn make(&self, property: Property) -> impl Fn(String) -> Edit + use<> {
+        let id = self.id.to_owned();
+        move |value| Edit::SetProperty {
+            id: id.clone(),
+            property,
+            value,
+        }
+    }
+
+    fn text(&mut self, ui: &mut Ui, name: &str, value: &str, property: Property) {
+        let has_lines = matches!(property, Property::Comment | Property::InstallationHints);
+        let size = (340.0, if has_lines { 3 } else { 1 });
+        let label = ui.label(name).id;
+        let key = format!("{}/{property:?}", self.id);
+        let make = self.make(property);
+        ui.vertical(|ui| {
+            let edit = self
+                .fields
+                .text(ui, &key, label, value, size, make, |_| None);
+            self.out.edits.extend(edit);
+        });
+        ui.end_row();
+    }
+
+    fn flag(&mut self, ui: &mut Ui, name: &str, value: bool, property: Property) {
+        let label = ui.label(name).id;
+        let key = format!("{}/{property:?}", self.id);
+        let edit = self
+            .fields
+            .check_box(ui, &key, label, value, self.make(property));
+        self.out.edits.extend(edit);
+        ui.end_row();
+    }
 }
 
 /// What the user can do with a link.
@@ -550,11 +577,17 @@ fn yes_no(t: &Texts, value: bool) -> &'static str {
     if value { t.yes } else { t.no }
 }
 
-fn group_facts(ui: &mut Ui, t: &Texts, details: &GroupDetails, is_address: bool) {
+fn group_facts(
+    ui: &mut Ui,
+    t: &Texts,
+    mut properties: Properties,
+    details: &GroupDetails,
+    is_address: bool,
+) {
     if is_address {
-        fact(ui, t.central, yes_no(t, details.central));
+        properties.flag(ui, t.central, details.central, Property::Central);
     }
-    fact(ui, t.unfiltered, yes_no(t, details.unfiltered));
+    properties.flag(ui, t.unfiltered, details.unfiltered, Property::Unfiltered);
     let security = match details.security.as_deref() {
         None | Some("Auto") => t.automatic,
         Some("On") => t.on,
@@ -562,10 +595,17 @@ fn group_facts(ui: &mut Ui, t: &Texts, details: &GroupDetails, is_address: bool)
         Some(other) => other,
     };
     fact(ui, t.security, security);
-    fact(ui, t.comment, &details.comment);
+    properties.text(ui, t.comment, &details.comment, Property::Comment);
 }
 
-fn device_properties(ui: &mut Ui, t: &Texts, device: &Device, details: &DeviceDetails) {
+fn device_properties(
+    ui: &mut Ui,
+    t: &Texts,
+    fields: &mut Fields,
+    device: &Device,
+    details: &DeviceDetails,
+    out: &mut Output,
+) {
     // The high half of the version is the main version, as in ETS.
     let version = device
         .application_version
@@ -585,12 +625,20 @@ fn device_properties(ui: &mut Ui, t: &Texts, device: &Device, details: &DeviceDe
     };
     let time = |time: &Option<String>| time.as_deref().map(show_time).unwrap_or_default();
     facts(ui, |ui| {
+        let id = &device.id;
+        let mut properties = Properties { fields, id, out };
         fact(ui, t.individual_address, &device.address);
-        fact(ui, t.name, &device.name);
-        fact(ui, t.description, &device.description);
+        properties.text(ui, t.name, &device.name, Property::Name);
+        properties.text(
+            ui,
+            t.description,
+            &device.description,
+            Property::Description,
+        );
         fact(ui, t.location, &device.location.join(" › "));
-        fact(ui, t.comment, &details.comment);
-        fact(ui, t.installation_hints, &details.installation_hints);
+        properties.text(ui, t.comment, &details.comment, Property::Comment);
+        let hints = &details.installation_hints;
+        properties.text(ui, t.installation_hints, hints, Property::InstallationHints);
         fact(ui, t.manufacturer, &device.manufacturer);
         fact(ui, t.product, &device.product);
         fact(ui, t.order_number, &device.order_number);
@@ -618,7 +666,14 @@ fn show_time(stored: &str) -> String {
     join(&[date, time, if is_utc { "UTC" } else { "" }], " ")
 }
 
-fn place(ui: &mut Ui, t: &Texts, model: &Model, place: &Place, link: &mut Option<Selection>) {
+fn place(
+    ui: &mut Ui,
+    t: &Texts,
+    fields: &mut Fields,
+    model: &Model,
+    place: &Place,
+    out: &mut Output,
+) {
     let is_space = matches!(place.kind, PlaceKind::Space(_));
     let address = model.topology_address(&place.id).unwrap_or_default();
     let kind = t.place(&place.kind);
@@ -633,17 +688,19 @@ fn place(ui: &mut Ui, t: &Texts, model: &Model, place: &Place, link: &mut Option
     };
     header(ui, icon, &kind, &join(&[&address, name], " "));
     facts(ui, |ui| {
+        let id = &place.id;
+        let mut properties = Properties { fields, id, out };
         if is_space {
-            fact(ui, t.number, &place.number);
+            properties.text(ui, t.number, &place.number, Property::Number);
         } else {
             fact(ui, t.address, &address);
         }
-        fact(ui, t.name, &place.name);
-        fact(ui, t.description, &place.description);
+        properties.text(ui, t.name, &place.name, Property::Name);
+        properties.text(ui, t.description, &place.description, Property::Description);
         if place.kind == PlaceKind::Line {
             fact(ui, t.medium, medium(place.medium.as_deref()));
         }
-        fact(ui, t.comment, &place.comment);
+        properties.text(ui, t.comment, &place.comment, Property::Comment);
     });
     ui.add_space(12.0);
     let places = place.places.iter().map(|child| Entry {
@@ -665,7 +722,7 @@ fn place(ui: &mut Ui, t: &Texts, model: &Model, place: &Place, link: &mut Option
     } else {
         ""
     };
-    list(ui, t, title, t.product, &entries, link);
+    list(ui, t, title, t.product, &entries, &mut out.selection);
 }
 
 fn medium(id: Option<&str>) -> &str {

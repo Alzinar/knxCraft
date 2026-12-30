@@ -9,7 +9,8 @@ them, and in the rest of the window everything about the selected entry. It is i
 English.
 
 You can change the settings of devices, add, change and delete group addresses, and link them to
-group objects. If a change deletes links, the app asks first. All edits can be undone. ETS does not
+group objects. You can also change names, descriptions, comments and similar properties of
+devices, buildings, rooms, lines and group addresses. If a change deletes links, the app asks first. All edits can be undone. ETS does not
 import a project that was changed outside of ETS, so keep the original file.
 
 An icon marks every device that has other settings or links in the project than in its memory,

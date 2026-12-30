@@ -90,6 +90,30 @@ pub(crate) fn plain_text(source: &str) -> String {
     out.trim().to_owned()
 }
 
+/// Text without formatting as ETS stores comments. An empty one stays empty.
+pub(crate) fn rich_text(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(r"{\rtf1\ansi\uc1\pard ");
+    for c in text.replace("\r\n", "\n").chars() {
+        match c {
+            '\\' | '{' | '}' => out.extend(['\\', c]),
+            '\n' | '\r' => out.push_str(r"\par "),
+            '\t' => out.push_str(r"\tab "),
+            ' '..='~' => out.push(c),
+            c => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    // Signed, with a character for programs without Unicode.
+                    out.push_str(&format!(r"\u{}?", *unit as i16));
+                }
+            }
+        }
+    }
+    out.push_str(r"\par}");
+    out
+}
+
 fn hide(groups: &mut [(bool, usize)]) {
     if let Some(group) = groups.last_mut() {
         group.0 = true;
@@ -98,7 +122,7 @@ fn hide(groups: &mut [(bool, usize)]) {
 
 #[cfg(test)]
 mod tests {
-    use super::plain_text;
+    use super::{plain_text, rich_text};
 
     #[test]
     fn formatting_is_removed() {
@@ -106,6 +130,23 @@ mod tests {
 \pard\f0\fs20 K\'fcche \{links\}\par Preis \u8364?\b  fett\b0\par}";
         assert_eq!(plain_text(source), "Küche {links}\nPreis € fett");
         assert_eq!(plain_text(r"{\rtf1 \u-10179?\u-8704?!}"), "😀!");
+    }
+
+    #[test]
+    fn written_text_reads_the_same() {
+        for text in [
+            "",
+            "Küche {a}\\b",
+            "1\n\n2\tx",
+            "Preis € 😀 5?",
+            "\u{a0}x 7",
+        ] {
+            assert_eq!(plain_text(&rich_text(text)), text.trim());
+        }
+        assert_eq!(
+            rich_text("ä\r\nb"),
+            r"{\rtf1\ansi\uc1\pard \u228?\par b\par}"
+        );
     }
 
     #[test]

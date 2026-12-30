@@ -17,6 +17,7 @@ mod parameters;
 mod password;
 mod products;
 mod program;
+mod properties;
 mod rtf;
 mod script;
 mod structure;
@@ -40,6 +41,7 @@ pub use links::Link;
 pub use parameters::{Effects, ParameterEdit};
 pub use products::Product;
 pub use program::Parameter;
+pub use properties::Property;
 pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind};
 pub use tables::Tables;
 

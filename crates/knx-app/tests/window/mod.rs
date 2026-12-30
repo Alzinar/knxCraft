@@ -69,8 +69,9 @@ pub fn count(app: &Harness<App>, label: &str) -> usize {
 
 /// The text field with this label. A dialog comes after what is behind it.
 pub fn field<'a>(app: &'a Harness<App>, label: &'a str) -> Node<'a> {
-    app.query_all_by_role_and_label(Role::TextInput, label)
-        .last()
+    let is_field = |role| matches!(role, Role::TextInput | Role::MultilineTextInput);
+    app.query_all_by_label(label)
+        .rfind(|node| is_field(node.accesskit_node().role()))
         .unwrap_or_else(|| panic!("{label} is missing"))
 }
 

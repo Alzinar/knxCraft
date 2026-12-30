@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Write};
 
-use knx_project::{GroupAddress, PlaceKind, ProjectFile};
+use knx_project::{Error, GroupAddress, PlaceKind, ProjectFile, Property};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -87,4 +87,57 @@ fn undoes_edits_and_makes_them_again() {
     project.go(&back).unwrap();
     let other = project.groups_mut().add_group(address, "", None).unwrap();
     assert_ne!(other, id);
+}
+
+#[test]
+fn changes_properties() {
+    let original = open(DEVICES);
+    let mut project = original.clone();
+    let (device, room) = ("P-0001-0_DI-1", "P-0001-0_BP-2");
+    for (id, property, value) in [
+        (device, Property::Name, "Aktor <1>"),
+        (device, Property::Description, "im Flur"),
+        (device, Property::Comment, "Zeile 1\nTür {2}"),
+        (device, Property::InstallationHints, "oben"),
+        (room, Property::Name, "Diele"),
+        (room, Property::Number, "0.1"),
+        ("P-0001-0_L-1", Property::Name, "Linie"),
+        ("P-0001-0_GA-1", Property::Central, "1"),
+        ("P-0001-0_GA-1", Property::Comment, "alles aus"),
+    ] {
+        project.set_property(id, property, value).unwrap();
+    }
+    // As it is after saving and opening
+    let read = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+    let changed = read.device(device, "en-US").unwrap();
+    assert_eq!(changed.name, "Aktor <1>");
+    assert_eq!(changed.description, "im Flur");
+    assert_eq!(changed.location, ["Haus", "Diele"]);
+    let details = read.device_details(device).unwrap();
+    assert_eq!(details.comment, "Zeile 1\nTür {2}");
+    assert_eq!(details.installation_hints, "oben");
+    assert_eq!(read.buildings()[0].places[0].number, "0.1");
+    assert_eq!(read.topology()[0].places[0].name, "Linie");
+    let group = read.group_details("P-0001-0_GA-1").unwrap();
+    assert!(group.central);
+    assert_eq!(group.comment, "alles aus");
+
+    // Same text, so the formatting stays.
+    let formatted = DEVICES.replace(r#"Name="Aktor Flur""#, r#"Name="x" Comment="{\rtf1 \b a}""#);
+    let mut project = open(&formatted);
+    project
+        .set_property(device, Property::Comment, "a")
+        .unwrap();
+    assert_eq!(project.groups().to_xml(), formatted);
+
+    let mut project = original.clone();
+    project
+        .set_property(device, Property::Comment, "a")
+        .unwrap();
+    project.set_property(device, Property::Comment, "").unwrap();
+    assert!(!project.groups().to_xml().contains("Comment"));
+    for (id, property) in [(device, Property::Number), ("P-0001-0_X-1", Property::Name)] {
+        let result = project.set_property(id, property, "1");
+        assert_eq!(result, Err(Error::NotFound(id.to_owned())));
+    }
 }
