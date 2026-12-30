@@ -5,7 +5,8 @@ mod window;
 
 use std::fs;
 
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::accesskit::Role;
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use knx_app::{App, Language};
@@ -57,8 +58,11 @@ fn shows_a_device_from_every_tree() {
     let file = demo("trees", false);
     let mut app = start(Language::German);
     assert_eq!(count(&app, "Es ist kein Projekt geöffnet."), 1);
+    let column = position(&app, Role::Label, "Gruppenadressen");
+    assert!(column.x > 250.0, "the column before it has shrunk");
     open(&mut app, &file);
     wait_for(&mut app, "Erdgeschoss");
+    assert_eq!(position(&app, Role::Label, "Gruppenadressen"), column);
     // The device with neither room nor line follows at the end.
     assert_eq!(count(&app, "Ohne Raum"), 1);
 
@@ -84,10 +88,16 @@ fn shows_a_device_from_every_tree() {
     click(&mut app, "1/1/11 Wohnzimmer Deckenlicht");
     let datapoint_type = field(&app, "Datenpunkttyp").value();
     assert_eq!(datapoint_type.as_deref(), Some("1.001"));
+    // The devices are on its page, not in the tree.
     app.key_press(Key::ArrowRight);
     app.run_ok();
-    app.key_press(Key::ArrowDown);
-    app.run_ok();
+    let label = "1.1.20 Aktor Wohnzimmer";
+    assert_eq!(
+        app.query_all_by_role_and_label(Role::TreeItem, label)
+            .count(),
+        0
+    );
+    click(&mut app, label);
     click(&mut app, "Kommunikationsobjekte");
     assert!(count(&app, "Kanal 2: Stehlampe") > 0);
     // Follow the link back to the group address.
@@ -287,28 +297,125 @@ fn edits_group_addresses() {
     assert_eq!(left.len(), groups.len() - 1);
 }
 
+/// The middle of the first entry with this text and role.
+fn position(app: &Harness<App>, role: Role, label: &str) -> Pos2 {
+    let mut found = app.query_all_by_role_and_label(role, label);
+    let node = found.next().unwrap_or_else(|| panic!("{label} is missing"));
+    node.rect().center()
+}
+
+/// Opens main and middle groups in the tree.
+fn expand(app: &mut Harness<App>, labels: &[&str]) {
+    for label in labels {
+        let at = position(app, Role::TreeItem, label);
+        for is_pressed in [true, false] {
+            app.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed: is_pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        app.run_ok();
+        app.key_press(Key::ArrowRight);
+        app.run_ok();
+    }
+}
+
+fn drag(app: &mut Harness<App>, from: Pos2, to: Pos2) {
+    app.drag_at(from);
+    app.run_ok();
+    app.hover_at(from + vec2(-20.0, 5.0));
+    app.run_ok();
+    app.hover_at(to);
+    app.run_ok();
+}
+
 #[test]
-fn edits_links() {
+fn links_an_object_by_dragging_it() {
     let file = demo("links", false);
     let mut app = start(Language::English);
     open_kitchen(&mut app, &file);
+    expand(&mut app, &["1 Licht", "1/1 EG"]);
+    click(&mut app, "1.1.10 Aktor Küche");
     click(&mut app, "Group objects");
-    // The first object is the one for the alarm, which has no link.
-    click(&mut app, "+");
-    enter(&mut app, "Search", "flur wand");
-    click(&mut app, "1/1/21 Flur Wandlicht");
-    wait_until_idle(&mut app);
-    let device = kitchen(&saved(&mut app, "links-1"));
+    // The page of the device has no other way to change links.
+    assert_eq!(count(&app, "+") + count(&app, "…"), 0);
+    let before = kitchen(&saved(&mut app, "links-0"));
     let linked = |device: &Device| device.objects.iter().map(|o| o.links.len()).sum::<usize>();
+    // The first object is the one for the alarm, which has no link.
+    assert!(before.objects[0].links.is_empty());
+    let object = position(&app, Role::Label, &before.objects[0].name);
+
+    // Not on a middle group
+    let folder = position(&app, Role::TreeItem, "1/1 EG");
+    drag(&mut app, object, folder);
+    app.drop_at(folder);
+    wait_until_idle(&mut app);
+    assert_eq!(linked(&kitchen(&saved(&mut app, "links-1"))), 4);
+
+    let group = position(&app, Role::TreeItem, "1/1/21 Flur Wandlicht");
+    drag(&mut app, object, group);
+    app.drop_at(group);
+    wait_until_idle(&mut app);
+    let device = kitchen(&saved(&mut app, "links-2"));
     assert_eq!(linked(&device), 5);
     assert_eq!(device.objects[0].links[0].name, "Flur Wandlicht");
 
+    // Not a second time
+    drag(&mut app, object, group);
+    assert_eq!(count(&app, "Already linked"), 1);
+    app.drop_at(group);
+    wait_until_idle(&mut app);
+    assert_eq!(linked(&kitchen(&saved(&mut app, "links-3"))), 5);
+
+    // Links are removed on the page of the group address.
+    click(&mut app, "1/1/21 Flur Wandlicht");
     click(&mut app, "…");
     click(&mut app, "Remove link");
     wait_until_idle(&mut app);
-    let device = kitchen(&saved(&mut app, "links-2"));
-    assert_eq!(linked(&device), 4);
-    assert!(device.objects[0].links.is_empty());
+    let used = saved(&mut app, "links-4").devices("en-US").unwrap();
+    let before = ProjectFile::open(&file.0)
+        .unwrap()
+        .devices("en-US")
+        .unwrap();
+    let count = |devices: &[Device]| devices.iter().map(linked).sum::<usize>();
+    assert_eq!(count(&used), count(&before));
+}
+
+#[test]
+fn opens_groups_while_something_is_held_above_them() {
+    let file = demo("hold", false);
+    let mut app = start(Language::English);
+    open_kitchen(&mut app, &file);
+    click(&mut app, "Group objects");
+    let device = kitchen(&ProjectFile::open(&file.0).unwrap());
+    let object = position(&app, Role::Label, &device.objects[0].name);
+    let group = position(&app, Role::TreeItem, "1 Licht");
+    drag(&mut app, object, group);
+    for _ in 0..10 {
+        app.step();
+    }
+    assert_eq!(count(&app, "1/1 EG"), 1);
+    app.drop_at(group);
+    app.run_ok();
+}
+
+#[test]
+fn shows_only_context_menus_with_entries() {
+    let file = demo("menus", false);
+    let mut app = start(Language::English);
+    open_kitchen(&mut app, &file);
+    for row in ["Küche", "1.1.10 Aktor Küche", "1 Licht"] {
+        right_click(&mut app, row);
+        for entry in ["Open…", "Save", "Save as…"] {
+            assert_eq!(count(&app, entry), 0, "{entry}");
+        }
+        let has_menu = row == "1 Licht";
+        assert_eq!(count(&app, "New group address…"), usize::from(has_menu));
+        app.key_press(Key::Escape);
+        app.run_ok();
+    }
 }
 
 #[test]

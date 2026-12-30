@@ -1,6 +1,7 @@
 //! KnxCraft, the graphical app for KNX projects. It shows and edits them.
 
 mod app;
+mod drag;
 mod edit;
 mod editor;
 mod fields;

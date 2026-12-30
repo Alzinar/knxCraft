@@ -1,7 +1,10 @@
 //! Shows everything about the selected entry, and lets the user change it.
 
 use eframe::egui;
-use egui::{Align, Button, Frame, Grid, Id, Label, Layout, Panel, RichText, ScrollArea, Ui, vec2};
+use egui::{
+    Align, Button, Frame, Grid, Id, Label, Layout, Panel, Response, RichText, ScrollArea, Sense,
+    Ui, vec2,
+};
 use egui_extras::{Column, TableBuilder};
 use knx_project::{
     Device, DeviceDetails, Flags, GroupAddress, GroupAddressStyle, GroupDetails, GroupObject,
@@ -9,6 +12,7 @@ use knx_project::{
 };
 
 use crate::app::Command;
+use crate::drag::DraggedObject;
 use crate::edit::{Edit, LinkId, NewKind, parse_type};
 use crate::fields::Fields;
 use crate::icons::{Icon, paint_icon};
@@ -764,6 +768,7 @@ fn list(
         "entries",
         &columns,
         &vec![1; entries.len()],
+        Sense::hover(),
         |ui, index, column| {
             let entry = &entries[index];
             match column {
@@ -802,34 +807,41 @@ fn uses(ui: &mut Ui, t: &Texts, model: &Model, group_id: &str, out: &mut Output)
         (t.flags, 65.0),
     ];
     let lines = vec![1; uses.len()];
-    table(ui, "uses", &columns, &lines, |ui, index, column| {
-        let usage = uses[index];
-        let (device, object) = model.object(usage);
-        match column {
-            0 => {
-                let link = LinkId {
-                    device: device.id.clone(),
-                    object: object.id.clone(),
-                    group: group_id.to_owned(),
-                };
-                link_menu(ui, t, link, usage.sends, out);
-            }
-            1 => {
-                if ui.link(device_label(device)).clicked() {
-                    out.selection = Some(Selection::Device(device.id.clone()));
+    table(
+        ui,
+        "uses",
+        &columns,
+        &lines,
+        Sense::hover(),
+        |ui, index, column| {
+            let usage = uses[index];
+            let (device, object) = model.object(usage);
+            match column {
+                0 => {
+                    let link = LinkId {
+                        device: device.id.clone(),
+                        object: object.id.clone(),
+                        group: group_id.to_owned(),
+                    };
+                    link_menu(ui, t, link, usage.sends, out);
                 }
+                1 => {
+                    if ui.link(device_label(device)).clicked() {
+                        out.selection = Some(Selection::Device(device.id.clone()));
+                    }
+                }
+                2 => cell(ui, &object_number(object)),
+                3 => object_name(ui, t, device, object),
+                4 => cell(ui, &object.function),
+                5 if usage.sends => {
+                    ui.label(t.yes).on_hover_text(t.sending_note);
+                }
+                5 => {}
+                6 => cell(ui, &object.size),
+                _ => flags(ui, t, object.flags),
             }
-            2 => cell(ui, &object_number(object)),
-            3 => object_name(ui, t, device, object),
-            4 => cell(ui, &object.function),
-            5 if usage.sends => {
-                ui.label(t.yes).on_hover_text(t.sending_note);
-            }
-            5 => {}
-            6 => cell(ui, &object.size),
-            _ => flags(ui, t, object.flags),
-        }
-    });
+        },
+    );
 }
 
 fn objects(ui: &mut Ui, t: &Texts, model: &Model, device: &Device, out: &mut Output) {
@@ -841,6 +853,8 @@ fn objects(ui: &mut Ui, t: &Texts, model: &Model, device: &Device, out: &mut Out
         });
         return;
     }
+    ui.weak(t.drag_note);
+    ui.add_space(4.0);
     let columns = [
         (t.short_number, 40.0),
         (t.object, 170.0),
@@ -853,7 +867,8 @@ fn objects(ui: &mut Ui, t: &Texts, model: &Model, device: &Device, out: &mut Out
     ];
     let lines = device.objects.iter().map(|o| o.links.len().max(1));
     let lines: Vec<_> = lines.collect();
-    table(ui, "objects", &columns, &lines, |ui, index, column| {
+    let sense = Sense::click_and_drag();
+    let content = |ui: &mut Ui, index: usize, column: usize| {
         let object = &device.objects[index];
         match column {
             0 => cell(ui, &object_number(object)),
@@ -861,23 +876,11 @@ fn objects(ui: &mut Ui, t: &Texts, model: &Model, device: &Device, out: &mut Out
             2 => cell(ui, &object.function),
             3 => cell(ui, &object.description),
             4 => {
-                if object.number.is_some() && ui.small_button("+").on_hover_text(t.link).clicked() {
-                    out.command = Some(Command::LinkObject {
-                        device: device.id.clone(),
-                        object: object.id.clone(),
-                    });
-                }
                 ui.vertical(|ui| {
                     for (position, group) in object.links.iter().enumerate() {
                         let address = group.address.format(model.style);
                         let text = join(&[&address, &group.name], " ");
                         ui.horizontal(|ui| {
-                            let link = LinkId {
-                                device: device.id.clone(),
-                                object: object.id.clone(),
-                                group: group.id.clone(),
-                            };
-                            link_menu(ui, t, link, position == 0, out);
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                             let mut response = ui.link(text);
                             if position == 0 {
@@ -897,7 +900,21 @@ fn objects(ui: &mut Ui, t: &Texts, model: &Model, device: &Device, out: &mut Out
                 &datapoint_types(object.datapoint_type.as_deref().unwrap_or_default()),
             ),
         }
-    });
+    };
+    let rows = table(ui, "objects", &columns, &lines, sense, content);
+    for (index, row) in rows {
+        let object = &device.objects[index];
+        // Hidden objects have no number and cannot be linked.
+        let Some(number) = object.number else {
+            continue;
+        };
+        row.dnd_set_drag_payload(DraggedObject {
+            device: device.id.clone(),
+            object: object.id.clone(),
+            size: object.size.clone(),
+            label: join(&[&number.to_string(), &object.name, &object.function], " "),
+        });
+    }
 }
 
 fn object_number(object: &GroupObject) -> String {
@@ -932,18 +949,22 @@ fn flags(ui: &mut Ui, t: &Texts, flags: Flags) {
 }
 
 fn cell(ui: &mut Ui, text: &str) {
-    ui.add(Label::new(text).truncate().selectable(true));
+    ui.add(Label::new(text).truncate());
 }
 
-/// `lines` gives the number of text lines in each row.
+/// Gives the visible rows if they have a `sense`. `lines` gives the number of text lines in each row.
 fn table(
     ui: &mut Ui,
     id: &str,
     columns: &[(&str, f32)],
     lines: &[usize],
+    sense: Sense,
     mut content: impl FnMut(&mut Ui, usize, usize),
-) {
-    // Some lines have buttons.
+) -> Vec<(usize, Response)> {
+    let mut rows = Vec::new();
+    // Selecting text would get in the way of dragging and clicking a row.
+    let is_passive = sense == Sense::hover();
+    // Some lines have links.
     let text = ui.text_style_height(&egui::TextStyle::Body);
     let line = text.max(ui.spacing().interact_size.y) + ui.spacing().item_spacing.y;
     ScrollArea::horizontal()
@@ -955,6 +976,7 @@ fn table(
                 .striped(true)
                 .resizable(true)
                 .auto_shrink(false)
+                .sense(sense)
                 .cell_layout(Layout::left_to_right(Align::Center));
             for (_, width) in columns {
                 table = table.column(Column::initial(*width).at_least(30.0).clip(true));
@@ -972,9 +994,16 @@ fn table(
                     body.heterogeneous_rows(heights, |mut row| {
                         let index = row.index();
                         for column in 0..columns.len() {
-                            row.col(|ui| content(ui, index, column));
+                            row.col(|ui| {
+                                ui.style_mut().interaction.selectable_labels = is_passive;
+                                content(ui, index, column);
+                            });
+                        }
+                        if !is_passive {
+                            rows.push((index, row.response()));
                         }
                     });
                 });
         });
+    rows
 }

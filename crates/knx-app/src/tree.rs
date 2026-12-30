@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui::{
-    Align, Color32, EventFilter, Id, Key, Modifiers, Rect, Response, ScrollArea, Sense, TextStyle,
-    Ui, WidgetInfo, pos2, vec2,
+    Align, Color32, DragAndDrop, EventFilter, Id, Key, Modifiers, Rect, Response, ScrollArea,
+    Sense, Stroke, StrokeKind, TextStyle, Ui, WidgetInfo, pos2, vec2,
 };
 
+use crate::drag::DraggedObject;
 use crate::icons::{Icon, paint_arrow, paint_icon, paint_status};
 use crate::model::Selection;
 use crate::program::Status;
@@ -21,6 +22,11 @@ const ICON: f32 = 16.0;
 const STATUS: f32 = 14.0;
 /// Next to the rows.
 const MARGIN: f32 = 6.0;
+/// Seconds until a row opens while something is held above it.
+const HOLD: f64 = 0.6;
+/// Height of the part at the edge that scrolls while something is held there.
+const EDGE: f32 = 24.0;
+const SCROLL_STEP: f32 = 8.0;
 
 pub struct Node {
     /// Unique within the tree.
@@ -29,7 +35,9 @@ pub struct Node {
     pub target: Option<Selection>,
     pub label: String,
     pub icon: Icon,
-    /// Of the device, or the one that matters most of the devices below.
+    /// The device itself, or those that use the group address, by ID.
+    pub devices: Vec<(String, Option<Status>)>,
+    /// The one that matters most of these devices and of those below.
     pub status: Option<Status>,
     pub children: Vec<Node>,
 }
@@ -47,9 +55,10 @@ impl Node {
     }
 
     fn collect<'a>(&'a self, found: &mut dyn FnMut(&'a str, Status)) {
-        let Some(status) = self.status else { return };
-        if let Some(Selection::Device(id)) = &self.target {
-            found(id, status);
+        for (id, status) in &self.devices {
+            if let Some(status) = status {
+                found(id, *status);
+            }
         }
         for child in &self.children {
             child.collect(found);
@@ -57,12 +66,12 @@ impl Node {
     }
 
     fn mark(&mut self, statuses: &HashMap<String, Status>) -> Option<Status> {
-        let own = match &self.target {
-            Some(Selection::Device(id)) => statuses.get(id).copied(),
-            _ => None,
-        };
+        for (id, status) in &mut self.devices {
+            *status = statuses.get(id).copied();
+        }
+        let own = self.devices.iter().map(|(_, status)| *status);
         let below = self.children.iter_mut().map(|child| child.mark(statuses));
-        self.status = below.fold(own, Option::max);
+        self.status = own.chain(below).max().flatten();
         self.status
     }
 }
@@ -74,6 +83,21 @@ pub struct Tree {
     /// The row that the user chose last. A device can have several rows.
     current: Option<String>,
     scroll_to_current: bool,
+    /// The closed row that something is held above, and since when.
+    held_above: Option<(String, f64)>,
+}
+
+/// What the user can do with the rows of a tree besides selecting them.
+pub trait Actions {
+    /// Whether the context menu of a row, or of the empty part, has entries.
+    fn has_menu(&self, node: Option<&Node>) -> bool;
+
+    fn show_menu(&mut self, ui: &mut Ui, node: Option<&Node>);
+
+    /// Whether something that is being dragged can be dropped on a row.
+    fn can_drop(&mut self, _row: &Response, _node: &Node) -> bool {
+        false
+    }
 }
 
 struct Row<'a> {
@@ -104,15 +128,14 @@ impl Tree {
         }
     }
 
-    /// Gives the new selection, if the user made one. `menu` adds the entries of
-    /// the context menu for a row, or for the empty part.
+    /// Gives the new selection, if the user made one.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         t: &Texts,
         id_salt: &str,
         selection: &Selection,
-        menu: &mut dyn FnMut(&mut Ui, Option<&Node>),
+        actions: &mut dyn Actions,
     ) -> Option<Selection> {
         let id = ui.scope_id().with(id_salt);
         let mut rows = Vec::new();
@@ -125,10 +148,14 @@ impl Tree {
         let area = ui.available_rect_before_wrap();
         // Behind the rows, for the context menu in the empty part.
         let background = ui.interact(area, id, Sense::click());
-        background.context_menu(|ui| menu(ui, None));
+        if actions.has_menu(None) {
+            background.context_menu(|ui| actions.show_menu(ui, None));
+        }
 
         let mut chosen = None;
         let mut toggled = None;
+        let is_dragging = DragAndDrop::has_payload_of_type::<DraggedObject>(ui.ctx());
+        let mut held_above = None;
         if background.has_focus() {
             let filter = EventFilter {
                 horizontal_arrows: true,
@@ -189,6 +216,9 @@ impl Tree {
                     ui.scroll_to_rect(place(index), None::<Align>);
                     self.scroll_to_current = false;
                 }
+                if is_dragging {
+                    scroll_at_edge(ui, area);
+                }
                 let first = (viewport.min.y / height).max(0.0) as usize;
                 let last = (viewport.max.y / height).ceil().max(0.0) as usize;
                 for (index, row) in rows.iter().enumerate().take(last).skip(first) {
@@ -199,8 +229,19 @@ impl Tree {
                     };
                     let (response, on_arrow) =
                         show_row(ui, t, id.with(&row.node.key), place(index), row, look);
-                    response.context_menu(|ui| menu(ui, Some(row.node)));
+                    if actions.has_menu(Some(row.node)) {
+                        response.context_menu(|ui| actions.show_menu(ui, Some(row.node)));
+                    }
                     let has_children = !row.node.children.is_empty();
+                    if is_dragging && response.contains_pointer() && has_children && !row.is_open {
+                        held_above = Some(index);
+                    }
+                    if actions.can_drop(&response, row.node) {
+                        let place = place(index).shrink2(vec2(MARGIN, 1.0));
+                        let stroke = Stroke::new(2.0, ui.visuals().selection.bg_fill);
+                        ui.painter()
+                            .rect_stroke(place, 6.0, stroke, StrokeKind::Inside);
+                    }
                     if response.clicked() {
                         ui.memory_mut(|memory| memory.request_focus(id));
                         if has_children && (on_arrow || row.node.target.is_none()) {
@@ -218,6 +259,21 @@ impl Tree {
             return None;
         }
 
+        // Opens a row while something is held above it.
+        let now = ui.input(|input| input.time);
+        self.held_above = held_above.map(|index| {
+            let key = &rows[index].node.key;
+            let old = self.held_above.take().filter(|(old, _)| old == key);
+            old.unwrap_or_else(|| (key.clone(), now))
+        });
+        if let Some((_, since)) = &self.held_above {
+            if now - since >= HOLD {
+                toggled = held_above;
+                self.held_above = None;
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+
         if let Some(index) = toggled {
             let key = &rows[index].node.key;
             if !self.open.remove(key) {
@@ -228,6 +284,25 @@ impl Tree {
         self.current = Some(node.key.clone());
         node.target.clone()
     }
+}
+
+/// Scrolls while something is held near the upper or lower edge.
+fn scroll_at_edge(ui: &Ui, area: Rect) {
+    let Some(pointer) = ui.ctx().pointer_interact_pos() else {
+        return;
+    };
+    if !area.contains(pointer) {
+        return;
+    }
+    let delta = if pointer.y < area.top() + EDGE {
+        SCROLL_STEP
+    } else if pointer.y > area.bottom() - EDGE {
+        -SCROLL_STEP
+    } else {
+        return;
+    };
+    ui.scroll_with_delta(vec2(0.0, delta));
+    ui.ctx().request_repaint_after(Duration::from_millis(20));
 }
 
 fn find(nodes: &[Node], target: &Selection, path: &mut Vec<String>) -> bool {
@@ -355,7 +430,7 @@ fn show_status(
     response
         .widget_info(|| WidgetInfo::labeled(egui::accesskit::Role::Image, ui.is_enabled(), text));
     response.on_hover_ui(|ui| {
-        if node.children.is_empty() {
+        if matches!(node.target, Some(Selection::Device(_))) {
             ui.label(text);
             return;
         }

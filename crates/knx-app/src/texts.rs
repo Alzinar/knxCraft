@@ -82,9 +82,11 @@ texts! {
     new_middle_group: "Neue Mittelgruppe", "New middle group";
     new_group: "Neue Gruppenadresse", "New group address";
     link: "Verknüpfen…", "Link…";
-    link_object: "Gruppenadresse verknüpfen mit", "Link a group address to";
     link_group: "Kommunikationsobjekt verknüpfen mit", "Link a group object to";
     nothing_fits: "Es gibt keinen passenden Eintrag.", "There is no matching entry.";
+    drag_note: "Ziehe ein Kommunikationsobjekt auf eine Gruppenadresse, um es zu verknüpfen.", "Drag a group object onto a group address to link it.";
+    already_linked: "Schon verknüpft", "Already linked";
+    other_size: "Die Gruppenadresse hat eine andere Größe", "The group address has another size";
     make_sending: "Als sendende Adresse setzen", "Make this the sending address";
     unlink: "Verknüpfung lösen", "Remove link";
     not_empty: "Lösche zuerst, was diese Gruppe enthält.", "Delete the content of this group first.";

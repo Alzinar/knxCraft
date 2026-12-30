@@ -19,6 +19,7 @@ use egui::{
 };
 use knx_project::{Error, GroupAddressStyle, ProjectFile};
 
+use crate::drag::Drop;
 use crate::edit::{Change, Edit, Edited, NewKind, Version, go};
 use crate::editor::{Editor, Output, new_entries};
 use crate::forms::{Answer, NewForm, Picker};
@@ -27,7 +28,7 @@ use crate::model::{Model, Selection, fingerprint};
 use crate::program::{self, Connection, Finder, ProgramForm, Row, Status};
 use crate::style;
 use crate::texts::{Language, Texts};
-use crate::tree::{Node, Tree};
+use crate::tree::{Actions, Node, Tree};
 use programming::{Devices, Running};
 
 pub const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -164,10 +165,6 @@ pub enum Command {
     New(NewKind, Selection),
     /// A group address, or a main or middle group.
     Delete(Selection),
-    LinkObject {
-        device: String,
-        object: String,
-    },
     LinkGroup(String),
     /// Devices, by ID.
     Program(Vec<String>),
@@ -549,11 +546,6 @@ impl App {
             Command::Delete(Selection::Range(id)) => self.edit(ctx, Edit::DeleteRange(id)),
             Command::Delete(_) => {}
             Command::Program(ids) => self.ask_for_programming(ctx, &ids),
-            Command::LinkObject { device, object } => {
-                let model = self.open.as_ref().map(|open| &open.model);
-                let picker = model.and_then(|model| Picker::groups(model, &device, &object, t));
-                self.dialog = picker.map(Dialog::Picker);
-            }
             Command::LinkGroup(id) => {
                 let model = self.open.as_ref().map(|open| &open.model);
                 let picker = model.and_then(|model| Picker::objects(model, &id, t));
@@ -827,10 +819,22 @@ impl App {
             }
             (None, _) => (None, "empty"),
         };
-        show_tree(ui, t, tree, salt, None, is_running, command)
+        let mut actions = TreeActions {
+            t,
+            model: None,
+            is_running,
+            command,
+            drop: None,
+        };
+        show_tree(ui, tree, salt, &mut actions)
     }
 
-    fn group_column(&mut self, ui: &mut Ui, command: &mut Option<Command>) -> Option<Selection> {
+    fn group_column(
+        &mut self,
+        ui: &mut Ui,
+        command: &mut Option<Command>,
+        drop: &mut Drop,
+    ) -> Option<Selection> {
         let t = self.language.texts();
         ui.horizontal(|ui| {
             // As high as the column with the buttons.
@@ -843,7 +847,14 @@ impl App {
         let model = self.open.as_ref().map(|open| Arc::clone(&open.model));
         let open = self.open.as_mut();
         let tree = open.map(|open| (&mut open.groups, &open.selection));
-        show_tree(ui, t, tree, "groups", model.as_deref(), is_running, command)
+        let mut actions = TreeActions {
+            t,
+            model: model.as_deref(),
+            is_running,
+            command,
+            drop: Some(drop),
+        };
+        show_tree(ui, tree, "groups", &mut actions)
     }
 
     fn editor(&mut self, ui: &mut Ui, out: &mut Output) {
@@ -1171,6 +1182,7 @@ impl eframe::App for App {
 
         let mut selection = None;
         let mut out = Output::default();
+        let mut drop = Drop::default();
         let has_bar = self.has_native_menu();
         let content = ui.visuals().panel_fill;
         let sidebar = Frame::new().fill(style::sidebar(ui.visuals()));
@@ -1209,7 +1221,8 @@ impl eframe::App for App {
             .frame(Frame::new().fill(content))
             .show(ui, |ui| {
                 ui.add_space(6.0);
-                selection = self.group_column(ui, &mut command).or(selection.take());
+                let chosen = self.group_column(ui, &mut command, &mut drop);
+                selection = chosen.or(selection.take());
             });
         let margin = Margin::symmetric(16, 12);
         CentralPanel::no_frame()
@@ -1218,6 +1231,8 @@ impl eframe::App for App {
                 self.editor(ui, &mut out);
             });
         self.dialog(&ctx, frame);
+        drop.show(&ctx);
+        out.edits.extend(drop.edit);
         style::mark_focus(&ctx);
 
         out.edits.extend(self.editor.fields.leave_hidden(&ctx));
@@ -1306,96 +1321,109 @@ fn project_menu(ui: &mut Ui, t: &Texts, is_open: bool, command: &mut Option<Comm
     );
 }
 
-/// What the user can do with the group addresses.
-fn group_menu(
-    ui: &mut Ui,
-    t: &Texts,
-    model: &Model,
-    target: Option<&Selection>,
-    command: &mut Option<Command>,
-) {
-    let mut entries = Vec::new();
-    let mut can_delete = false;
-    match target {
-        Some(Selection::Range(id)) => {
-            if let Some((range, level)) = model.range(id) {
-                entries = new_entries(t, model.style, level);
-                can_delete = range.ranges.is_empty() && range.groups.is_empty();
-            }
-        }
-        Some(Selection::Group(_)) => {
-            entries = vec![(NewKind::Group, t.new_group)];
-            can_delete = true;
-        }
-        Some(_) => return,
-        None if model.style != GroupAddressStyle::Free => {
-            entries = vec![(NewKind::MainGroup, t.new_main_group)];
-        }
-        None => {}
-    }
-    let near = target.cloned().unwrap_or(Selection::Project);
-    for (kind, name) in entries {
-        let entry = Command::New(kind, near.clone());
-        menu_entry(ui, &format!("{name}…"), None, true, entry, command);
-    }
-    if target.is_some() {
-        let entry = Command::Delete(near);
-        menu_entry(ui, t.delete, None, can_delete, entry, command);
-    }
-    ui.separator();
-}
-
-/// Programs the device of a row, or all devices below it that need it.
-fn program_menu(
-    ui: &mut Ui,
-    t: &Texts,
-    node: &Node,
+struct TreeActions<'a> {
+    t: &'static Texts,
+    /// Only if the context menu can change the group addresses.
+    model: Option<&'a Model>,
     is_running: bool,
-    command: &mut Option<Command>,
-) {
-    let Some(status) = node.status else { return };
-    let is_device = matches!(node.target, Some(Selection::Device(_)));
-    let name = if is_device { t.program } else { t.program_all };
-    let is_waiting = matches!(status, Status::Queued | Status::Programming);
-    let ids = node.marked_devices().into_iter().map(str::to_owned);
-    let entry = Command::Program(ids.collect());
-    let can_program = !is_running && !is_waiting;
-    menu_entry(ui, name, None, can_program, entry, command);
-    ui.separator();
+    command: &'a mut Option<Command>,
+    drop: Option<&'a mut Drop>,
 }
 
-/// With a `model`, the context menu can change the group addresses.
+impl TreeActions<'_> {
+    /// What the user can do with the group addresses: name, command, and whether
+    /// it is possible now.
+    fn group_entries(&self, target: Option<&Selection>) -> Vec<(String, Command, bool)> {
+        let (t, Some(model)) = (self.t, self.model) else {
+            return Vec::new();
+        };
+        let (new, can_delete) = match target {
+            Some(Selection::Range(id)) => {
+                let Some((range, level)) = model.range(id) else {
+                    return Vec::new();
+                };
+                let is_empty = range.ranges.is_empty() && range.groups.is_empty();
+                (new_entries(t, model.style, level), is_empty)
+            }
+            Some(Selection::Group(_)) => (vec![(NewKind::Group, t.new_group)], true),
+            None if model.style != GroupAddressStyle::Free => {
+                (vec![(NewKind::MainGroup, t.new_main_group)], false)
+            }
+            _ => return Vec::new(),
+        };
+        let near = target.cloned().unwrap_or(Selection::Project);
+        let new = new.into_iter().map(|(kind, name)| {
+            let command = Command::New(kind, near.clone());
+            (format!("{name}…"), command, true)
+        });
+        let mut entries: Vec<_> = new.collect();
+        if target.is_some() {
+            entries.push((t.delete.to_owned(), Command::Delete(near), can_delete));
+        }
+        entries
+    }
+
+    /// Programs the device of a row, or all devices below it that need it.
+    fn program_entry(&self, node: Option<&Node>) -> Option<(String, Command, bool)> {
+        let (t, node) = (self.t, node?);
+        let status = node.status?;
+        let is_device = matches!(node.target, Some(Selection::Device(_)));
+        let name = if is_device { t.program } else { t.program_all };
+        let is_waiting = matches!(status, Status::Queued | Status::Programming);
+        let ids = node.marked_devices().into_iter().map(str::to_owned);
+        let command = Command::Program(ids.collect());
+        Some((name.to_owned(), command, !self.is_running && !is_waiting))
+    }
+}
+
+impl Actions for TreeActions<'_> {
+    fn has_menu(&self, node: Option<&Node>) -> bool {
+        let target = node.and_then(|node| node.target.as_ref());
+        node.is_some_and(|node| node.status.is_some()) || !self.group_entries(target).is_empty()
+    }
+
+    fn show_menu(&mut self, ui: &mut Ui, node: Option<&Node>) {
+        let target = node.and_then(|node| node.target.as_ref());
+        let (program, groups) = (self.program_entry(node), self.group_entries(target));
+        let has_both = program.is_some() && !groups.is_empty();
+        if let Some((name, entry, is_enabled)) = program {
+            menu_entry(ui, &name, None, is_enabled, entry, self.command);
+        }
+        if has_both {
+            ui.separator();
+        }
+        for (name, entry, is_enabled) in groups {
+            menu_entry(ui, &name, None, is_enabled, entry, self.command);
+        }
+    }
+
+    fn can_drop(&mut self, row: &egui::Response, node: &Node) -> bool {
+        match (&mut self.drop, self.model) {
+            (Some(drop), Some(model)) => drop.check(self.t, model, row, node),
+            _ => false,
+        }
+    }
+}
+
 fn show_tree(
     ui: &mut Ui,
-    t: &Texts,
     tree: Option<(&mut Tree, &Selection)>,
     salt: &str,
-    model: Option<&Model>,
-    is_running: bool,
-    command: &mut Option<Command>,
+    actions: &mut TreeActions,
 ) -> Option<Selection> {
-    let is_open = tree.is_some();
-    let mut nothing = (Tree::default(), Selection::Project);
-    let (tree, selection) = match tree {
-        Some((tree, selection)) => (tree, selection),
-        None => (&mut nothing.0, &nothing.1),
+    let t = actions.t;
+    let Some((tree, selection)) = tree else {
+        // An empty column would shrink.
+        ui.take_available_space();
+        return None;
     };
-    if is_open && tree.nodes.is_empty() {
+    if tree.nodes.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(14.0);
             ui.weak(t.nothing_here);
         });
     }
-    tree.show(ui, t, salt, selection, &mut |ui, node| {
-        if let Some(node) = node {
-            program_menu(ui, t, node, is_running, command);
-        }
-        if let Some(model) = model {
-            let target = node.and_then(|node| node.target.as_ref());
-            group_menu(ui, t, model, target, command);
-        }
-        project_menu(ui, t, is_open, command);
-    })
+    tree.show(ui, t, salt, selection, actions)
 }
 
 /// Replaces the title bar of macOS, so that the content reaches up to the edge

@@ -217,6 +217,7 @@ impl Model {
                 target: None,
                 label: others.to_owned(),
                 icon: Icon::Folder,
+                devices: Vec::new(),
                 status: None,
                 children: missing,
             });
@@ -247,12 +248,13 @@ impl Model {
                 PlaceKind::Area | PlaceKind::Line => Icon::Line,
                 PlaceKind::Space(kind) => Icon::of_space(kind),
             },
+            devices: Vec::new(),
             status: None,
             children,
         }
     }
 
-    /// The group addresses, each with the devices that use it.
+    /// The group addresses. They know the devices that use them, for the status.
     pub fn group_tree(&self) -> Vec<Node> {
         let ranges = self.ranges.iter();
         ranges.map(|range| self.range_node(range, 0)).collect()
@@ -266,16 +268,15 @@ impl Model {
         children.extend(range.groups.iter().map(|group| {
             let mut devices: Vec<_> = self.uses(&group.id).iter().map(|u| u.device).collect();
             devices.dedup();
-            let devices = devices.into_iter().map(|index| &self.devices[index]);
+            let ids = devices.iter().map(|index| self.devices[*index].id.clone());
             Node {
                 key: group.id.clone(),
                 target: Some(Selection::Group(group.id.clone())),
                 label: join(&[&group.address.format(self.style), &group.name], " "),
                 icon: Icon::Group,
+                devices: ids.map(|id| (id, None)).collect(),
                 status: None,
-                children: devices
-                    .map(|device| device_node(device, &group.id))
-                    .collect(),
+                children: Vec::new(),
             }
         }));
         Node {
@@ -283,6 +284,7 @@ impl Model {
             target: Some(Selection::Range(range.id.clone())),
             label: join(&[&self.range_address(range, level), &range.name], " "),
             icon: Icon::Folder,
+            devices: Vec::new(),
             status: None,
             children,
         }
@@ -336,6 +338,7 @@ fn device_node(device: &Device, parent: &str) -> Node {
         target: Some(Selection::Device(device.id.clone())),
         label: device_label(device),
         icon: Icon::Device,
+        devices: vec![(device.id.clone(), None)],
         status: None,
         children: Vec::new(),
     }

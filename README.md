@@ -4,12 +4,13 @@ A knx editor like ETS but running available for free, with MCP and running on th
 ## The app
 
 The app opens an ETS project (`.knxproj`), also with a password. On the left it shows the
-devices by building or by topology, next to them the group addresses with the devices that use
-them, and in the rest of the window everything about the selected entry. It is in German and
+devices by building or by topology, next to them the group addresses, and in the rest of the
+window everything about the selected entry. It is in German and
 English.
 
 You can change the settings of devices, add, change and delete group addresses, and link them to
-group objects. You can also change names, descriptions, comments and similar properties of
+group objects: drag an object from the page of its device onto a group address. The page of the
+group address removes links and sets the address that an object sends to. You can also change names, descriptions, comments and similar properties of
 devices, buildings, rooms, lines and group addresses. If a change deletes links, the app asks first. All edits can be undone. ETS does not
 import a project that was changed outside of ETS, so keep the original file.
 
