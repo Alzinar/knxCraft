@@ -14,11 +14,13 @@ use std::thread;
 use eframe::egui;
 use egui::{ComboBox, Context, Grid, Key, ProgressBar, RichText, ScrollArea, TextEdit, Ui};
 use knx_ip::{FoundInterface, Identity, Interface, PORT, SecureUser, Tunnel};
-use knx_load::{Block, Error as LoadError, Job, jobs};
+use knx_load::{Block, Error as LoadError, Job, Step, jobs};
 use knx_project::{
     Device, DeviceImage, Error, GroupAddressStyle, GroupObject, Loaded, ProjectFile,
+    SettingInMemory,
 };
 
+use crate::icons::paint_mark;
 use crate::model::join;
 use crate::style::main_button;
 use crate::texts::Texts;
@@ -49,9 +51,9 @@ pub enum Problem {
     DataSecure,
     DeviceKey,
     Project(Error),
-    /// So many bytes in the device are neither old nor new.
-    Unexpected(usize),
     Load(LoadError),
+    /// It is not known how far it got.
+    Crashed,
     /// Something else went wrong before it was the turn of this device.
     NotStarted,
 }
@@ -159,6 +161,8 @@ pub struct Item {
 #[derive(Clone)]
 pub struct Difference {
     name: String,
+    /// The pages that lead to a setting. Many settings have the same name.
+    place: String,
     before: Option<String>,
     after: Option<String>,
 }
@@ -177,6 +181,11 @@ pub struct Plan {
     pub started: bool,
     settings: Vec<Difference>,
     objects: Vec<Difference>,
+    /// Settings that the user has not changed, but that the device has with
+    /// another value.
+    foreign: Vec<Difference>,
+    /// Number of other bytes that are not as the project expects them.
+    foreign_bytes: usize,
     /// Number of bytes that get a new content.
     changed: usize,
     writes_links: bool,
@@ -198,12 +207,13 @@ pub struct Checked {
 
 /// News from the thread in the background.
 pub enum Event {
-    /// The device with this position is being checked.
+    /// There is a connection, and the device with this position is being checked.
     Checking(usize),
     Checked(Vec<Checked>),
     NotConnected(Problem),
     /// Programming the device with this ID has begun.
     Started(String),
+    Step(Step),
     Finished(Box<Plan>, Result<(), Problem>),
     /// Always the last one after programming, even if the thread has crashed.
     Ended,
@@ -287,10 +297,6 @@ fn check_device(
         }
     };
     let before = job.read(connected(tunnel, interface)?)?;
-    let unexpected = old_job.map_or(0, |old_job| old_job.unexpected(&before).len());
-    if unexpected > 0 {
-        return Err(Problem::Unexpected(unexpected));
-    }
     let known = old.as_ref().map_or(old_device, |old| &old.device);
     let state = State {
         device: Arc::clone(device),
@@ -300,11 +306,22 @@ fn check_device(
     if changed == 0 {
         return Ok(Check::UpToDate(state));
     }
+    // What the device really has counts, not what the project says about it.
+    let stored = file.settings_in_memory(device, &|address| byte_at(&before, address))?;
+    let (settings, foreign) = changed_settings(device, known, &stored);
+    let unexpected = old_job.map_or(Vec::new(), |old_job| old_job.unexpected(&before));
+    let listed = |address: u16| {
+        let mut listed = stored.iter().filter(|setting| !setting.is_same);
+        listed.any(|setting| setting.addresses.contains(&address.into()))
+    };
+    let foreign_bytes = unexpected.iter().filter(|c| !listed(c.address)).count();
     let style = file.groups().style();
     Ok(Check::Ready(Box::new(Plan {
         id: device.id.clone(),
         label: item.label.clone(),
-        settings: changed_settings(device, known),
+        settings,
+        foreign,
+        foreign_bytes,
         objects: changed_objects(device, known, style),
         writes_links: job.writes_links(),
         is_known: old.is_some(),
@@ -314,6 +331,13 @@ fn check_device(
         started: false,
         changed,
     })))
+}
+
+fn byte_at(memory: &[Block], address: u32) -> Option<u8> {
+    memory.iter().find_map(|block| {
+        let offset = address.checked_sub(block.address.into())?;
+        block.data.get(offset as usize).copied()
+    })
 }
 
 /// The tunnel, opened again if it is lost.
@@ -344,7 +368,7 @@ pub fn program(
             continue;
         }
         send(Event::Started(plan.id.clone()));
-        let result = program_device(&mut plan, interface, &mut tunnel);
+        let result = program_device(&mut plan, interface, &mut tunnel, send);
         has_failed = match &result {
             Ok(()) => false,
             Err(problem) => plan.started || matches!(problem, Problem::Connection(_)),
@@ -357,28 +381,47 @@ fn program_device(
     plan: &mut Plan,
     interface: &Interface,
     tunnel: &mut Option<Tunnel>,
+    send: &dyn Fn(Event),
 ) -> Result<(), Problem> {
     let tunnel = connected(tunnel, interface)?;
-    let after = plan.job.program(tunnel, &plan.before, &mut plan.started)?;
+    let mut report = |step| send(Event::Step(step));
+    let started = &mut plan.started;
+    let after = (plan.job).program_with(tunnel, &plan.before, started, &mut report)?;
     match plan.job.changes(&after).first() {
         Some(change) => Err(LoadError::NotStored(change.address).into()),
         None => Ok(()),
     }
 }
 
-fn changed_settings(device: &Device, old: &Device) -> Vec<Difference> {
-    let changed = device.parameters.iter().filter_map(|parameter| {
-        let before = old.parameters.iter().find(|p| p.id == parameter.id);
-        if before.is_some_and(|before| before.value == parameter.value) {
-            return None;
+/// What programming changes: settings that the user has changed, and others that
+/// are different in the device.
+fn changed_settings(
+    device: &Device,
+    old: &Device,
+    stored: &[SettingInMemory],
+) -> (Vec<Difference>, Vec<Difference>) {
+    let stored: HashMap<_, _> = stored.iter().map(|s| (&s.parameter_id, s)).collect();
+    let (mut own, mut foreign) = (Vec::new(), Vec::new());
+    for parameter in &device.parameters {
+        let former = old.parameters.iter().find(|p| p.id == parameter.id);
+        let is_edited = former.is_none_or(|former| former.value != parameter.value);
+        let in_device = stored.get(&parameter.id);
+        if in_device.map_or(!is_edited, |setting| setting.is_same) {
+            continue;
         }
-        Some(Difference {
+        let before = former.map(|former| match in_device {
+            Some(setting) => setting.text.clone(),
+            None => former.value_text(),
+        });
+        let difference = Difference {
             name: parameter.name.clone(),
-            before: before.map(|before| before.value_text()),
+            place: parameter.path.join(" > "),
+            before,
             after: Some(parameter.value_text()),
-        })
-    });
-    changed.collect()
+        };
+        if is_edited { &mut own } else { &mut foreign }.push(difference);
+    }
+    (own, foreign)
 }
 
 fn changed_objects(device: &Device, old: &Device, style: GroupAddressStyle) -> Vec<Difference> {
@@ -403,6 +446,7 @@ fn changed_objects(device: &Device, old: &Device, style: GroupAddressStyle) -> V
         let number = object.number.map(|n| n.to_string()).unwrap_or_default();
         Some(Difference {
             name: join(&[&number, &object.name, &object.function], " "),
+            place: String::new(),
             before: former,
             after: new,
         })
@@ -455,8 +499,9 @@ impl Search {
 }
 
 enum Stage {
-    /// Asks for the connection.
+    /// Searches for the interface, and asks if it is not clear which one to use.
     Connect(Option<Problem>),
+    Connecting,
     /// With the position of the device.
     Checking(usize),
     Checked(Vec<Checked>),
@@ -471,13 +516,19 @@ pub enum Answer {
 
 /// Asks for the connection, checks the devices and shows what will change.
 pub struct ProgramForm {
+    /// IDs
     pub devices: Vec<String>,
+    labels: Vec<String>,
     pub connection: Connection,
     /// Addresses and names of the interfaces that the project has keys for.
     interfaces: Vec<(String, String)>,
     /// Names of the devices in the project by their address.
     names: HashMap<String, String>,
     search: Option<Search>,
+    /// A single interface is used without a question.
+    is_automatic: bool,
+    /// The user wants to type the address.
+    is_manual: bool,
     stage: Stage,
     pub is_cancelled: Arc<AtomicBool>,
     has_focus: bool,
@@ -485,7 +536,7 @@ pub struct ProgramForm {
 
 impl ProgramForm {
     pub fn new(
-        devices: Vec<String>,
+        devices: Vec<(String, String)>,
         mut connection: Connection,
         interfaces: Vec<(String, String)>,
         names: HashMap<String, String>,
@@ -493,12 +544,16 @@ impl ProgramForm {
         let is_known = |address: &String| interfaces.iter().any(|(known, _)| known == address);
         connection.secure = connection.secure.filter(is_known);
         connection.skips_check = false;
+        let (devices, labels) = devices.into_iter().unzip();
         Self {
             devices,
+            labels,
             connection,
             interfaces,
             names,
             search: None,
+            is_automatic: true,
+            is_manual: false,
             stage: Stage::Connect(None),
             is_cancelled: Arc::default(),
             has_focus: false,
@@ -526,72 +581,102 @@ impl ProgramForm {
         connection.secure = is_secure.then(|| address.clone());
     }
 
-    fn show_found(&mut self, ui: &mut Ui, t: &Texts) {
-        let Some(search) = &mut self.search else {
-            return;
-        };
-        let has_ended = search.update();
-        let is_running = search.news.is_some();
-        let found = search.found.clone();
-        // With several, only the user knows which one it is.
-        if has_ended
-            && self.connection.host.trim().is_empty()
-            && let [only] = &found[..]
-        {
-            self.choose(only);
-        }
+    fn is_chosen(&self, found: &FoundInterface) -> bool {
+        self.connection.host.trim() == found.address.ip().to_string()
+            && self.connection.port.trim() == found.address.port().to_string()
+    }
 
-        ui.horizontal(|ui| {
-            ui.strong(t.found_interfaces);
-            if is_running {
-                ui.spinner();
-            } else if ui.small_button(t.search_again).clicked()
-                && let Some(search) = &mut self.search
-            {
-                search.start(ui.ctx());
+    fn has_keys(&self, found: &FoundInterface) -> bool {
+        let mut known = self.interfaces.iter();
+        known.any(|(address, _)| *address == found.individual_address)
+    }
+
+    /// Its name in the project, or else the name that it has itself.
+    fn name(&self, found: &FoundInterface) -> String {
+        let address = &found.individual_address;
+        let own_name = || format!("{address} {}", found.name);
+        self.names.get(address).cloned().unwrap_or_else(own_name)
+    }
+
+    fn found(&self) -> &[FoundInterface] {
+        self.search.as_ref().map_or(&[], |search| &search.found)
+    }
+
+    /// The interface that is in use, in words.
+    pub fn interface_name(&self) -> String {
+        let host = self.connection.host.trim();
+        match self.found().iter().find(|found| self.is_chosen(found)) {
+            Some(found) => format!("{} ({host})", self.name(found)),
+            None => host.to_owned(),
+        }
+    }
+
+    fn show_found(&mut self, ui: &mut Ui, t: &Texts) {
+        let found = self.found().to_vec();
+        if found.is_empty() {
+            ui.label(t.none_found);
+            if cfg!(target_os = "macos") {
+                ui.weak(t.local_network);
             }
+            return;
+        }
+        ui.label(if found.len() > 1 {
+            t.choose_interface
+        } else {
+            t.found_interface
         });
+        ui.add_space(4.0);
         for interface in &found {
-            let address = &interface.individual_address;
-            let own_name = format!("{address} {}", interface.name);
-            let label = self.names.get(address).unwrap_or(&own_name);
-            let is_chosen = self.connection.host.trim() == interface.address.ip().to_string()
-                && self.connection.port.trim() == interface.address.port().to_string();
-            let response = ui.selectable_label(is_chosen, label);
+            let label = self.name(interface);
+            let response = ui.radio(self.is_chosen(interface), &label);
             let mut details = vec![interface.address.ip().to_string()];
-            if *label != own_name && !interface.name.is_empty() {
+            if !label.ends_with(&interface.name) {
                 details.insert(0, interface.name.clone());
             }
             let needs_secure = interface.needs_secure == Some(true);
             if needs_secure {
                 details.push(t.ip_secure.to_owned());
             }
-            ui.indent(("details", interface.address), |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(22.0);
                 ui.label(RichText::new(details.join(", ")).small().weak());
-                let has_keys = self.interfaces.iter().any(|(known, _)| known == address);
-                if needs_secure && !has_keys {
-                    ui.colored_label(ui.visuals().warn_fg_color, t.no_keys);
-                }
             });
+            if needs_secure && !self.has_keys(interface) {
+                ui.colored_label(ui.visuals().warn_fg_color, t.no_keys);
+            }
             if response.clicked() {
                 self.choose(interface);
             }
         }
-        if found.is_empty() && !is_running {
-            ui.label(t.none_found);
-            if cfg!(target_os = "macos") {
-                ui.weak(t.local_network);
-            }
+    }
+
+    /// Starts by itself if there is only one interface that can be used.
+    fn follow_search(&mut self) -> Option<Answer> {
+        let has_ended = self.search.as_mut()?.update();
+        if !has_ended || !self.is_automatic || self.is_manual {
+            return None;
         }
-        ui.add_space(8.0);
+        self.is_automatic = false;
+        let [only] = self.found() else {
+            return None;
+        };
+        let only = only.clone();
+        self.choose(&only);
+        let can_connect = only.needs_secure != Some(true) || self.has_keys(&only);
+        can_connect.then_some(Answer::Check)
     }
 
     pub fn is_checking(&self) -> bool {
-        matches!(self.stage, Stage::Checking(_))
+        matches!(self.stage, Stage::Connecting | Stage::Checking(_))
     }
 
     pub fn ask_again(&mut self, problem: Problem) {
+        self.is_automatic = false;
         self.stage = Stage::Connect(Some(problem));
+    }
+
+    pub fn connecting(&mut self) {
+        self.stage = Stage::Connecting;
     }
 
     pub fn checking(&mut self, index: usize) {
@@ -610,16 +695,24 @@ impl ProgramForm {
     ) -> Option<Answer> {
         ui.heading(t.program_title);
         ui.add_space(6.0);
+        let interface = format!("{} {}", t.interface_used, self.interface_name());
         match &self.stage {
             Stage::Connect(_) => self.connect(ui, t, style),
+            Stage::Connecting => {
+                show_step(ui, Mark::Done, &interface);
+                show_step(ui, Mark::Active, t.connecting);
+                ui.add_space(14.0);
+                ui.button(t.cancel).clicked().then_some(Answer::Close)
+            }
             Stage::Checking(index) => {
+                show_step(ui, Mark::Done, &interface);
+                show_step(ui, Mark::Done, t.connected);
+                let label = self.labels.get(*index).map_or("", |label| label);
                 let count = self.devices.len();
-                ui.label(t.checking);
-                ui.add_space(6.0);
-                let part = *index as f32 / count.max(1) as f32;
-                let text = format!("{} / {count}", index + 1);
-                ui.add(ProgressBar::new(part).text(text));
-                ui.add_space(10.0);
+                let text = format!("{} {label} ({} / {count})", t.reading_device, index + 1);
+                show_step(ui, Mark::Active, &text);
+                ui.weak(t.checking);
+                ui.add_space(14.0);
                 ui.button(t.cancel).clicked().then_some(Answer::Close)
             }
             Stage::Checked(_) => self.preview(ui, t, style),
@@ -632,9 +725,78 @@ impl ProgramForm {
         t: &Texts,
         style: Option<GroupAddressStyle>,
     ) -> Option<Answer> {
-        ui.label(t.connect_note);
-        ui.add_space(8.0);
-        self.show_found(ui, t);
+        if let Some(answer) = self.follow_search() {
+            return Some(answer);
+        }
+        let has_search = self.search.is_some();
+        let is_searching = self.search.as_ref().is_some_and(|s| s.news.is_some());
+        let mut has_choice = false;
+        if is_searching && !self.is_manual {
+            show_step(ui, Mark::Active, t.searching);
+            for found in self.found() {
+                show_step(ui, Mark::Done, &format!("{} {}", t.found, self.name(found)));
+            }
+        } else if has_search && !self.is_manual {
+            self.show_found(ui, t);
+            has_choice = !self.found().is_empty();
+        }
+        // Without a list, the address has to be typed.
+        let has_fields = self.is_manual || !(is_searching || has_choice);
+        let mut enter = false;
+        if has_fields {
+            ui.add_space(4.0);
+            enter = self.fields(ui, t);
+        } else if has_choice && self.connection.secure.is_some() {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let label = ui.label(t.tunnel);
+                let field = TextEdit::singleline(&mut self.connection.tunnel).desired_width(80.0);
+                ui.add(field).labelled_by(label.id);
+            });
+        }
+        let is_chosen = self.found().iter().any(|found| self.is_chosen(found));
+        let is_filled = if has_fields {
+            !self.connection.host.trim().is_empty()
+        } else {
+            is_chosen
+        };
+        if let Stage::Connect(Some(problem)) = &self.stage {
+            ui.add_space(4.0);
+            ui.colored_label(ui.visuals().error_fg_color, t.problem(problem, style));
+            if matches!(problem, Problem::NoIdentity) {
+                ui.checkbox(&mut self.connection.skips_check, t.skip_identity);
+            }
+        }
+        ui.add_space(14.0);
+        let mut answer = None;
+        ui.horizontal(|ui| {
+            if has_fields || has_choice {
+                let check = ui.add_enabled(is_filled, main_button(ui, t.check));
+                if is_filled && (check.clicked() || enter) {
+                    answer = Some(Answer::Check);
+                }
+            }
+            if ui.button(t.cancel).clicked() {
+                answer = Some(Answer::Close);
+            }
+            if has_search && !is_searching && ui.button(t.search_again).clicked() {
+                self.is_manual = false;
+                self.is_automatic = true;
+                self.stage = Stage::Connect(None);
+                if let Some(search) = &mut self.search {
+                    search.start(ui.ctx());
+                }
+            }
+            if has_search && !has_fields && ui.button(t.type_address).clicked() {
+                self.is_manual = true;
+                self.has_focus = false;
+            }
+        });
+        answer
+    }
+
+    /// Returns whether the user has pressed Enter.
+    fn fields(&mut self, ui: &mut Ui, t: &Texts) -> bool {
         let mut enter = false;
         let connection = &mut self.connection;
         Grid::new("connection")
@@ -684,28 +846,7 @@ impl ProgramForm {
                     field(ui, t.tunnel, "", &mut connection.tunnel, 80.0);
                 }
             });
-        if let Stage::Connect(Some(problem)) = &self.stage {
-            ui.add_space(4.0);
-            ui.colored_label(ui.visuals().error_fg_color, t.problem(problem, style));
-            if matches!(problem, Problem::NoIdentity) {
-                ui.checkbox(&mut connection.skips_check, t.skip_identity);
-            }
-        }
-        ui.add_space(10.0);
-        let is_filled = !connection.host.trim().is_empty();
-        let mut answer = None;
-        ui.horizontal(|ui| {
-            let check = ui
-                .add_enabled(is_filled, main_button(ui, t.check))
-                .clicked();
-            if is_filled && (check || enter) {
-                answer = Some(Answer::Check);
-            }
-            if ui.button(t.cancel).clicked() {
-                answer = Some(Answer::Close);
-            }
-        });
-        answer
+        enter
     }
 
     fn preview(
@@ -714,6 +855,10 @@ impl ProgramForm {
         t: &Texts,
         style: Option<GroupAddressStyle>,
     ) -> Option<Answer> {
+        let interface = format!("{} {}", t.interface_used, self.interface_name());
+        show_step(ui, Mark::Done, &interface);
+        show_step(ui, Mark::Done, t.devices_read);
+        ui.add_space(8.0);
         let Stage::Checked(found) = &mut self.stage else {
             return None;
         };
@@ -782,9 +927,26 @@ fn show_plan(ui: &mut Ui, t: &Texts, plan: &Plan) {
     if !plan.is_known {
         ui.label(t.unknown);
     }
-    let differences: Vec<_> = plan.settings.iter().chain(&plan.objects).collect();
+    let own: Vec<_> = plan.settings.iter().chain(&plan.objects).collect();
+    let foreign: Vec<_> = plan.foreign.iter().collect();
+    show_differences(ui, t, ("own", &plan.id), &own);
+    if !foreign.is_empty() || plan.foreign_bytes > 0 {
+        ui.add_space(8.0);
+        ui.strong(t.foreign);
+        ui.colored_label(ui.visuals().warn_fg_color, t.foreign_note);
+        show_differences(ui, t, ("foreign", &plan.id), &foreign);
+        if plan.foreign_bytes > 0 {
+            ui.label(t.foreign_bytes(plan.foreign_bytes));
+        }
+    }
+    ui.add_space(2.0);
+    let text = t.bytes_change(plan.changed);
+    ui.label(RichText::new(text).small().weak());
+}
+
+fn show_differences(ui: &mut Ui, t: &Texts, id: (&str, &str), differences: &[&Difference]) {
     if !differences.is_empty() {
-        Grid::new(("differences", &plan.id))
+        Grid::new(id)
             .num_columns(3)
             .spacing([16.0, 3.0])
             .max_col_width(220.0)
@@ -794,7 +956,12 @@ fn show_plan(ui: &mut Ui, t: &Texts, plan: &Plan) {
                 }
                 ui.end_row();
                 for difference in differences {
-                    ui.label(&difference.name);
+                    ui.vertical(|ui| {
+                        ui.label(&difference.name);
+                        if !difference.place.is_empty() {
+                            ui.label(RichText::new(&difference.place).small().weak());
+                        }
+                    });
                     for value in [&difference.before, &difference.after] {
                         ui.label(match value.as_deref() {
                             None => format!("({})", t.hidden),
@@ -806,6 +973,98 @@ fn show_plan(ui: &mut Ui, t: &Texts, plan: &Plan) {
                 }
             });
     }
-    let text = t.bytes_change(plan.changed);
-    ui.label(RichText::new(text).small().weak());
+}
+
+/// How far a step is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Waiting,
+    Active,
+    Done,
+    Failed,
+}
+
+fn show_step(ui: &mut Ui, mark: Mark, text: &str) {
+    ui.horizontal(|ui| {
+        if mark == Mark::Active {
+            ui.add(egui::Spinner::new().size(14.0));
+        } else {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+            paint_mark(ui, rect, mark);
+        }
+        let text = RichText::new(text);
+        ui.add(
+            egui::Label::new(if mark == Mark::Waiting {
+                text.weak()
+            } else {
+                text
+            })
+            .wrap(),
+        );
+    });
+}
+
+/// A device on its way through the queue.
+pub struct Row {
+    pub id: String,
+    pub label: String,
+    pub state: RowState,
+}
+
+pub enum RowState {
+    Waiting,
+    /// Without a step as long as there is no connection.
+    Active(Option<Step>),
+    Done,
+    Failed(Problem),
+}
+
+/// Shows what is being done with each device.
+pub fn show_rows(ui: &mut Ui, t: &Texts, rows: &[Row], style: Option<GroupAddressStyle>) {
+    ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for row in rows {
+            let mark = match &row.state {
+                RowState::Waiting => Mark::Waiting,
+                RowState::Active(_) => Mark::Active,
+                RowState::Done => Mark::Done,
+                RowState::Failed(_) => Mark::Failed,
+            };
+            show_step(ui, mark, &row.label);
+            ui.indent(("row", &row.id), |ui| match &row.state {
+                RowState::Waiting => {}
+                RowState::Active(step) => show_progress(ui, t, *step),
+                RowState::Done => {
+                    ui.weak(t.device_programmed);
+                }
+                RowState::Failed(problem) => {
+                    ui.colored_label(ui.visuals().error_fg_color, t.problem(problem, style));
+                }
+            });
+        }
+    });
+}
+
+fn show_progress(ui: &mut Ui, t: &Texts, step: Option<Step>) {
+    let current = match step {
+        None => 0,
+        Some(Step::Checking) => 1,
+        Some(Step::Writing { .. }) => 2,
+        Some(Step::Restarting) => 3,
+        Some(Step::Checked) => 4,
+    };
+    let steps = [t.step_connect, t.step_check, t.step_write, t.step_restart];
+    for (index, text) in steps.into_iter().enumerate() {
+        let mark = match index.cmp(&current) {
+            std::cmp::Ordering::Less => Mark::Done,
+            std::cmp::Ordering::Equal => Mark::Active,
+            std::cmp::Ordering::Greater => Mark::Waiting,
+        };
+        show_step(ui, mark, text);
+        if let (2, Some(Step::Writing { done, total })) = (index, step) {
+            let part = done as f32 / total.max(1) as f32;
+            let text = format!("{done} / {total} Bytes");
+            ui.add(ProgressBar::new(part).text(text));
+        }
+    }
 }

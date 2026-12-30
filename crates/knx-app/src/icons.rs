@@ -4,7 +4,7 @@
 use eframe::egui;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 
-use crate::program::Status;
+use crate::program::{Mark, Status};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -164,6 +164,31 @@ pub fn paint_status(ui: &Ui, rect: Rect, status: Status, plain: Option<Color32>,
             painter.line_segment([at(0.0, -0.55), at(0.0, 0.12)], line);
             painter.circle_filled(at(0.0, 0.48), 0.9, color);
         }
+    }
+}
+
+/// The result of a step.
+pub fn paint_mark(ui: &Ui, rect: Rect, mark: Mark) {
+    let painter = ui.painter();
+    let (center, radius) = (rect.center(), rect.width() / 2.0 - 0.7);
+    let at = |x: f32, y: f32| center + vec2(x, y) * radius;
+    let color = match mark {
+        Mark::Done => readable(ui, Color32::from_rgb(0x1F, 0x9D, 0x45)),
+        Mark::Failed => readable(ui, Color32::from_rgb(0xE0, 0x35, 0x2B)),
+        Mark::Waiting | Mark::Active => ui.visuals().weak_text_color(),
+    };
+    let line = Stroke::new(1.3, color);
+    painter.circle_stroke(center, radius, line);
+    match mark {
+        Mark::Done => {
+            let check = vec![at(-0.42, 0.05), at(-0.1, 0.38), at(0.45, -0.32)];
+            painter.add(Shape::line(check, line));
+        }
+        Mark::Failed => {
+            painter.line_segment([at(-0.35, -0.35), at(0.35, 0.35)], line);
+            painter.line_segment([at(-0.35, 0.35), at(0.35, -0.35)], line);
+        }
+        Mark::Waiting | Mark::Active => {}
     }
 }
 

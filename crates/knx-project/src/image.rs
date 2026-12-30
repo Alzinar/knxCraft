@@ -1,6 +1,7 @@
 //! Works out which bytes the settings of a device take in its memory.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -107,6 +108,60 @@ impl ProjectFile {
         Ok(found)
     }
 
+    /// What the memory of a device says about its visible settings. `read` gets
+    /// one byte of it, or `None` if that is unknown. Settings that are not in
+    /// this memory are left out.
+    pub fn settings_in_memory(
+        &self,
+        device: &Device,
+        read: &dyn Fn(u32) -> Option<u8>,
+    ) -> Result<Vec<SettingInMemory>, Error> {
+        let application = &device.application_id;
+        let document = self.program_document(application)?;
+        let program = Program::new(&document.root, application, "en")
+            .ok_or_else(|| Error::NoProductData(application.clone()))?;
+        let element = self.device_element(&device.id)?;
+        let visible = program.evaluate(&stored(&element, Some(&program)))?;
+        let segments = segments(program.root())?;
+        let mut places = HashMap::new();
+        for_each_place(&program, &visible, &mut |place| {
+            let Some((segment, offset)) = place.memory else {
+                return;
+            };
+            let segment = segments.iter().find(|s| s.id == segment);
+            if let Some(SegmentKind::Absolute(start)) = segment.map(|segment| segment.kind) {
+                places.insert(place.key, (start as usize * 8 + offset, place.bits));
+            }
+        });
+        let found = device.parameters.iter().filter_map(|parameter| {
+            // The ID of the parameter is that of the reference without `_R-1`.
+            let (key, _) = parameter.id.rsplit_once('_')?;
+            let (offset, bits) = *places.get(key).filter(|(_, bits)| *bits > 0)?;
+            let addresses = (offset / 8) as u32..(offset + bits).div_ceil(8) as u32;
+            let bytes: Vec<u8> = addresses.clone().map(read).collect::<Option<_>>()?;
+            let mut raw = vec![0_u8; bits.div_ceil(8)];
+            let skip = raw.len() * 8 - bits;
+            for index in 0..bits {
+                let source = offset % 8 + index;
+                let bit = bytes[source / 8] >> (7 - source % 8) & 1;
+                let target = skip + index;
+                raw[target / 8] |= bit << (7 - target % 8);
+            }
+            let value_type = &parameter.value_type;
+            let text = match value_type.decode(&raw) {
+                Some(value) => parameter.show(&value),
+                None => raw.iter().map(|byte| format!("{byte:02X}")).collect(),
+            };
+            Some(SettingInMemory {
+                parameter_id: parameter.id.clone(),
+                addresses,
+                text,
+                is_same: value_type.encode(&parameter.value) == Some(raw),
+            })
+        });
+        Ok(found.collect())
+    }
+
     pub(crate) fn device_element(&self, device_id: &str) -> Result<Element, Error> {
         let mut copy = self.groups().clone();
         let (root, _) = copy.root_mut();
@@ -116,6 +171,18 @@ impl ProjectFile {
             .map(|(element, _)| element.clone())
             .ok_or_else(|| Error::NotFound(device_id.to_owned()))
     }
+}
+
+/// A setting as it stands in the memory of a device.
+#[derive(Debug, Clone)]
+pub struct SettingInMemory {
+    pub parameter_id: String,
+    /// The bytes that it shares with others or has for itself.
+    pub addresses: Range<u32>,
+    /// The value as ETS shows it. Bytes that are no value are in hexadecimal.
+    pub text: String,
+    /// The project has the same value.
+    pub is_same: bool,
 }
 
 /// One parameter of the program, or of a module that is in use.

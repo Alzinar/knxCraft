@@ -24,7 +24,7 @@ use crate::editor::{Editor, Output, new_entries};
 use crate::forms::{Answer, NewForm, Picker};
 use crate::icons::{Icon, paint_choice, paint_icon};
 use crate::model::{Model, Selection, fingerprint};
-use crate::program::{self, Connection, Finder, ProgramForm, Status};
+use crate::program::{self, Connection, Finder, ProgramForm, Row, Status};
 use crate::style;
 use crate::texts::{Language, Texts};
 use crate::tree::{Node, Tree};
@@ -141,6 +141,9 @@ enum Dialog {
     /// Asks whether to replace the file that ETS has exported.
     Original,
     Program(Box<ProgramForm>),
+    /// Shows what is going on with the devices.
+    Progress,
+    Result(Vec<Row>),
     /// Asks whether to leave devices that do not work now.
     Interrupted {
         command: Command,
@@ -177,6 +180,7 @@ pub struct App {
     editor: Editor,
     busy: Option<Busy>,
     dialog: Option<Dialog>,
+    dialog_area: egui::Rect,
     /// Edits that wait for the one before them.
     edits: VecDeque<Edit>,
     /// Waits until all edits are made.
@@ -197,8 +201,8 @@ pub struct App {
     events: Receiver<(u64, program::Event)>,
     events_sender: Sender<(u64, program::Event)>,
     last_run: u64,
-    /// Why devices were not programmed. Waits until no dialog is open.
-    report: Option<String>,
+    /// How programming went. Waits until no dialog is open.
+    results: Option<Vec<Row>>,
     may_leave_interrupted: bool,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::mac::NativeMenu>,
@@ -215,6 +219,7 @@ impl App {
             editor: Editor::new(),
             busy: None,
             dialog: None,
+            dialog_area: egui::Rect::NOTHING,
             edits: VecDeque::new(),
             command: None,
             after_saving: None,
@@ -230,7 +235,7 @@ impl App {
             events,
             events_sender,
             last_run: 0,
-            report: None,
+            results: None,
             may_leave_interrupted: false,
             #[cfg(target_os = "macos")]
             native_menu: None,
@@ -873,12 +878,13 @@ impl App {
         });
     }
 
-    fn status_bar(&self, ui: &mut Ui) {
+    fn status_bar(&mut self, ui: &mut Ui) {
         let t = self.language.texts();
+        let mut wants_details = false;
         ui.horizontal(|ui| match self.busy {
             _ if self.running.is_some() => {
                 if let Some(running) = &self.running {
-                    self.programming_bar(ui, t, running);
+                    wants_details = Self::programming_bar(ui, t, running);
                 }
             }
             Some(Busy::Opening) => {
@@ -897,6 +903,9 @@ impl App {
                 ui.label(&self.status);
             }
         });
+        if wants_details {
+            self.dialog = Some(Dialog::Progress);
+        }
     }
 
     fn dialog(&mut self, ctx: &Context, frame: &eframe::Frame) {
@@ -910,7 +919,10 @@ impl App {
         let mut is_closed = false;
         let mut program_answer = None;
         let group_style = self.open.as_ref().map(|open| open.model.style);
-        let is_wide = matches!(dialog, Dialog::Program(_));
+        let is_wide = matches!(
+            dialog,
+            Dialog::Program(_) | Dialog::Progress | Dialog::Result(_)
+        );
         // A click next to it would lose what the user has typed.
         let keeps_input = !matches!(dialog, Dialog::Message { .. } | Dialog::Picker(_));
         let frame_style = Frame::popup(&ctx.global_style())
@@ -934,6 +946,15 @@ impl App {
                 Dialog::New(form) => answer = form.show(ui, t),
                 Dialog::Picker(picker) => answer = picker.show(ui, t),
                 Dialog::Program(form) => program_answer = form.show(ui, t, group_style),
+                Dialog::Progress => {
+                    let running = self.running.as_ref();
+                    is_closed = running.is_none_or(|r| Self::show_progress(ui, t, r));
+                }
+                Dialog::Result(rows) => match Self::show_results(ui, t, rows, group_style) {
+                    Some(true) => is_confirmed = true,
+                    Some(false) => is_closed = true,
+                    None => {}
+                },
                 Dialog::Interrupted { devices, .. } => {
                     ui.heading(t.leave_interrupted);
                     ui.add_space(6.0);
@@ -1018,11 +1039,20 @@ impl App {
                 }
             }
         });
+        // The dialog is centered with the size of the last frame.
+        if self.dialog_area != response.response.rect {
+            self.dialog_area = response.response.rect;
+            ctx.request_repaint();
+        }
         let is_closed = is_closed
             || matches!(answer, Some(Answer::Cancel))
             // `should_close` takes the key away, so look for it first.
             || ctx.input(|input| input.key_pressed(Key::Escape))
             || (response.should_close() && !keeps_input);
+        if is_closed || is_confirmed || is_refused || program_answer.is_some() {
+            // What follows was not drawn yet.
+            ctx.request_repaint();
+        }
         if matches!(self.dialog, Some(Dialog::Program(_))) {
             let answer = program_answer.or(is_closed.then_some(program::Answer::Close));
             if let Some(answer) = answer {
@@ -1050,6 +1080,7 @@ impl App {
                     self.save();
                 }
                 Some(Dialog::Unsaved(command)) => self.leave_project(ctx, frame, &command),
+                Some(Dialog::Result(_)) => self.save(),
                 Some(Dialog::Interrupted { command, .. }) => {
                     self.may_leave_interrupted = true;
                     self.command = Some(command);
@@ -1204,9 +1235,10 @@ impl eframe::App for App {
             self.command(&ctx, command);
         }
         if self.dialog.is_none()
-            && let Some(report) = self.report.take()
+            && let Some(results) = self.results.take()
         {
-            self.message(self.language.texts().not_programmed, report);
+            self.dialog = Some(Dialog::Result(results));
+            ctx.request_repaint();
         }
         if self.is_idle()
             && let Some(command) = self.command.take()

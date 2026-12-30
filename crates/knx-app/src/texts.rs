@@ -207,10 +207,36 @@ texts! {
     program: "Programmieren…", "Program…";
     program_all: "Alle programmieren…", "Program all…";
     program_title: "Geräte programmieren", "Program devices";
-    connect_note: "KnxCraft liest zuerst die Geräte und zeigt, was sich ändert. Geschrieben wird erst, wenn du zustimmst.", "KnxCraft first reads the devices and shows what will change. Nothing is written before you agree.";
-    found_interfaces: "Schnittstellen in deinem Netzwerk", "Interfaces in your network";
     search_again: "Erneut suchen", "Search again";
-    none_found: "Es wurde keine Schnittstelle gefunden. Du kannst die Adresse unten eingeben.", "No interface was found. You can enter the address below.";
+    searching: "KNX-IP-Schnittstellen werden gesucht…", "Searching for KNX IP interfaces…";
+    found: "Gefunden:", "Found:";
+    found_interface: "Diese KNX-IP-Schnittstelle wurde gefunden:", "This KNX IP interface was found:";
+    choose_interface: "Es wurden mehrere KNX-IP-Schnittstellen gefunden. Welche soll KnxCraft verwenden?", "Several KNX IP interfaces were found. Which one should KnxCraft use?";
+    none_found: "Es wurde keine KNX-IP-Schnittstelle gefunden. Suche erneut, oder gib die Adresse ein.", "No KNX IP interface was found. Search again, or enter the address.";
+    type_address: "Adresse eingeben", "Enter address";
+    interface_used: "Schnittstelle:", "Interface:";
+    connecting: "Verbindung wird aufgebaut…", "Connecting…";
+    connected: "Verbunden", "Connected";
+    reading_device: "Wird gelesen:", "Reading:";
+    checking: "Dabei ändert sich nichts in den Geräten.", "This changes nothing in the devices.";
+    devices_read: "Geräte gelesen, noch nichts geschrieben", "Devices read, nothing written yet";
+    preview_note: "Soll KnxCraft das in die Geräte schreiben? Jedes Gerät startet am Ende neu.", "Should KnxCraft write this to the devices? Each device restarts at the end.";
+    foreign: "Außerdem im Gerät anders", "Also different in the device";
+    foreign_note: "Das hast du seit dem Öffnen des Projekts nicht geändert. Programmieren überschreibt es mit dem Stand des Projekts.", "You have not changed this since you opened the project. Programming overwrites it with what the project has.";
+    step_connect: "Verbinden", "Connect";
+    step_check: "Prüfen, ob das Gerät noch unverändert ist", "Check that the device is still the same";
+    step_write: "Schreiben", "Write";
+    step_restart: "Neu starten und den Inhalt vergleichen", "Restart and compare the content";
+    device_programmed: "Programmiert. Das Gerät hat jetzt den Stand des Projekts.", "Programmed. The device now has what the project has.";
+    result_good: "Programmieren abgeschlossen", "Programming finished";
+    not_programmed: "Nicht alle Geräte wurden programmiert", "Not all devices were programmed";
+    save_hint: "Speichere das Projekt, damit es zu den Geräten passt.", "Save the project so that it matches the devices.";
+    save_project: "Projekt speichern", "Save project";
+    close: "Schließen", "Close";
+    programming_title: "Geräte werden programmiert", "Programming devices";
+    details: "Details", "Details";
+    in_background: "Im Hintergrund fortsetzen", "Continue in the background";
+    still_programming_text: "Warte, bis das fertig ist, oder halte es unten im Fenster an.", "Wait until this is finished, or stop it at the bottom of the window.";
     local_network: "Erlaube KnxCraft den Zugriff in den Systemeinstellungen unter „Datenschutz & Sicherheit“ > „Lokales Netzwerk“, falls er dort ausgeschaltet ist.", "If it is turned off, allow KnxCraft in System Settings under Privacy & Security > Local Network.";
     no_keys: "Das Projekt enthält keine Schlüssel für diese Schnittstelle.", "The project has no keys for this interface.";
     interface: "KNX-IP-Schnittstelle", "KNX IP interface";
@@ -220,10 +246,8 @@ texts! {
     tunnel: "Tunnel", "Tunnel";
     skip_identity: "Trotzdem verbinden, ohne die Echtheit der Schnittstelle zu prüfen", "Connect anyway, without checking that it is the right interface";
     check: "Verbinden und prüfen", "Connect and check";
-    checking: "Die Geräte werden gelesen. Dabei ändert sich nichts.", "Reading the devices. Nothing changes.";
-    preview_note: "Das ändert sich in den Geräten. Jedes Gerät startet am Ende neu.", "This will change in the devices. Each device restarts at the end.";
     nothing_to_program: "KnxCraft schreibt nichts in diese Geräte.", "KnxCraft writes nothing to these devices.";
-    before: "Bisher", "Before";
+    before: "Im Gerät", "In the device";
     after: "Neu", "After";
     up_to_date: "Das Gerät ist schon auf dem Stand des Projekts.", "The device is up to date with the project already.";
     links_untested: "Verknüpfungen und Kommunikationsobjekte hat KnxCraft bisher nur in ein simuliertes Gerät geschrieben, noch nie in ein echtes.", "So far, KnxCraft has written links and group objects only to a simulated device, never to a real one.";
@@ -233,10 +257,7 @@ texts! {
     stop: "Nach diesem Gerät anhalten", "Stop after this device";
     stopping: "Hält nach diesem Gerät an", "Stopping after this device";
     programmed: "Programmierte Geräte:", "Devices programmed:";
-    not_programmed: "Nicht alle Geräte wurden programmiert", "Not all devices were programmed";
-    unexpected_end: "Das Programmieren ist unerwartet abgebrochen. Prüfe die Geräte noch einmal.", "Programming has ended unexpectedly. Check the devices again.";
     still_programming: "Es werden noch Geräte programmiert", "Devices are still being programmed";
-    still_programming_text: "Warte, bis das fertig ist, oder halte es unten im Fenster an.", "Wait until this is finished, or stop it at the bottom of the window.";
     leave_interrupted: "Ein Gerät ist nicht fertig programmiert", "A device is not programmed completely";
     leave_interrupted_text: "Diese Geräte arbeiten nicht, bis sie wieder programmiert sind. KnxCraft kann das nur, solange das Projekt offen ist, danach geht es nur mit der ETS:", "These devices do not work until they are programmed again. KnxCraft can only do that while the project is open, and afterwards only ETS can:";
     leave_anyway: "Trotzdem fortfahren", "Continue anyway";
@@ -280,6 +301,14 @@ impl Texts {
         format!("{count} {word}")
     }
 
+    pub fn foreign_bytes(&self, count: usize) -> String {
+        if self.is_german {
+            format!("Weitere Unterschiede bei Einstellungen oder Verknüpfungen, in Bytes: {count}")
+        } else {
+            format!("Other differences in settings or links, in bytes: {count}")
+        }
+    }
+
     pub fn bytes_change(&self, count: usize) -> String {
         match (count, self.is_german) {
             (1, true) => "1 Byte im Speicher ändert sich".to_owned(),
@@ -314,17 +343,10 @@ impl Texts {
                 "Die Geräte sind mit einem Schlüssel (BCU-Schlüssel) gesperrt. Das unterstützt KnxCraft noch nicht.",
                 "The devices are locked with a key (BCU key), which KnxCraft does not support yet.",
             ),
-            Problem::Unexpected(count) => {
-                return if self.is_german {
-                    format!(
-                        "Das Gerät enthält nicht den Stand, mit dem das Projekt geöffnet wurde (abweichende Bytes: {count}). Programmieren würde auch das ändern, deshalb bleibt es unverändert."
-                    )
-                } else {
-                    format!(
-                        "The device does not have the settings or links of the project as it was opened (bytes that differ: {count}). Programming would change that too, so the device is left alone."
-                    )
-                };
-            }
+            Problem::Crashed => self.pick(
+                "Das Programmieren ist unerwartet abgebrochen. Prüfe das Gerät noch einmal.",
+                "Programming has ended unexpectedly. Check the device again.",
+            ),
             Problem::NotStarted => self.pick("Nicht begonnen.", "Not started."),
             Problem::Project(error) => return self.error(error, style),
             Problem::Connection(error) => {

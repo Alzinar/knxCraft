@@ -62,6 +62,14 @@ fn wait_for_the_end(app: &mut Harness<App>) {
     app.run_ok();
 }
 
+/// Closes the dialog with the result.
+fn close_result(app: &mut Harness<App>, title: &str) {
+    assert_eq!(count(app, title), 1);
+    click(app, "Close");
+}
+
+const FINISHED: &str = "Programming finished";
+
 #[test]
 fn programs_a_device_after_the_user_has_agreed() {
     let file = File::with("program", &project_archive());
@@ -84,7 +92,12 @@ fn programs_a_device_after_the_user_has_agreed() {
         marks(&app, "Queued for programming") + marks(&app, "Programming"),
         3
     );
+    assert_eq!(count(&app, "Programming devices"), 1);
+    wait_for(&mut app, "Restart and compare the content");
     wait_for_the_end(&mut app);
+    let text = "Programmed. The device now has what the project has.";
+    assert_eq!(count(&app, text), 1);
+    close_result(&mut app, FINISHED);
     let mut expected = LOADED_MEMORY;
     expected[1] = 30;
     assert_eq!(memory(&simulator), expected);
@@ -106,15 +119,44 @@ fn programs_a_device_after_the_user_has_agreed() {
 }
 
 #[test]
-fn leaves_a_device_alone_that_someone_else_has_changed() {
+fn shows_what_else_is_different_in_the_device() {
     let file = File::with("foreign", &project_archive());
     let simulator = button();
-    lock(&simulator).device.memory[START + 3] = 0x05;
+    // Someone else has made the LED blue. The other byte is no setting.
+    lock(&simulator).device.memory[START + 3] = 0x29;
+    let mut app = changed(&file);
+    let interface = serve(&simulator);
+    check(&mut app, BUTTON, "Program…", interface);
+    assert_eq!(count(&app, "Also different in the device"), 1);
+    assert_eq!((count(&app, "Blue"), count(&app, "20")), (1, 1));
+    assert_eq!(count(&app, "2 bytes of the memory change"), 1);
+    click(&mut app, "Cancel");
+    assert_eq!(memory(&simulator)[3], 0x29);
+    assert_eq!(lock(&simulator).device.restarts, 0);
+
+    // The device follows the project only after the user has agreed.
+    check(&mut app, BUTTON, "Program…", interface);
+    click(&mut app, "Program 1 device");
+    wait_for_the_end(&mut app);
+    close_result(&mut app, FINISHED);
+    let mut expected = LOADED_MEMORY;
+    expected[1] = 30;
+    assert_eq!(memory(&simulator), expected);
+    assert_eq!(marks(&app, CHANGED), 0);
+}
+
+#[test]
+fn writes_nothing_if_the_device_changes_after_the_check() {
+    let file = File::with("late", &project_archive());
+    let simulator = button();
     let mut app = changed(&file);
     check(&mut app, BUTTON, "Program…", serve(&simulator));
-    assert_eq!(count(&app, "KnxCraft writes nothing to these devices."), 1);
-    click(&mut app, "OK");
+    lock(&simulator).device.memory[START + 3] = 0x29;
+    click(&mut app, "Program 1 device");
+    wait_for_the_end(&mut app);
+    close_result(&mut app, "Not all devices were programmed");
     assert_eq!(lock(&simulator).device.restarts, 0);
+    assert_eq!(memory(&simulator)[1], LOADED_MEMORY[1]);
     assert_eq!(marks(&app, CHANGED), 3);
 }
 
@@ -134,6 +176,7 @@ fn programs_a_project_that_was_saved_with_changes() {
     assert_eq!(count(&app, "1 byte of the memory changes"), 1);
     click(&mut app, "Program 1 device");
     wait_for_the_end(&mut app);
+    close_result(&mut app, FINISHED);
     assert_eq!(memory(&simulator)[1], 30);
     assert_eq!(marks(&app, CHANGED), 0);
 }
@@ -176,8 +219,7 @@ fn repeats_an_interrupted_attempt() {
 
     let simulator = button();
     let (mut app, _) = program(&simulator, limit);
-    assert_eq!(count(&app, "Not all devices were programmed"), 1);
-    click(&mut app, "OK");
+    close_result(&mut app, "Not all devices were programmed");
     assert_eq!(marks(&app, INTERRUPTED), 3);
     let interface = serve(&simulator);
 
@@ -188,6 +230,7 @@ fn repeats_an_interrupted_attempt() {
     check(&mut app, BUTTON, "Program…", interface);
     click(&mut app, "Program 1 device");
     wait_for_the_end(&mut app);
+    close_result(&mut app, FINISHED);
     assert_eq!(memory(&simulator)[1], 30);
     assert_eq!(marks(&app, INTERRUPTED) + marks(&app, CHANGED), 0);
 }
@@ -202,15 +245,26 @@ fn asks_again_without_a_connection() {
     assert_eq!(marks(&app, CHANGED), 3);
 }
 
+fn found(last: u8, individual: &str, needs_secure: Option<bool>) -> FoundInterface {
+    FoundInterface {
+        address: format!("192.0.2.{last}:3671").parse().unwrap(),
+        individual_address: individual.into(),
+        name: format!("Model {last}"),
+        needs_secure,
+    }
+}
+
 /// Opens the dialog and waits until the search has ended.
-fn search(app: &mut Harness<App>) {
+fn search(app: &mut Harness<App>, interfaces: Vec<FoundInterface>) {
+    app.state_mut()
+        .find_interfaces_with(Arc::new(move |report| report(&interfaces)));
     right_click(app, BUTTON);
     click(app, "Program…");
     wait_for(app, "Search again");
 }
 
 #[test]
-fn finds_the_interface() {
+fn uses_the_only_interface_without_a_question() {
     let file = File::with("search", &project_archive());
     let simulator = button();
     let mut app = changed(&file);
@@ -219,50 +273,46 @@ fn finds_the_interface() {
         .find_interfaces_with(Arc::new(move |report| {
             search_at(interface, Duration::from_millis(300), report).unwrap();
         }));
-    search(&mut app);
-    assert_eq!(count(&app, "15.15.250 KnxCraft Simulator"), 1);
-    // It is the only one, so it is chosen already.
-    click(&mut app, "Connect and check");
-    wait_until_idle(&mut app);
-    assert_eq!(count(&app, "1 byte of the memory changes"), 1);
+    right_click(&mut app, BUTTON);
+    click(&mut app, "Program…");
+    assert_eq!(count(&app, "Searching for KNX IP interfaces…"), 1);
+    wait_for(&mut app, "1 byte of the memory changes");
+    let text = "Interface: 15.15.250 KnxCraft Simulator (127.0.0.1)";
+    assert_eq!(count(&app, text), 1);
+    // The device was only read.
+    assert_eq!(memory(&simulator), LOADED_MEMORY);
+    assert_eq!(lock(&simulator).device.restarts, 0);
 }
 
 #[test]
 fn lets_the_user_choose_between_interfaces() {
-    let found = |last: u8, individual: &str, needs_secure| FoundInterface {
-        address: format!("192.0.2.{last}:3671").parse().unwrap(),
-        individual_address: individual.into(),
-        name: format!("Model {last}"),
-        needs_secure,
-    };
-    let interfaces = [
+    let file = File::with("choice", &project_archive());
+    let mut app = changed(&file);
+    let interfaces = vec![
         found(1, "1.1.6", Some(false)),
         found(2, "1.1.7", Some(true)),
     ];
-    let file = File::with("choice", &project_archive());
-    let mut app = changed(&file);
-    app.state_mut()
-        .find_interfaces_with(Arc::new(move |report| report(&interfaces)));
-    search(&mut app);
-    let host = |app: &Harness<App>| field(app, "KNX IP interface").value();
-    assert_eq!(host(&app).unwrap_or_default(), "");
+    search(&mut app, interfaces);
     // One has a name in the project, the other one only its own.
     assert_eq!(count(&app, "Model 1, 192.0.2.1"), 1);
     assert_eq!(count(&app, "192.0.2.2, KNX IP Secure"), 1);
-    assert_eq!(
-        count(&app, "The project has no keys for this interface."),
-        1
-    );
+    let text = "The project has no keys for this interface.";
+    assert_eq!(count(&app, text), 1);
+    // Nothing happens before there is a choice.
+    click(&mut app, "Connect and check");
+    assert!(!app.state().is_busy());
     click(&mut app, "1.1.7 Model 2");
-    assert_eq!(host(&app).as_deref(), Some("192.0.2.2"));
+    click(&mut app, "Enter address");
+    let host = field(&app, "KNX IP interface").value();
+    assert_eq!(host.as_deref(), Some("192.0.2.2"));
 }
 
 #[test]
 fn says_that_no_interface_was_found() {
     let file = File::with("none", &project_archive());
     let mut app = changed(&file);
-    app.state_mut().find_interfaces_with(Arc::new(|_| {}));
-    search(&mut app);
-    let text = "No interface was found. You can enter the address below.";
+    search(&mut app, Vec::new());
+    let text = "No KNX IP interface was found. Search again, or enter the address.";
     assert_eq!(count(&app, text), 1);
+    field(&app, "KNX IP interface");
 }

@@ -1,19 +1,21 @@
 //! The part of the app that programs devices.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use eframe::egui;
 use egui::{Context, Ui};
-use knx_project::{Device, Error, Loaded, ProjectFile};
+use knx_project::{Device, Error, GroupAddressStyle, Loaded, ProjectFile};
 
 use super::{App, Command, Dialog, Open};
 use crate::model::device_label;
 use crate::program::{
-    Answer, Check, Checked, Event, Item, Plan, Problem, ProgramForm, State, Status, check, program,
+    Answer, Check, Checked, Event, Item, Plan, Problem, ProgramForm, Row, RowState, State, Status,
+    check, program, show_rows,
 };
+use crate::style::main_button;
 use crate::texts::Texts;
 
 /// What is known about the devices, besides the project itself.
@@ -87,13 +89,34 @@ impl Devices {
 
 /// Devices that are being programmed in the background.
 pub struct Running {
-    waiting: VecDeque<String>,
-    current: Option<String>,
-    count: usize,
-    done: usize,
-    /// The devices that were not programmed, with the reason.
-    failures: Vec<(String, Problem)>,
+    rows: Vec<Row>,
+    /// Name of the interface.
+    interface: String,
     is_stopped: Arc<AtomicBool>,
+}
+
+impl Running {
+    fn set(&mut self, id: &str, state: RowState) {
+        if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
+            row.state = state;
+        }
+    }
+
+    /// The device that is being programmed, with its position.
+    fn current(&self) -> Option<(usize, &Row)> {
+        let mut rows = self.rows.iter().enumerate();
+        rows.find(|(_, row)| matches!(row.state, RowState::Active(_)))
+    }
+
+    fn has_waiting(&self) -> bool {
+        let mut rows = self.rows.iter();
+        rows.any(|row| matches!(row.state, RowState::Waiting))
+    }
+}
+
+fn count_done(rows: &[Row]) -> usize {
+    let done = rows.iter().filter(|r| matches!(r.state, RowState::Done));
+    done.count()
 }
 
 impl Open {
@@ -122,11 +145,11 @@ impl Open {
     fn status(&self, running: Option<&Running>, device: &Device) -> Option<Status> {
         let id = &device.id;
         if let Some(running) = running {
-            if running.current.as_ref() == Some(id) {
-                return Some(Status::Programming);
-            }
-            if running.waiting.contains(id) {
-                return Some(Status::Queued);
+            let row = running.rows.iter().find(|row| row.id == *id);
+            match row.map(|row| &row.state) {
+                Some(RowState::Active(_)) => return Some(Status::Programming),
+                Some(RowState::Waiting) => return Some(Status::Queued),
+                _ => {}
             }
         }
         if self.devices.interrupted.contains_key(id) {
@@ -170,7 +193,11 @@ impl App {
             let device = open.model.device(id);
             device.is_some_and(|device| open.status(None, device).is_some())
         };
-        let ids: Vec<_> = ids.iter().filter(wanted).cloned().collect();
+        let ids = ids.iter().filter(wanted).map(|id| {
+            let label = open.model.device(id).map(device_label);
+            (id.clone(), label.unwrap_or_default())
+        });
+        let ids: Vec<_> = ids.collect();
         if ids.is_empty() {
             return;
         }
@@ -248,14 +275,16 @@ impl App {
         let items: Vec<_> = items.collect();
         let is_cancelled = Arc::clone(&form.is_cancelled);
         let (file, original) = (Arc::clone(&open.file), Arc::clone(&open.original_file));
-        form.checking(0);
+        form.connecting();
         self.run_on_bus(ctx, move |send| {
             check(items, &file, &original, &interface, &is_cancelled, send);
         });
     }
 
     fn program_devices(&mut self, ctx: &Context, plans: Vec<Plan>) {
-        self.dialog = None;
+        let Some(Dialog::Program(form)) = self.dialog.take() else {
+            return;
+        };
         let Some(open) = &self.open else { return };
         // The keys were there for the check just now.
         let Ok(interface) = self.connection.interface(&open.file) else {
@@ -263,12 +292,14 @@ impl App {
         };
         let is_stopped = Arc::new(AtomicBool::new(false));
         self.status.clear();
+        let row = |plan: &Plan| Row {
+            id: plan.id.clone(),
+            label: plan.label.clone(),
+            state: RowState::Waiting,
+        };
         self.running = Some(Running {
-            waiting: plans.iter().map(|plan| plan.id.clone()).collect(),
-            current: None,
-            count: plans.len(),
-            done: 0,
-            failures: Vec::new(),
+            rows: plans.iter().map(row).collect(),
+            interface: form.interface_name(),
             is_stopped: Arc::clone(&is_stopped),
         });
         self.run_on_bus(ctx, move |send| {
@@ -282,6 +313,7 @@ impl App {
             let _end = End(send);
             program(plans, &interface, &is_stopped, send);
         });
+        self.dialog = Some(Dialog::Progress);
         self.mark_devices();
     }
 
@@ -325,26 +357,31 @@ impl App {
             }
             Event::Started(id) => {
                 if let Some(running) = &mut self.running {
-                    running.waiting.retain(|waiting| *waiting != id);
-                    running.current = Some(id);
+                    running.set(&id, RowState::Active(None));
+                }
+            }
+            Event::Step(step) => {
+                let rows = self.running.iter_mut().flat_map(|r| &mut r.rows);
+                for row in rows {
+                    if let RowState::Active(current) = &mut row.state {
+                        *current = Some(step);
+                    }
                 }
             }
             Event::Finished(plan, result) => {
                 let (Some(open), Some(running)) = (&mut self.open, &mut self.running) else {
                     return;
                 };
-                running.waiting.retain(|waiting| *waiting != plan.id);
-                running.current = None;
                 let devices = &mut open.devices;
                 match result {
                     Ok(()) => {
-                        running.done += 1;
+                        running.set(&plan.id, RowState::Done);
                         devices.interrupted.remove(&plan.id);
                         devices.programmed.insert(plan.id, plan.state);
                         devices.is_unsaved = true;
                     }
                     Err(problem) => {
-                        running.failures.push((plan.label.clone(), problem));
+                        running.set(&plan.id, RowState::Failed(problem));
                         if plan.started {
                             devices.interrupted.insert(plan.id.clone(), plan);
                             devices.is_unsaved = true;
@@ -353,25 +390,68 @@ impl App {
                 }
             }
             Event::Ended => {
-                let style = self.style();
-                let Some(running) = self.running.take() else {
+                let Some(mut running) = self.running.take() else {
                     return;
                 };
-                self.status = format!("{} {} / {}", t.programmed, running.done, running.count);
-                let lines = running
-                    .failures
-                    .iter()
-                    .map(|(label, problem)| format!("{label}\n{}", t.problem(problem, style)));
-                let mut lines: Vec<_> = lines.collect();
-                if running.done + running.failures.len() < running.count {
-                    // Only after a crash of the thread.
-                    lines.push(t.unexpected_end.to_owned());
+                for row in &mut running.rows {
+                    if matches!(row.state, RowState::Waiting | RowState::Active(_)) {
+                        // Only after a crash of the thread.
+                        row.state = RowState::Failed(Problem::Crashed);
+                    }
                 }
-                if !lines.is_empty() {
-                    self.report = Some(lines.join("\n\n"));
+                let (done, count) = (count_done(&running.rows), running.rows.len());
+                self.status = format!("{} {done} / {count}", t.programmed);
+                if matches!(self.dialog, Some(Dialog::Progress)) {
+                    self.dialog = None;
                 }
+                self.results = Some(running.rows);
             }
         }
+    }
+
+    /// What is being done. Returns whether to go on without the dialog.
+    pub(super) fn show_progress(ui: &mut Ui, t: &Texts, running: &Running) -> bool {
+        ui.heading(t.programming_title);
+        ui.add_space(6.0);
+        ui.weak(format!("{} {}", t.interface_used, running.interface));
+        ui.add_space(8.0);
+        show_rows(ui, t, &running.rows, None);
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            let is_hidden = ui.button(t.in_background).clicked();
+            running.stop_button(ui, t);
+            is_hidden
+        })
+        .inner
+    }
+
+    /// How it went. Returns what the user has chosen: to save, or only to close.
+    pub(super) fn show_results(
+        ui: &mut Ui,
+        t: &Texts,
+        rows: &[Row],
+        style: Option<GroupAddressStyle>,
+    ) -> Option<bool> {
+        let done = count_done(rows);
+        ui.heading(if done == rows.len() {
+            t.result_good
+        } else {
+            t.not_programmed
+        });
+        ui.add_space(8.0);
+        show_rows(ui, t, rows, style);
+        if done > 0 {
+            ui.add_space(8.0);
+            ui.label(t.save_hint);
+        }
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if done > 0 && ui.add(main_button(ui, t.save_project)).clicked() {
+                return Some(true);
+            }
+            ui.button(t.close).clicked().then_some(false)
+        })
+        .inner
     }
 
     /// Whether the project has to stay open. Tells the user why.
@@ -400,22 +480,30 @@ impl App {
         self.running.is_some() || open.is_some_and(|open| !open.devices.interrupted.is_empty())
     }
 
-    pub(super) fn programming_bar(&self, ui: &mut Ui, t: &Texts, running: &Running) {
+    /// Returns whether the user wants to see more.
+    pub(super) fn programming_bar(ui: &mut Ui, t: &Texts, running: &Running) -> bool {
         ui.spinner();
-        let model = self.open.as_ref().map(|open| &open.model);
-        let current = running.current.as_ref();
-        let device = current.and_then(|id| model?.device(id));
-        let label = device.map(device_label).unwrap_or_default();
-        let position = running.done + running.failures.len() + 1;
-        let position = position.min(running.count);
+        let (index, label) = match running.current() {
+            Some((index, row)) => (index, row.label.as_str()),
+            None => (0, ""),
+        };
+        let count = running.rows.len();
         ui.label(format!(
-            "{} {label} ({position} / {})",
-            t.programming, running.count
+            "{} {label} ({} / {count})",
+            t.programming,
+            index + 1
         ));
-        if running.is_stopped.load(Ordering::Relaxed) {
+        running.stop_button(ui, t);
+        ui.button(t.details).clicked()
+    }
+}
+
+impl Running {
+    fn stop_button(&self, ui: &mut Ui, t: &Texts) {
+        if self.is_stopped.load(Ordering::Relaxed) {
             ui.weak(t.stopping);
-        } else if ui.button(t.stop).clicked() {
-            running.is_stopped.store(true, Ordering::Relaxed);
+        } else if self.has_waiting() && ui.button(t.stop).clicked() {
+            self.is_stopped.store(true, Ordering::Relaxed);
         }
     }
 }

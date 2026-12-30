@@ -14,14 +14,15 @@ import a project that was changed outside of ETS, so keep the original file.
 
 An icon marks every device that has other settings or links in the project than in its memory,
 and everything above it in the trees. Right-click it and choose **Program…**, or **Program
-all…** on a building, line or group. The app lists the KNX IP interfaces that it finds in your
-network. You can also type an address. It then reads the devices and shows what will change. It
-writes only after you agree. Many devices cannot be programmed yet,
-and the app says why. The [limits of the MCP server](docs/mcp-server.md#limits) apply here too. New
-devices can only be put into operation through the MCP server so far.
+all…** on a building, line or group. The app searches your network for KNX IP interfaces. It uses
+the only one, or asks which one to take. You can also type an address. It then reads the devices
+and shows what will change, and what else differs in them, for example after someone has
+programmed them with another tool. It writes only after you agree, and shows each step and the
+result. Many devices cannot be programmed yet, and the app says why. The
+[limits of the MCP server](docs/mcp-server.md#limits) apply here too. New devices can only be put
+into operation through the MCP server so far.
 
-If you program a device, save the project afterwards. Otherwise the project does not match the
-device any more, and KnxCraft refuses to program it the next time.
+If you program a device, save the project afterwards, so that it matches the device.
 
 ```
 cargo run --release -p knx-app

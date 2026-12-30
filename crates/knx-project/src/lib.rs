@@ -34,7 +34,7 @@ pub use compare::{
 pub use devices::{Device, Flags, GroupObject, LinkedGroup};
 pub use groups::{Group, GroupAddresses, GroupRange};
 pub use history::Step;
-pub use image::{DeviceImage, Location, Segment, SegmentKind};
+pub use image::{DeviceImage, Location, Segment, SegmentKind, SettingInMemory};
 pub use interfaces::SecureTunnel;
 pub use links::Link;
 pub use parameters::{Effects, ParameterEdit};
