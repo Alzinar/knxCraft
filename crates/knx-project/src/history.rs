@@ -1,5 +1,7 @@
 //! Steps for undoing edits and making them again.
 
+use std::sync::Arc;
+
 use crate::{Error, ProjectFile};
 
 /// The difference between two versions of a project. It holds only the part of
@@ -10,6 +12,8 @@ pub struct Step {
     /// Length of the part that is replaced.
     length: usize,
     text: String,
+    /// The other files, if product data was added.
+    archive: Option<Arc<Vec<u8>>>,
 }
 
 impl Step {
@@ -26,6 +30,7 @@ impl Step {
             start,
             length: from.len() - end,
             text: to[..to.len() - end].to_owned(),
+            archive: None,
         }
     }
 }
@@ -34,7 +39,12 @@ impl ProjectFile {
     /// The step that leads from this version to `other`, which must come from
     /// the same file.
     pub fn step_to(&self, other: &Self) -> Step {
-        Step::between(&self.groups().to_xml(), &other.groups().to_xml())
+        let step = Step::between(&self.groups().to_xml(), &other.groups().to_xml());
+        let is_same = Arc::ptr_eq(self.archive(), other.archive());
+        Step {
+            archive: (!is_same).then(|| other.archive().clone()),
+            ..step
+        }
     }
 
     /// Goes one step. The step must have been made for exactly this version.
@@ -46,7 +56,11 @@ impl ProjectFile {
             return Err(Error::Xml("the step belongs to another version".into()));
         }
         xml.replace_range(part, &step.text);
-        self.groups_mut().replace_document(&xml)
+        self.groups_mut().replace_document(&xml)?;
+        if let Some(archive) = &step.archive {
+            self.set_archive(archive.clone());
+        }
+        Ok(())
     }
 }
 

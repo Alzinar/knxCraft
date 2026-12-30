@@ -17,7 +17,7 @@ use crate::edit::{Edit, LinkId, NewKind, parse_type};
 use crate::fields::Fields;
 use crate::icons::{Icon, paint_icon};
 use crate::model::{
-    Model, Page, Selection, datapoint_types, device_label, device_name, join, pages,
+    Model, Page, Selection, datapoint_types, device_label, device_name, join, pages, version_text,
 };
 use crate::texts::Texts;
 
@@ -610,11 +610,7 @@ fn device_properties(
     details: &DeviceDetails,
     out: &mut Output,
 ) {
-    // The high half of the version is the main version, as in ETS.
-    let version = device
-        .application_version
-        .map(|version| format!("V{}.{}", version >> 4, version & 15))
-        .unwrap_or_default();
+    let version = version_text(device.application_version);
     let loaded = [
         (details.loaded.address, t.loaded_address),
         (details.loaded.application, t.loaded_application),

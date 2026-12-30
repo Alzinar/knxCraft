@@ -3,8 +3,11 @@
 //! An edit works on a copy of the project, so that it can run in the
 //! background and be dropped if the user does not agree to its effects.
 
+use std::sync::Arc;
+
 use knx_project::{
-    DatapointType, Error, GroupAddress, GroupAddressStyle, ProjectFile, Property, Step,
+    DatapointType, Error, GroupAddress, GroupAddressStyle, Product, ProductFile, ProjectFile,
+    Property, Step,
 };
 
 use crate::model::{Model, Selection, device_label, join};
@@ -36,12 +39,24 @@ pub enum Edit {
         name: String,
         datapoint_type: String,
     },
+    AddDevice(Box<NewDevice>),
     DeleteGroup(String),
     DeleteRange(String),
     Link(LinkId),
     Unlink(LinkId),
     /// Makes the group address the one that the object sends to.
     Send(LinkId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewDevice {
+    /// ID of the part of the building, if there is one.
+    pub place: Option<String>,
+    pub address: String,
+    pub name: String,
+    pub product: Product,
+    /// Where the product comes from, if the project does not have it.
+    pub source: Option<Arc<ProductFile>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +171,17 @@ impl Edit {
                         Selection::Group(groups.add_group(address, name, datapoint_type)?)
                     }
                 });
+            }
+            Self::AddDevice(new) => {
+                if let Some(source) = &new.source {
+                    file.import_product(source, &new.product)?;
+                }
+                let id = file.add_device(new.address.trim(), &new.product, new.name.trim())?;
+                if let Some(place) = &new.place {
+                    file.place_device(&id, place)?;
+                }
+                select = Some(Selection::Device(id.clone()));
+                devices.push(id);
             }
             Self::DeleteGroup(id) => {
                 for usage in model.uses(id) {

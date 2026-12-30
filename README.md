@@ -14,15 +14,23 @@ group address removes links and sets the address that an object sends to. You ca
 devices, buildings, rooms, lines and group addresses. If a change deletes links, the app asks first. All edits can be undone. ETS does not
 import a project that was changed outside of ETS, so keep the original file.
 
+To add a device, right-click a room or another part of a building and choose **Add device…**.
+Take one of the products that the project has already, or load the product file (`.knxprod`) of
+the manufacturer. The app copies the data of the chosen product into the project.
+
 An icon marks every device that has other settings or links in the project than in its memory,
 and everything above it in the trees. Right-click it and choose **Program…**, or **Program
-all…** on a building, line or group. The app searches your network for KNX IP interfaces. It uses
+all…** on a building, line or group. A dialog lists all steps and shows how far they are.
+The app searches your network for KNX IP interfaces. It uses
 the only one, or asks which one to take. You can also type an address. It then reads the devices
 and shows what will change, and what else differs in them, for example after someone has
 programmed them with another tool. It writes only after you agree, and shows each step and the
 result. Many devices cannot be programmed yet, and the app says why. The
-[limits of the MCP server](docs/mcp-server.md#limits) apply here too. New devices can only be put
-into operation through the MCP server so far.
+[limits of the MCP server](docs/mcp-server.md#limits) apply here too.
+
+**Program…** also puts a new device into operation. The dialog then has one more step: it waits
+until you press the programming button of the device, gives it its address, and loads everything.
+So far this was only tried with simulated devices, not with a real one.
 
 If you program a device, save the project afterwards, so that it matches the device.
 

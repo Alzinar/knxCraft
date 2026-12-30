@@ -17,15 +17,15 @@ use egui::{
     CentralPanel, Context, Frame, Id, Key, KeyboardShortcut, Label, Margin, MenuBar, Modal,
     Modifiers, Panel, ScrollArea, Sense, TextEdit, Ui, ViewportCommand, vec2,
 };
-use knx_project::{Error, GroupAddressStyle, ProjectFile};
+use knx_project::{Error, GroupAddressStyle, Product, ProductFile, ProjectFile};
 
 use crate::drag::Drop;
 use crate::edit::{Change, Edit, Edited, NewKind, Version, go};
 use crate::editor::{Editor, Output, new_entries};
-use crate::forms::{Answer, NewForm, Picker};
+use crate::forms::{Answer, DeviceForm, NewForm, Picker};
 use crate::icons::{Icon, paint_choice, paint_icon};
 use crate::model::{Model, Selection, fingerprint};
-use crate::program::{self, Connection, Finder, ProgramForm, Row, Status};
+use crate::program::{self, Connection, Finder, ProgramForm, Progress, Status};
 use crate::style;
 use crate::texts::{Language, Texts};
 use crate::tree::{Actions, Node, Tree};
@@ -108,6 +108,12 @@ enum Done {
         is_undo: bool,
         result: Result<Box<Version>, Error>,
     },
+    ProductsChosen(Option<PathBuf>),
+    /// Products for a new device: those of the project, or of a file.
+    Products {
+        source: Option<(String, Arc<ProductFile>)>,
+        result: Result<Vec<Product>, Error>,
+    },
 }
 
 /// Only one thing can run at a time.
@@ -117,6 +123,7 @@ enum Busy {
     Dialog,
     Opening,
     Reading,
+    ReadingProducts,
     Editing,
 }
 
@@ -131,6 +138,7 @@ enum Dialog {
         text: String,
     },
     New(NewForm),
+    NewDevice(Box<DeviceForm>),
     Picker(Picker),
     /// Asks whether the links may be deleted.
     LostLinks {
@@ -144,7 +152,7 @@ enum Dialog {
     Program(Box<ProgramForm>),
     /// Shows what is going on with the devices.
     Progress,
-    Result(Vec<Row>),
+    Result(Progress),
     /// Asks whether to leave devices that do not work now.
     Interrupted {
         command: Command,
@@ -163,6 +171,8 @@ pub enum Command {
     Language(Language),
     /// Something new near the selection.
     New(NewKind, Selection),
+    /// A device in a part of a building, by ID, or without a room.
+    AddDevice(Option<String>),
     /// A group address, or a main or middle group.
     Delete(Selection),
     LinkGroup(String),
@@ -199,7 +209,7 @@ pub struct App {
     events_sender: Sender<(u64, program::Event)>,
     last_run: u64,
     /// How programming went. Waits until no dialog is open.
-    results: Option<Vec<Row>>,
+    results: Option<Progress>,
     may_leave_interrupted: bool,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::mac::NativeMenu>,
@@ -387,7 +397,7 @@ impl App {
                 });
             }
             Ok(edited) => {
-                if matches!(self.dialog, Some(Dialog::New(_))) {
+                if matches!(self.dialog, Some(Dialog::New(_) | Dialog::NewDevice(_))) {
                     self.dialog = None;
                 }
                 self.accept(*edited);
@@ -397,10 +407,10 @@ impl App {
                 self.command = None;
                 self.editor.fields.settle();
                 let error = t.error(&error, self.style());
-                if let Some(Dialog::New(form)) = &mut self.dialog {
-                    form.error = Some(error);
-                } else {
-                    self.message(t.not_changed, error);
+                match &mut self.dialog {
+                    Some(Dialog::New(form)) => form.error = Some(error),
+                    Some(Dialog::NewDevice(form)) => form.error = Some(error),
+                    _ => self.message(t.not_changed, error),
                 }
             }
         }
@@ -496,6 +506,56 @@ impl App {
         self.command = Some(command);
     }
 
+    /// Shows the dialog for a new device. The products follow.
+    fn ask_for_device(&mut self, ctx: &Context, place: Option<String>) {
+        let Some(open) = &self.open else { return };
+        let name = place.as_ref().and_then(|id| open.model.place(id));
+        let t = self.language.texts();
+        let name = name.map(|place| match place.name.as_str() {
+            "" => t.place(&place.kind),
+            name => name.to_owned(),
+        });
+        let address = open.file.free_address(place.as_deref());
+        let form = DeviceForm::new(place, name.unwrap_or_default(), address.unwrap_or_default());
+        self.dialog = Some(Dialog::NewDevice(Box::new(form)));
+        let (file, language) = (Arc::clone(&open.file), self.language.code());
+        self.run(ctx, Busy::ReadingProducts, move || Done::Products {
+            source: None,
+            result: file.products(language),
+        });
+    }
+
+    /// Offers the products of a file for the new device.
+    pub fn load_products(&mut self, ctx: &Context, path: PathBuf) {
+        let language = self.language.code();
+        self.run(ctx, Busy::ReadingProducts, move || {
+            let name = path.file_name().unwrap_or_default();
+            let name = name.to_string_lossy().into_owned();
+            match ProductFile::open(&path) {
+                Ok(file) => Done::Products {
+                    result: file.products(language),
+                    source: Some((name, Arc::new(file))),
+                },
+                Err(error) => Done::Products {
+                    source: None,
+                    result: Err(error),
+                },
+            }
+        });
+    }
+
+    fn choose_products(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        // macOS needs the dialog to be created in the main thread.
+        let choice = rfd::AsyncFileDialog::new()
+            .set_parent(frame)
+            .add_filter(self.language.texts().product_file, &["knxprod"])
+            .pick_file();
+        self.run(ctx, Busy::Dialog, move || {
+            let file = pollster::block_on(choice);
+            Done::ProductsChosen(file.map(|file| file.path().to_owned()))
+        });
+    }
+
     fn is_idle(&self) -> bool {
         self.busy.is_none() && self.edits.is_empty() && self.dialog.is_none()
     }
@@ -542,6 +602,7 @@ impl App {
                     self.dialog = Some(Dialog::New(NewForm::new(kind, &open.model, &near)));
                 }
             }
+            Command::AddDevice(place) => self.ask_for_device(ctx, place),
             Command::Delete(Selection::Group(id)) => self.edit(ctx, Edit::DeleteGroup(id)),
             Command::Delete(Selection::Range(id)) => self.edit(ctx, Edit::DeleteRange(id)),
             Command::Delete(_) => {}
@@ -644,6 +705,26 @@ impl App {
             Done::SaveChosen(Some(path)) => self.save_as(path),
             Done::OpenChosen(None) => {}
             Done::SaveChosen(None) => self.after_saving = None,
+            Done::ProductsChosen(Some(path)) => self.load_products(ctx, path),
+            Done::ProductsChosen(None) => {}
+            Done::Products { source, result } => {
+                let t = self.language.texts();
+                let result = match result {
+                    // A manufacturer without products is no help.
+                    Ok(products) if products.is_empty() && source.is_some() => {
+                        Err(Error::NotAProductFile)
+                    }
+                    result => result,
+                };
+                let result = result.map_err(|error| t.error(&error, None));
+                // The user may have closed the dialog.
+                if let Some(Dialog::NewDevice(form)) = &mut self.dialog {
+                    match result {
+                        Ok(products) => form.add_products(source, products),
+                        Err(error) => form.error = Some(error),
+                    }
+                }
+            }
             Done::Edited { reason, result } => self.edit_is_done(reason, result),
             Done::Moved { is_undo, result } => match result {
                 Ok(version) => self.has_gone(is_undo, *version),
@@ -810,18 +891,23 @@ impl App {
         });
         ui.add_space(4.0);
         let is_running = self.running.is_some();
-        let (tree, salt) = match (&mut self.open, self.view) {
+        let (tree, devices, salt) = match (&mut self.open, self.view) {
             (Some(open), DeviceView::Buildings) => {
-                (Some((&mut open.buildings, &open.selection)), "buildings")
+                let tree = Some((&mut open.buildings, &open.selection));
+                (tree, Some(&open.devices), "buildings")
             }
             (Some(open), DeviceView::Topology) => {
-                (Some((&mut open.topology, &open.selection)), "topology")
+                let tree = Some((&mut open.topology, &open.selection));
+                (tree, Some(&open.devices), "topology")
             }
-            (None, _) => (None, "empty"),
+            (None, _) => (None, None, "empty"),
         };
+        let has_buildings = tree.is_some() && self.view == DeviceView::Buildings;
         let mut actions = TreeActions {
             t,
             model: None,
+            devices,
+            has_buildings,
             is_running,
             command,
             drop: None,
@@ -850,6 +936,8 @@ impl App {
         let mut actions = TreeActions {
             t,
             model: model.as_deref(),
+            devices: None,
+            has_buildings: false,
             is_running,
             command,
             drop: Some(drop),
@@ -903,7 +991,7 @@ impl App {
                 ui.spinner();
                 ui.label(t.editing);
             }
-            Some(Busy::Reading) => {
+            Some(Busy::Reading | Busy::ReadingProducts) => {
                 ui.spinner();
                 ui.label(t.reading);
             }
@@ -936,11 +1024,13 @@ impl App {
         let frame_style = Frame::popup(&ctx.global_style())
             .corner_radius(10.0)
             .inner_margin(20.0);
+        let is_busy = self.busy.is_some();
         let modal = Modal::new(Id::unique("dialog"))
             .frame(frame_style)
             .backdrop_color(egui::Color32::from_black_alpha(70));
         let response = modal.show(ctx, |ui| {
-            ui.set_width(if is_wide { 540.0 } else { 380.0 });
+            let widest = ctx.content_rect().width() - 80.0;
+            ui.set_width(if is_wide { widest.min(780.0) } else { 380.0 });
             match dialog {
                 Dialog::Message { title, text } => {
                     ui.heading(&*title);
@@ -952,17 +1042,23 @@ impl App {
                     is_closed = ui.add(style::main_button(ui, t.ok)).clicked();
                 }
                 Dialog::New(form) => answer = form.show(ui, t),
+                Dialog::NewDevice(form) => {
+                    ui.set_width(560.0);
+                    answer = form.show(ui, t, is_busy);
+                }
                 Dialog::Picker(picker) => answer = picker.show(ui, t),
                 Dialog::Program(form) => program_answer = form.show(ui, t, group_style),
                 Dialog::Progress => {
                     let running = self.running.as_ref();
                     is_closed = running.is_none_or(|r| Self::show_progress(ui, t, r));
                 }
-                Dialog::Result(rows) => match Self::show_results(ui, t, rows, group_style) {
-                    Some(true) => is_confirmed = true,
-                    Some(false) => is_closed = true,
-                    None => {}
-                },
+                Dialog::Result(progress) => {
+                    match Self::show_results(ui, t, progress, group_style) {
+                        Some(true) => is_confirmed = true,
+                        Some(false) => is_closed = true,
+                        None => {}
+                    }
+                }
                 Dialog::Interrupted { devices, .. } => {
                     ui.heading(t.leave_interrupted);
                     ui.add_space(6.0);
@@ -1066,6 +1162,8 @@ impl App {
             if let Some(answer) = answer {
                 self.answer_program(ctx, answer);
             }
+        } else if let Some(Answer::OpenProducts) = answer {
+            self.choose_products(ctx, frame);
         } else if let Some(Answer::Run(edit)) = answer {
             if matches!(self.dialog, Some(Dialog::Picker(_))) {
                 self.dialog = None;
@@ -1325,6 +1423,10 @@ struct TreeActions<'a> {
     t: &'static Texts,
     /// Only if the context menu can change the group addresses.
     model: Option<&'a Model>,
+    /// To find those that are new.
+    devices: Option<&'a Devices>,
+    /// Devices can be added to the rooms.
+    has_buildings: bool,
     is_running: bool,
     command: &'a mut Option<Command>,
     drop: Option<&'a mut Drop>,
@@ -1363,11 +1465,30 @@ impl TreeActions<'_> {
         entries
     }
 
+    /// Adds a device to a room, or to the project without a room.
+    fn device_entry(&self, node: Option<&Node>) -> Option<(String, Command)> {
+        let place = match node.map(|node| &node.target) {
+            None => None,
+            Some(Some(Selection::Place(id))) => Some(id.clone()),
+            Some(_) => return None,
+        };
+        let entry = (format!("{}…", self.t.new_device), Command::AddDevice(place));
+        self.has_buildings.then_some(entry)
+    }
+
     /// Programs the device of a row, or all devices below it that need it.
     fn program_entry(&self, node: Option<&Node>) -> Option<(String, Command, bool)> {
         let (t, node) = (self.t, node?);
-        let status = node.status?;
+        // A new device needs no change to be programmed.
+        let new = match (&node.target, self.devices) {
+            (Some(Selection::Device(id)), Some(devices)) if devices.is_new(id) => Some(id),
+            _ => None,
+        };
         let is_device = matches!(node.target, Some(Selection::Device(_)));
+        let Some(status) = node.status else {
+            let command = Command::Program(vec![new?.clone()]);
+            return Some((t.program.to_owned(), command, !self.is_running));
+        };
         let name = if is_device { t.program } else { t.program_all };
         let is_waiting = matches!(status, Status::Queued | Status::Programming);
         let ids = node.marked_devices().into_iter().map(str::to_owned);
@@ -1379,18 +1500,24 @@ impl TreeActions<'_> {
 impl Actions for TreeActions<'_> {
     fn has_menu(&self, node: Option<&Node>) -> bool {
         let target = node.and_then(|node| node.target.as_ref());
-        node.is_some_and(|node| node.status.is_some()) || !self.group_entries(target).is_empty()
+        self.program_entry(node).is_some()
+            || self.device_entry(node).is_some()
+            || !self.group_entries(target).is_empty()
     }
 
     fn show_menu(&mut self, ui: &mut Ui, node: Option<&Node>) {
         let target = node.and_then(|node| node.target.as_ref());
         let (program, groups) = (self.program_entry(node), self.group_entries(target));
-        let has_both = program.is_some() && !groups.is_empty();
+        let device = self.device_entry(node);
+        let has_both = program.is_some() && (device.is_some() || !groups.is_empty());
         if let Some((name, entry, is_enabled)) = program {
             menu_entry(ui, &name, None, is_enabled, entry, self.command);
         }
         if has_both {
             ui.separator();
+        }
+        if let Some((name, entry)) = device {
+            menu_entry(ui, &name, None, true, entry, self.command);
         }
         for (name, entry, is_enabled) in groups {
             menu_entry(ui, &name, None, is_enabled, entry, self.command);

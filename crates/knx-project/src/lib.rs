@@ -11,6 +11,7 @@ mod devices;
 mod groups;
 mod history;
 mod image;
+mod import;
 mod interfaces;
 mod links;
 mod parameters;
@@ -36,6 +37,7 @@ pub use devices::{Device, Flags, GroupObject, LinkedGroup};
 pub use groups::{Group, GroupAddresses, GroupRange};
 pub use history::Step;
 pub use image::{DeviceImage, Location, Segment, SegmentKind, SettingInMemory};
+pub use import::ProductFile;
 pub use interfaces::SecureTunnel;
 pub use links::Link;
 pub use parameters::{Effects, ParameterEdit};
@@ -53,6 +55,8 @@ pub enum Error {
     Archive(String),
     /// The archive does not contain exactly one project.
     NotAProject,
+    /// The archive does not contain products.
+    NotAProductFile,
     /// The project is protected and no password was given.
     PasswordProtected,
     WrongPassword,
@@ -126,6 +130,7 @@ impl fmt::Display for Error {
             Self::Io(message) => write!(f, "file access failed: {message}"),
             Self::Archive(message) => write!(f, "cannot read the archive: {message}"),
             Self::NotAProject => write!(f, "the archive does not contain exactly one project"),
+            Self::NotAProductFile => write!(f, "the file does not contain products"),
             Self::PasswordProtected => write!(f, "the project is protected with a password"),
             Self::WrongPassword => write!(f, "the password is wrong"),
             Self::Xml(message) => write!(f, "invalid XML: {message}"),

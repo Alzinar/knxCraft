@@ -175,6 +175,7 @@ pub fn paint_mark(ui: &Ui, rect: Rect, mark: Mark) {
     let color = match mark {
         Mark::Done => readable(ui, Color32::from_rgb(0x1F, 0x9D, 0x45)),
         Mark::Failed => readable(ui, Color32::from_rgb(0xE0, 0x35, 0x2B)),
+        Mark::Current => ui.visuals().selection.bg_fill,
         Mark::Waiting | Mark::Active => ui.visuals().weak_text_color(),
     };
     let line = Stroke::new(1.3, color);
@@ -187,6 +188,9 @@ pub fn paint_mark(ui: &Ui, rect: Rect, mark: Mark) {
         Mark::Failed => {
             painter.line_segment([at(-0.35, -0.35), at(0.35, 0.35)], line);
             painter.line_segment([at(-0.35, 0.35), at(0.35, -0.35)], line);
+        }
+        Mark::Current => {
+            painter.circle_filled(center, 0.45 * radius, color);
         }
         Mark::Waiting | Mark::Active => {}
     }

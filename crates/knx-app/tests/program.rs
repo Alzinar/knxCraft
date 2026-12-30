@@ -10,13 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{LOADED_MEMORY, START, button, project_archive, serve, serve_cut};
+use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use knx_app::{App, Language};
 use knx_ip::{FoundInterface, search_at};
 use knx_project::ProjectFile;
-use knx_sim::{LOADING, Shared, lock};
+use knx_sim::{LOADED, LOADING, Shared, SimulatedDevice, lock};
 use window::{
     File, click, count, enter, field, fill, labels, marks, open, press, right_click, start,
     wait_for, wait_until_idle,
@@ -70,6 +71,25 @@ fn close_result(app: &mut Harness<App>, title: &str) {
     click(app, "Close");
 }
 
+/// How far the steps on the left of the dialog are, from top to bottom.
+fn steps(app: &Harness<App>) -> String {
+    let names = [
+        "Searching interface",
+        "Reading devices",
+        "Confirm changes",
+        "Waiting for programming mode",
+        "Programming devices",
+    ];
+    let icons = app.query_all_by_role(Role::Image);
+    let texts = icons.filter_map(|node| node.accesskit_node().label());
+    let texts: Vec<_> = texts.collect();
+    let marks = names.iter().filter_map(|name| {
+        let mut marks = texts.iter();
+        marks.find_map(|text| text.strip_prefix(name)?.strip_prefix(": "))
+    });
+    marks.collect::<Vec<_>>().join(" ")
+}
+
 const FINISHED: &str = "Programming finished";
 
 #[test]
@@ -81,6 +101,7 @@ fn programs_a_device_after_the_user_has_agreed() {
 
     check(&mut app, BUTTON, "Program…", interface);
     assert_eq!((count(&app, "20"), count(&app, "30")), (1, 1));
+    assert_eq!(steps(&app), "done done waits for you to do");
     // Up to here, the device was only read.
     click(&mut app, "Cancel");
     assert_eq!(memory(&simulator), LOADED_MEMORY);
@@ -98,8 +119,10 @@ fn programs_a_device_after_the_user_has_agreed() {
     assert_eq!(going_on, 3, "{}", labels(&app));
     assert_eq!(count(&app, "Programming devices"), 1);
     assert_eq!(count(&app, "Restart and compare the content"), 1);
+    assert_eq!(steps(&app), "done done done in progress");
     drop(paused);
     wait_for_the_end(&mut app);
+    assert_eq!(steps(&app), "done done done done");
     let text = "Programmed. The device now has what the project has.";
     assert_eq!(count(&app, text), 1);
     close_result(&mut app, FINISHED);
@@ -285,6 +308,7 @@ fn uses_the_only_interface_without_a_question() {
     right_click(&mut app, BUTTON);
     click(&mut app, "Program…");
     assert_eq!(count(&app, "Searching for KNX IP interfaces…"), 1);
+    assert_eq!(steps(&app), "in progress to do to do to do");
     is_seen.store(true, Ordering::Relaxed);
     wait_for(&mut app, "Program 1 device");
     let text = "Interface: 15.15.250 KnxCraft Simulator (127.0.0.1)";
@@ -367,8 +391,149 @@ fn lists_the_devices_while_it_reads_them() {
         .next()
         .unwrap()
         .click();
-    wait_for(&mut app, "Reading the devices");
+    wait_for(&mut app, "Still to be read");
     assert_eq!(marks(&app, "Still to be read"), 1);
     drop(paused);
     wait_for(&mut app, "Program 1 device");
+}
+
+const NEW: &str = "1.1.1 Second";
+
+/// A device that nobody has loaded yet. Its button is not pressed.
+fn new_device() -> Shared {
+    let simulator = button();
+    let device = &mut lock(&simulator).device;
+    let mut empty = SimulatedDevice::empty(0x0705);
+    for (key, value) in &device.properties {
+        if key != &(3, 13) {
+            empty.properties.insert(*key, value.clone());
+        }
+    }
+    empty.programming_mode = false;
+    *device = empty;
+    Arc::clone(&simulator)
+}
+
+/// Adds another push button to the project.
+fn with_new_device(file: &File) -> Harness<'static, App> {
+    let mut app = start(Language::English);
+    open(&mut app, file);
+    wait_until_idle(&mut app);
+    // The empty part of the building view
+    app.get_by_label("Without a room").click();
+    app.run_ok();
+    let place = app.get_by_label("Without a room").rect().center();
+    app.hover_at(place + eframe::egui::vec2(0.0, 300.0));
+    for pressed in [true, false] {
+        app.event(eframe::egui::Event::PointerButton {
+            pos: place + eframe::egui::vec2(0.0, 300.0),
+            button: eframe::egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    app.run_ok();
+    click(&mut app, "Add device…");
+    wait_until_idle(&mut app);
+    click(
+        &mut app,
+        "PB-1 · Push button · Sample Company · Push button V0.1",
+    );
+    fill(&mut app, "Name", "Second");
+    click(&mut app, "Add");
+    wait_until_idle(&mut app);
+    assert_eq!(marks(&app, CHANGED), 2, "{}", labels(&app));
+    app
+}
+
+#[test]
+fn waits_for_the_button_of_a_new_device() {
+    let file = File::with("new", &project_archive());
+    let simulator = new_device();
+    let mut app = with_new_device(&file);
+    let interface = serve(&simulator);
+    check(&mut app, NEW, "Program…", interface);
+    assert_eq!(steps(&app), "done done waits for you to do to do");
+
+    // Without the button, nothing happens, and the user can stop.
+    app.get_by_label("Program 1 device").click();
+    wait_for(&mut app, "No device is in programming mode yet…");
+    assert_eq!(steps(&app), "done done done in progress to do");
+    // The other one is in the status bar.
+    let cancel = app.query_all_by_label("Cancel").last();
+    cancel.unwrap().click();
+    wait_for_the_end(&mut app);
+    assert_eq!(steps(&app), "done done done failed to do");
+    close_result(&mut app, "Not all devices were programmed");
+    assert_eq!(lock(&simulator).device.address, knx_ip::NO_ADDRESS);
+
+    // An old device is left alone.
+    lock(&simulator).device.address = 0x1109;
+    lock(&simulator).device.programming_mode = true;
+    check(&mut app, NEW, "Program…", interface);
+    app.get_by_label("Program 1 device").click();
+    let text = "The device in programming mode is not new, it already has the address 1.1.9.";
+    wait_for(&mut app, text);
+    // Now the right one.
+    lock(&simulator).device.address = knx_ip::NO_ADDRESS;
+    wait_for(&mut app, "Restart and compare the content");
+    assert_eq!(steps(&app), "done done done done in progress");
+    wait_for_the_end(&mut app);
+    assert_eq!(steps(&app), "done done done done done");
+    close_result(&mut app, FINISHED);
+    {
+        let device = &lock(&simulator).device;
+        assert_eq!((device.address, device.programming_mode), (0x1101, false));
+        assert_eq!(device.load_states[..3], [LOADED; 3]);
+    }
+    assert_eq!(marks(&app, CHANGED), 0);
+
+    // The file says that everything is loaded.
+    let copy = File::with("new-saved", b"");
+    app.state_mut().save_as(copy.0.clone());
+    let saved = ProjectFile::open(&copy.0).unwrap();
+    let id = saved.device_id("1.1.1").unwrap();
+    let loaded = saved.device_details(&id).unwrap().loaded;
+    assert!(loaded.address && loaded.application && loaded.parameters && loaded.group_objects);
+
+    // From now on, only changes are written.
+    enter(&mut app, "Startup time", "30");
+    assert_eq!(marks(&app, CHANGED), 2);
+    check(&mut app, NEW, "Program…", interface);
+    assert_eq!(steps(&app), "done done waits for you to do");
+    click(&mut app, "Program 1 device");
+    wait_for_the_end(&mut app);
+    close_result(&mut app, FINISHED);
+    assert_eq!(memory(&simulator)[1], 30);
+}
+
+#[test]
+fn a_new_device_does_not_replace_another_one() {
+    let file = File::with("occupied", &project_archive());
+    let simulator = button();
+    lock(&simulator).device.address = 0x1101;
+    lock(&simulator).device.memory[START + 1] = 99;
+    let mut app = with_new_device(&file);
+    check(&mut app, NEW, "Program…", serve(&simulator));
+    assert_eq!(count(&app, "Program 1 device"), 0);
+    let text = labels(&app);
+    assert!(text.contains("A loaded device already answers"), "{text}");
+    click(&mut app, "OK");
+    assert_eq!(lock(&simulator).device.restarts, 0);
+}
+
+#[test]
+fn a_new_device_that_was_interrupted_can_be_loaded_later() {
+    let file = File::with("half", &project_archive());
+    let simulator = new_device();
+    lock(&simulator).device.address = 0x1101;
+    lock(&simulator).device.load_states = [LOADED, LOADING, 0, 0];
+    let mut app = with_new_device(&file);
+    // It has its address, so nobody has to press the button.
+    check(&mut app, NEW, "Program…", serve(&simulator));
+    assert_eq!(steps(&app), "done done waits for you to do");
+    click(&mut app, "Program 1 device");
+    wait_for_the_end(&mut app);
+    close_result(&mut app, FINISHED);
+    assert_eq!(lock(&simulator).device.load_states[..3], [LOADED; 3]);
 }

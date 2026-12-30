@@ -2,7 +2,7 @@ use knx_ip::Error as BusError;
 use knx_load::Error as LoadError;
 use knx_project::{Error, GroupAddress, GroupAddressStyle, PlaceKind};
 
-use crate::program::{Problem, Status};
+use crate::program::{Button, Mark, Problem, Status};
 
 /// Language of the user interface, and of the product texts in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +81,11 @@ texts! {
     new_main_group: "Neue Hauptgruppe", "New main group";
     new_middle_group: "Neue Mittelgruppe", "New middle group";
     new_group: "Neue Gruppenadresse", "New group address";
+    new_device: "Gerät hinzufügen", "Add device";
+    in_project: "Im Projekt vorhanden", "In the project";
+    open_products: "Produktdatei laden…", "Load product file…";
+    product_file: "KNX-Produktdatei", "KNX product file";
+    no_products: "Das Projekt enthält noch keine Produkte. Lade die Produktdatei (.knxprod) des Herstellers.", "The project has no products yet. Load the product file (.knxprod) of the manufacturer.";
     link: "Verknüpfen…", "Link…";
     link_group: "Kommunikationsobjekt verknüpfen mit", "Link a group object to";
     nothing_fits: "Es gibt keinen passenden Eintrag.", "There is no matching entry.";
@@ -208,7 +213,19 @@ texts! {
     full_screen: "Vollbild", "Full Screen";
     program: "Programmieren…", "Program…";
     program_all: "Alle programmieren…", "Program all…";
-    program_title: "Geräte programmieren", "Program devices";
+    program_title: "Programmieren", "Program devices";
+    step_interface: "Schnittstelle suchen", "Searching interface";
+    step_devices: "Geräte lesen", "Reading devices";
+    step_confirm: "Änderungen bestätigen", "Confirm changes";
+    step_button: "Auf Programmiermodus warten", "Waiting for programming mode";
+    step_program: "Geräte programmieren", "Programming devices";
+    press_button: "Drücke jetzt die Programmiertaste an diesem Gerät, und nur an diesem. Seine Programmier-LED leuchtet dann.", "Now press the programming button of this device, and only of this one. Its programming LED turns on then.";
+    waiting_for_button: "Wartet auf den Programmiermodus:", "Waiting for programming mode:";
+    cancelling: "Wird abgebrochen…", "Cancelling…";
+    new_note: "Das Gerät ist neu. KnxCraft lädt die Applikation mit allen Parametern und Kommunikationsobjekten.", "The device is new. KnxCraft loads the application with all parameters and group objects.";
+    new_address: "Es bekommt zuerst seine physikalische Adresse. Dafür musst du gleich seine Programmiertaste drücken.", "It gets its individual address first. For that, you will have to press its programming button.";
+    new_with_address: "Seine physikalische Adresse hat es schon.", "It has its individual address already.";
+    new_untested: "Neue Geräte hat KnxCraft bisher nur an einem simulierten Bus geladen, noch nie ein echtes.", "So far, KnxCraft has loaded new devices only on a simulated bus, never a real one.";
     search_again: "Erneut suchen", "Search again";
     searching: "KNX-IP-Schnittstellen werden gesucht…", "Searching for KNX IP interfaces…";
     found: "Gefunden:", "Found:";
@@ -218,14 +235,11 @@ texts! {
     type_address: "Adresse eingeben", "Enter address";
     interface_used: "Schnittstelle:", "Interface:";
     connecting: "Verbindung wird aufgebaut…", "Connecting…";
-    connected: "Verbunden", "Connected";
-    reading_devices: "Geräte werden gelesen", "Reading the devices";
     read_waiting: "Muss noch gelesen werden", "Still to be read";
     read_active: "Wird gelesen", "Being read";
     read_done: "Gelesen", "Read";
     read_failed: "Konnte nicht geprüft werden", "Could not be checked";
     checking: "Dabei ändert sich nichts in den Geräten.", "This changes nothing in the devices.";
-    devices_read: "Geräte gelesen, noch nichts geschrieben", "Devices read, nothing written yet";
     preview_note: "Soll KnxCraft das in die Geräte schreiben? Jedes Gerät startet am Ende neu.", "Should KnxCraft write this to the devices? Each device restarts at the end.";
     foreign: "Außerdem im Gerät anders", "Also different in the device";
     foreign_note: "Das hast du seit dem Öffnen des Projekts nicht geändert. Programmieren überschreibt es mit dem Stand des Projekts.", "You have not changed this since you opened the project. Programming overwrites it with what the project has.";
@@ -240,7 +254,6 @@ texts! {
     save_hint: "Speichere das Projekt, damit es zu den Geräten passt.", "Save the project so that it matches the devices.";
     save_project: "Projekt speichern", "Save project";
     close: "Schließen", "Close";
-    programming_title: "Geräte werden programmiert", "Programming devices";
     details: "Details", "Details";
     in_background: "Im Hintergrund fortsetzen", "Continue in the background";
     still_programming_text: "Warte, bis das fertig ist, oder halte es unten im Fenster an.", "Wait until this is finished, or stop it at the bottom of the window.";
@@ -286,6 +299,42 @@ impl Texts {
         }
     }
 
+    pub fn mark(&self, mark: Mark) -> &'static str {
+        match mark {
+            Mark::Waiting => self.pick("folgt noch", "to do"),
+            Mark::Current => self.pick("wartet auf dich", "waits for you"),
+            Mark::Active => self.pick("läuft", "in progress"),
+            Mark::Done => self.pick("erledigt", "done"),
+            Mark::Failed => self.pick("fehlgeschlagen", "failed"),
+        }
+    }
+
+    /// What was found while waiting for the programming mode.
+    pub fn button(&self, button: &Button) -> String {
+        let text = match button {
+            Button::NotPressed => self.pick(
+                "Noch ist kein Gerät im Programmiermodus…",
+                "No device is in programming mode yet…",
+            ),
+            Button::Several => self.pick(
+                "Mehrere Geräte sind im Programmiermodus. Schalte ihn bei den anderen aus.",
+                "Several devices are in programming mode. Turn it off on the others.",
+            ),
+            Button::Other(address) => {
+                let text = self.pick(
+                    "Das Gerät im Programmiermodus ist nicht neu, es hat schon die Adresse",
+                    "The device in programming mode is not new, it already has the address",
+                );
+                return format!("{text} {address}.");
+            }
+            Button::Pressed => self.pick(
+                "Gerät gefunden. Es bekommt seine Adresse…",
+                "Device found. It gets its address…",
+            ),
+        };
+        text.to_owned()
+    }
+
     pub fn program_count(&self, count: usize) -> String {
         match (count, self.is_german) {
             (1, true) => "1 Gerät programmieren".to_owned(),
@@ -321,9 +370,13 @@ impl Texts {
                 "Das Projekt enthält keinen Schlüssel, mit dem sich die Echtheit der Schnittstelle prüfen lässt.",
                 "The project has no key to check that it is the right interface.",
             ),
-            Problem::New => self.pick(
-                "Das Gerät ist neu: Laut Projekt hat die ETS seine Applikation noch nicht geladen. Die App kann neue Geräte noch nicht in Betrieb nehmen.",
-                "The device is new: according to the project, ETS has not loaded its application yet. The app cannot put new devices into operation yet.",
+            Problem::Occupied => self.pick(
+                "Unter dieser Adresse antwortet schon ein geladenes Gerät. Laut Projekt ist das Gerät aber neu. Prüfe, ob es schon mit der ETS programmiert wurde, oder ob ein anderes Gerät diese Adresse hat.",
+                "A loaded device already answers at this address, but according to the project the device is new. Check whether ETS has programmed it already, or whether another device has this address.",
+            ),
+            Problem::OnlyAddress => self.pick(
+                "Das Gerät hat seine Adresse bekommen, aber sonst wurde nichts geladen.",
+                "The device has got its address, but nothing else was loaded.",
             ),
             Problem::DataSecure => self.pick(
                 "Das Gerät verwendet KNX Data Secure. Das unterstützt KnxCraft noch nicht.",
@@ -407,6 +460,10 @@ impl Texts {
             BusError::DeviceDisconnected => "Das Gerät hat die Verbindung beendet.".to_owned(),
             BusError::DeviceRefused(what) => format!("Das Gerät lehnt den Zugriff ab ({what})."),
             BusError::Protocol(what) => format!("Unerwartete Antwort ({what})."),
+            BusError::AddressInUse(address) => {
+                let address = knx_ip::format_address(*address);
+                format!("Ein anderes Gerät hat schon die Adresse {address}.")
+            }
             // The app does not do what the others belong to.
             other => other.to_string(),
         }
@@ -499,7 +556,8 @@ impl Texts {
                 "Das Projekt verwendet die Gruppenadresse noch an anderer Stelle.".to_owned()
             }
             Error::OldFormat(_) => {
-                "Verknüpfungen lassen sich erst ab Projekten der ETS 5.7 bearbeiten.".to_owned()
+                "Geräte und Verknüpfungen lassen sich erst ab Projekten der ETS 5.7 bearbeiten."
+                    .to_owned()
             }
             Error::SizeMismatch { object, group } => format!(
                 "Das Objekt hat die Länge {object}, die Gruppenadresse wird aber mit {group} verwendet."
@@ -516,6 +574,16 @@ impl Texts {
             Error::NotCalculated(id) => format!(
                 "Von diesem Parameter hängen andere ab, die KnxCraft nicht berechnen kann: {id}"
             ),
+            Error::NotAProductFile => "Die Datei enthält keine KNX-Produkte (.knxprod).".to_owned(),
+            Error::InvalidDeviceAddress(address) => {
+                format!("Keine physikalische Adresse eines Geräts: {address}")
+            }
+            Error::DeviceAddressInUse(address) => {
+                format!("Diese physikalische Adresse gibt es im Projekt schon: {address}")
+            }
+            Error::WrongMedium(address) => {
+                format!("Die Linie von {address} hat ein anderes Busmedium als das Produkt.")
+            }
             Error::IdsExhausted => "Das Projekt hat keine freien Nummern mehr.".to_owned(),
             // The app does not do what the others belong to.
             _ => "Unerwarteter Fehler im Projekt.".to_owned(),

@@ -189,3 +189,27 @@ pub fn project(is_protected: bool) -> Vec<u8> {
     }
     zip(&files, options)
 }
+
+/// A product file. Its product is from this manufacturer, if there is one.
+#[allow(dead_code)]
+pub fn products(manufacturer: Option<&str>) -> Vec<u8> {
+    let options = SimpleFileOptions::default();
+    let Some(id) = manufacturer else {
+        return zip(
+            &[("knx_master.xml", sample!("master.xml").as_bytes())],
+            options,
+        );
+    };
+    let master = sample!("master.xml").replace("M-00FA", id);
+    let master = master.replace("Muster", "Neu");
+    let hardware = sample!("hardware.xml").replace("M-00FA", id);
+    let program = sample!("program.xml").replace("M-00FA", id);
+    let hardware_path = format!("{id}/Hardware.xml");
+    let program_path = format!("{id}/{}.xml", PROGRAM.replace("M-00FA", id));
+    let files = [
+        ("knx_master.xml", master.as_bytes()),
+        (&hardware_path, hardware.as_bytes()),
+        (&program_path, program.as_bytes()),
+    ];
+    zip(&files, options)
+}

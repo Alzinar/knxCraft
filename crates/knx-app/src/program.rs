@@ -17,8 +17,11 @@ use egui::{
     ComboBox, Context, Grid, Key, ProgressBar, Response, RichText, ScrollArea, TextEdit, Ui,
     WidgetInfo,
 };
-use knx_ip::{FoundInterface, Identity, Interface, PORT, SecureUser, Tunnel};
-use knx_load::{Block, Error as LoadError, Job, Step, jobs};
+use knx_ip::{
+    Error as BusError, FoundInterface, Identity, Interface, PORT, SecureUser, Tunnel,
+    assign_address, check_new_device, format_address, in_programming_mode, is_used, parse_address,
+};
+use knx_load::{Block, Error as LoadError, FullDownload, Job, Step, jobs};
 use knx_project::{
     Device, DeviceImage, Error, GroupAddressStyle, GroupObject, Loaded, ProjectFile,
     SettingInMemory,
@@ -50,16 +53,19 @@ pub enum Problem {
     /// The project has no key to check that it is the right interface.
     NoIdentity,
     Connection(knx_ip::Error),
-    /// ETS has not loaded the application yet.
-    New,
+    /// A new device should get an address that another one has.
+    Occupied,
     DataSecure,
     DeviceKey,
     Project(Error),
     Load(LoadError),
     /// It is not known how far it got.
     Crashed,
-    /// Something else went wrong before it was the turn of this device.
+    /// Something else went wrong before it was the turn of this device, or the
+    /// user has stopped.
     NotStarted,
+    /// The same, but the device has its individual address already.
+    OnlyAddress,
 }
 
 impl From<Error> for Problem {
@@ -152,8 +158,8 @@ pub struct Item {
     pub label: String,
     pub device: Arc<Device>,
     pub loaded: Loaded,
-    /// The device in the file as it was opened.
-    pub original: Arc<Device>,
+    /// The device in the file as it was opened, if it was there.
+    pub original: Option<Arc<Device>>,
     pub original_loaded: Loaded,
     /// Since then, if it was programmed.
     pub programmed: Option<State>,
@@ -178,9 +184,7 @@ pub struct Plan {
     pub label: String,
     /// What the device has afterwards.
     pub state: State,
-    job: Job,
-    /// Memory of the device when it was checked.
-    before: Vec<Block>,
+    work: Work,
     /// Writing has begun.
     pub started: bool,
     settings: Vec<Difference>,
@@ -193,6 +197,56 @@ pub struct Plan {
     writes_links: bool,
     /// The project tells what the device has now.
     is_known: bool,
+}
+
+#[derive(Clone)]
+enum Work {
+    Changes {
+        job: Job,
+        /// Memory of the device when it was checked.
+        before: Vec<Block>,
+    },
+    /// Everything, for a new device.
+    All {
+        download: FullDownload,
+        address: Address,
+    },
+}
+
+/// The individual address of a new device.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Address {
+    /// The user has to press the programming button.
+    Missing(u16),
+    /// Was given to it just now.
+    Assigned,
+    /// The device had it already when it was checked.
+    Known,
+}
+
+impl Plan {
+    /// ETS or KnxCraft can still load the device after the project was closed.
+    pub fn is_new(&self) -> bool {
+        matches!(self.work, Work::All { .. })
+    }
+
+    pub fn needs_button(&self) -> bool {
+        let Work::All { address, .. } = &self.work else {
+            return false;
+        };
+        matches!(address, Address::Missing(_))
+    }
+
+    /// For a device whose turn did not come.
+    fn not_started(&self) -> Problem {
+        match &self.work {
+            Work::All {
+                address: Address::Assigned,
+                ..
+            } => Problem::OnlyAddress,
+            _ => Problem::NotStarted,
+        }
+    }
 }
 
 pub enum Check {
@@ -215,12 +269,28 @@ pub enum Event {
     Read(usize, bool),
     Checked(Vec<Checked>),
     NotConnected(Problem),
+    /// The device with this ID needs its programming button.
+    Button(String, Button),
+    /// It has its address now, and waits until it is programmed.
+    Addressed(String),
     /// Programming the device with this ID has begun.
     Started(String),
     Step(Step),
     Finished(Box<Plan>, Result<(), Problem>),
     /// Always the last one after programming, even if the thread has crashed.
     Ended,
+}
+
+/// What KnxCraft sees while it waits for the programming mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Button {
+    NotPressed,
+    /// More than one device is in programming mode.
+    Several,
+    /// The device in programming mode is not new, but has this address.
+    Other(String),
+    /// The device gets its address.
+    Pressed,
 }
 
 /// Reads the devices. Nothing in them can change.
@@ -265,10 +335,7 @@ fn check_device(
     interface: &Interface,
     tunnel: &mut Option<Tunnel>,
 ) -> Result<Check, Problem> {
-    let (device, old_device) = (&item.device, &item.original);
-    if !item.loaded.application {
-        return Err(Problem::New);
-    }
+    let device = &item.device;
     if file.is_data_secure(&device.id) {
         return Err(Problem::DataSecure);
     }
@@ -276,6 +343,10 @@ fn check_device(
         return Err(Problem::DeviceKey);
     }
     let image = file.device_image(&device.id)?;
+    if !item.loaded.application {
+        return check_new(item, image, file.groups().style(), interface, tunnel);
+    }
+    let old_device = item.original.as_ref().unwrap_or(device);
     let was_loaded = item.original_loaded;
     let old = match &item.programmed {
         Some(state) => Some(state.clone()),
@@ -332,8 +403,56 @@ fn check_device(
         writes_links: job.writes_links(),
         is_known: old.is_some(),
         state,
-        job,
-        before,
+        work: Work::Changes { job, before },
+        started: false,
+    })))
+}
+
+/// Looks whether a new device can get its address, or has it already.
+fn check_new(
+    item: &Item,
+    image: DeviceImage,
+    style: GroupAddressStyle,
+    interface: &Interface,
+    tunnel: &mut Option<Tunnel>,
+) -> Result<Check, Problem> {
+    let device = &item.device;
+    let download = FullDownload::new(&image)?;
+    let address = parse_address(&device.address);
+    let address = address.ok_or_else(|| Error::InvalidDeviceAddress(device.address.clone()))?;
+    let tunnel = connected(tunnel, interface)?;
+    let has_address = is_used(tunnel, address).map_err(LoadError::Bus)?;
+    if has_address {
+        download.check(tunnel).map_err(|error| match error {
+            LoadError::AlreadyLoaded => Problem::Occupied,
+            error => error.into(),
+        })?;
+    }
+    let mut empty = Device::clone(device);
+    for object in &mut empty.objects {
+        object.links.clear();
+    }
+    Ok(Check::Ready(Box::new(Plan {
+        id: device.id.clone(),
+        label: item.label.clone(),
+        settings: Vec::new(),
+        foreign: Vec::new(),
+        has_other_foreign: false,
+        objects: changed_objects(device, &empty, style),
+        writes_links: false,
+        is_known: true,
+        state: State {
+            device: Arc::clone(device),
+            image: Arc::new(image),
+        },
+        work: Work::All {
+            download,
+            address: if has_address {
+                Address::Known
+            } else {
+                Address::Missing(address)
+            },
+        },
         started: false,
     })))
 }
@@ -358,7 +477,8 @@ fn connected<'a>(
 }
 
 /// Writes to the devices, one after the other. After a failure that may concern
-/// the others too, they are left alone.
+/// the others too, they are left alone. New devices get their addresses first,
+/// so that the user does not have to wait in between.
 pub fn program(
     plans: Vec<Plan>,
     interface: &Interface,
@@ -367,9 +487,30 @@ pub fn program(
 ) {
     let mut tunnel = None;
     let mut has_failed = false;
+    let mut ready = Vec::new();
     for mut plan in plans {
+        if let Work::All { address, .. } = &mut plan.work
+            && let Address::Missing(wanted) = *address
+        {
+            let result = if has_failed {
+                Err(Problem::NotStarted)
+            } else {
+                give_address(&plan.id, wanted, interface, &mut tunnel, is_stopped, send)
+            };
+            if let Err(problem) = result {
+                has_failed |= matches!(problem, Problem::Connection(_));
+                send(Event::Finished(Box::new(plan), Err(problem)));
+                continue;
+            }
+            *address = Address::Assigned;
+            send(Event::Addressed(plan.id.clone()));
+        }
+        ready.push(plan);
+    }
+    for mut plan in ready {
         if has_failed || is_stopped.load(Ordering::Relaxed) {
-            send(Event::Finished(Box::new(plan), Err(Problem::NotStarted)));
+            let problem = plan.not_started();
+            send(Event::Finished(Box::new(plan), Err(problem)));
             continue;
         }
         send(Event::Started(plan.id.clone()));
@@ -382,6 +523,61 @@ pub fn program(
     }
 }
 
+/// Waits until exactly one new device is in programming mode, and gives it the
+/// address. The user can stop that.
+fn give_address(
+    id: &str,
+    address: u16,
+    interface: &Interface,
+    tunnel: &mut Option<Tunnel>,
+    is_stopped: &AtomicBool,
+    send: &dyn Fn(Event),
+) -> Result<(), Problem> {
+    let mut failures = 0;
+    send(Event::Button(id.to_owned(), Button::NotPressed));
+    loop {
+        if is_stopped.load(Ordering::Relaxed) {
+            return Err(Problem::NotStarted);
+        }
+        let tunnel = connected(tunnel, interface)?;
+        let found = match in_programming_mode(tunnel) {
+            Ok(found) => found,
+            // The user may take a while, so one lost telegram does not matter.
+            Err(_) if failures < 3 => {
+                failures += 1;
+                continue;
+            }
+            Err(error) => return Err(Problem::Connection(error)),
+        };
+        failures = 0;
+        let button = match check_new_device(&found, address) {
+            Ok(()) => Button::Pressed,
+            Err(BusError::SeveralDevices(_)) => Button::Several,
+            Err(BusError::NotNew(other)) => Button::Other(format_address(other)),
+            Err(_) => Button::NotPressed,
+        };
+        let is_pressed = button == Button::Pressed;
+        // Asked again, because looking for the device takes some seconds.
+        if is_stopped.load(Ordering::Relaxed) {
+            continue;
+        }
+        send(Event::Button(id.to_owned(), button));
+        if !is_pressed {
+            continue;
+        }
+        match assign_address(tunnel, address) {
+            Ok(()) => return Ok(()),
+            // Somebody has pressed another button, or this one again.
+            Err(
+                BusError::SeveralDevices(_)
+                | BusError::NotNew(_)
+                | BusError::Timeout("device in programming mode"),
+            ) => {}
+            Err(error) => return Err(LoadError::Bus(error).into()),
+        }
+    }
+}
+
 fn program_device(
     plan: &mut Plan,
     interface: &Interface,
@@ -391,8 +587,14 @@ fn program_device(
     let tunnel = connected(tunnel, interface)?;
     let mut report = |step| send(Event::Step(step));
     let started = &mut plan.started;
-    let after = (plan.job).program_with(tunnel, &plan.before, started, &mut report)?;
-    match plan.job.changes(&after).first() {
+    let (job, before) = match &plan.work {
+        Work::Changes { job, before } => (job, before),
+        Work::All { download, .. } => {
+            return Ok(download.program_with(tunnel, started, &mut report)?);
+        }
+    };
+    let after = job.program_with(tunnel, before, started, &mut report)?;
+    match job.changes(&after).first() {
         Some(change) => Err(LoadError::NotStored(change.address).into()),
         None => Ok(()),
     }
@@ -706,47 +908,83 @@ impl ProgramForm {
         t: &Texts,
         style: Option<GroupAddressStyle>,
     ) -> Option<Answer> {
-        ui.heading(t.program_title);
-        ui.add_space(6.0);
-        let interface = format!("{} {}", t.interface_used, self.interface_name());
-        match &self.stage {
+        let is_searching = !self.is_manual
+            && (self.search.as_ref()).is_some_and(|s| s.news.is_some() || self.is_automatic);
+        // The steps before the current one are done.
+        let current = match &self.stage {
+            Stage::Connect(_) => 0,
+            Stage::Connecting | Stage::Checking(_) => 1,
+            Stage::Checked(_) => 2,
+        };
+        let is_working = match &self.stage {
+            Stage::Connect(_) => is_searching,
+            Stage::Connecting | Stage::Checking(_) => true,
+            Stage::Checked(_) => false,
+        };
+        let needs_button = matches!(&self.stage, Stage::Checked(found) if needs_button(found));
+        let mut steps = vec![
+            (t.step_interface, self.interface_name()),
+            (t.step_devices, t.device_count(self.labels.len())),
+            (t.step_confirm, String::new()),
+        ];
+        if needs_button {
+            steps.push((t.step_button, String::new()));
+        }
+        steps.push((t.step_program, String::new()));
+        let steps = steps.into_iter().enumerate().map(|(index, (name, note))| {
+            let mark = match index.cmp(&current) {
+                std::cmp::Ordering::Less => Mark::Done,
+                std::cmp::Ordering::Equal if is_working => Mark::Active,
+                std::cmp::Ordering::Equal => Mark::Current,
+                std::cmp::Ordering::Greater => Mark::Waiting,
+            };
+            // Before that, the interface is not certain.
+            let note = if mark == Mark::Done {
+                note
+            } else {
+                String::new()
+            };
+            StepLine { name, mark, note }
+        });
+        let steps: Vec<_> = steps.collect();
+        show_steps(ui, t, &steps, |ui| match &self.stage {
             Stage::Connect(_) => self.connect(ui, t, style),
             Stage::Connecting => {
-                show_step(ui, Mark::Done, &interface);
-                show_step(ui, Mark::Active, t.connecting);
-                self.show_reading(ui, t, &vec![Mark::Waiting; self.labels.len()]);
-                ui.add_space(14.0);
+                self.show_reading(ui, t, None);
                 ui.button(t.cancel).clicked().then_some(Answer::Close)
             }
             Stage::Checking(marks) => {
-                show_step(ui, Mark::Done, &interface);
-                show_step(ui, Mark::Done, t.connected);
-                self.show_reading(ui, t, marks);
-                ui.add_space(14.0);
+                self.show_reading(ui, t, Some(marks));
                 ui.button(t.cancel).clicked().then_some(Answer::Close)
             }
             Stage::Checked(_) => self.preview(ui, t, style),
-        }
+        })
     }
 
-    /// All devices, and which of them have been read.
-    fn show_reading(&self, ui: &mut Ui, t: &Texts, marks: &[Mark]) {
-        ui.add_space(8.0);
-        ui.strong(t.reading_devices);
-        ui.weak(t.checking);
-        ui.add_space(4.0);
-        ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (label, mark) in self.labels.iter().zip(marks) {
+    /// All devices, and which of them have been read. Without marks, there is no
+    /// connection yet.
+    fn show_reading(&self, ui: &mut Ui, t: &Texts, marks: Option<&[Mark]>) {
+        show_details(ui, "reading", |ui| {
+            ui.label(format!("{} {}", t.interface_used, self.interface_name()));
+            ui.add_space(4.0);
+            ui.weak(if marks.is_some() {
+                t.checking
+            } else {
+                t.connecting
+            });
+            ui.add_space(8.0);
+            for (index, label) in self.labels.iter().enumerate() {
+                let mark = marks.and_then(|marks| marks.get(index));
+                let mark = mark.copied().unwrap_or(Mark::Waiting);
                 let meaning = match mark {
-                    Mark::Waiting => t.read_waiting,
+                    Mark::Waiting | Mark::Current => t.read_waiting,
                     Mark::Active => t.read_active,
                     Mark::Done => t.read_done,
                     Mark::Failed => t.read_failed,
                 };
-                let icon = show_step(ui, *mark, label);
+                let icon = show_step(ui, mark, label);
                 icon.widget_info(|| WidgetInfo::labeled(Role::Image, true, meaning));
-                if *mark == Mark::Active {
+                if mark == Mark::Active {
                     // Follows the work through a long list.
                     icon.scroll_to_me(None);
                 }
@@ -766,48 +1004,47 @@ impl ProgramForm {
         }
         let has_search = self.search.is_some();
         let is_searching = self.search.as_ref().is_some_and(|s| s.news.is_some());
-        let mut has_choice = false;
-        if is_searching && !self.is_manual {
-            show_step(ui, Mark::Active, t.searching);
-            // No marks here, because none of them is chosen yet.
-            for found in self.found() {
-                ui.horizontal(|ui| {
-                    ui.add_space(22.0);
-                    ui.weak(format!("{} {}", t.found, self.name(found)));
-                });
-            }
-        } else if has_search && !self.is_manual {
-            self.show_found(ui, t);
-            has_choice = !self.found().is_empty();
-        }
+        let has_choice = has_search && !is_searching && !self.is_manual && !self.found().is_empty();
         // Without a list, the address has to be typed.
         let has_fields = self.is_manual || !(is_searching || has_choice);
         let mut enter = false;
-        if has_fields {
-            ui.add_space(4.0);
-            enter = self.fields(ui, t);
-        } else if has_choice && self.connection.secure.is_some() {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let label = ui.label(t.tunnel);
-                let field = TextEdit::singleline(&mut self.connection.tunnel).desired_width(80.0);
-                ui.add(field).labelled_by(label.id);
-            });
-        }
+        show_details(ui, "connect", |ui| {
+            // Here, where it is seen without scrolling
+            if let Stage::Connect(Some(problem)) = &self.stage {
+                ui.colored_label(ui.visuals().error_fg_color, t.problem(problem, style));
+                if matches!(problem, Problem::NoIdentity) {
+                    ui.checkbox(&mut self.connection.skips_check, t.skip_identity);
+                }
+                ui.add_space(8.0);
+            }
+            if is_searching && !self.is_manual {
+                ui.label(t.searching);
+                ui.add_space(4.0);
+                // No marks here, because none of them is chosen yet.
+                for found in self.found() {
+                    ui.weak(format!("{} {}", t.found, self.name(found)));
+                }
+            } else if has_search && !self.is_manual {
+                self.show_found(ui, t);
+            }
+            if has_fields {
+                ui.add_space(4.0);
+                enter = self.fields(ui, t);
+            } else if has_choice && self.connection.secure.is_some() {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let label = ui.label(t.tunnel);
+                    let field = TextEdit::singleline(&mut self.connection.tunnel);
+                    ui.add(field.desired_width(80.0)).labelled_by(label.id);
+                });
+            }
+        });
         let is_chosen = self.found().iter().any(|found| self.is_chosen(found));
         let is_filled = if has_fields {
             !self.connection.host.trim().is_empty()
         } else {
             is_chosen
         };
-        if let Stage::Connect(Some(problem)) = &self.stage {
-            ui.add_space(4.0);
-            ui.colored_label(ui.visuals().error_fg_color, t.problem(problem, style));
-            if matches!(problem, Problem::NoIdentity) {
-                ui.checkbox(&mut self.connection.skips_check, t.skip_identity);
-            }
-        }
-        ui.add_space(14.0);
         let mut answer = None;
         ui.horizontal(|ui| {
             if has_fields || has_choice {
@@ -896,9 +1133,6 @@ impl ProgramForm {
         style: Option<GroupAddressStyle>,
     ) -> Option<Answer> {
         let interface = format!("{} {}", t.interface_used, self.interface_name());
-        show_step(ui, Mark::Done, &interface);
-        show_step(ui, Mark::Done, t.devices_read);
-        ui.add_space(8.0);
         let Stage::Checked(found) = &mut self.stage else {
             return None;
         };
@@ -909,18 +1143,18 @@ impl ProgramForm {
         let plans: Vec<_> = plans.collect();
         let count = plans.len();
         let writes_links = plans.iter().any(|plan| plan.writes_links);
-        ui.label(if count > 0 {
-            t.preview_note
-        } else {
-            t.nothing_to_program
-        });
-        ui.add_space(6.0);
-        ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (index, checked) in found.iter().enumerate() {
-                if index > 0 {
-                    ui.separator();
-                }
+        let has_new = plans.iter().any(|plan| plan.is_new());
+        show_details(ui, "preview", |ui| {
+            ui.label(interface);
+            ui.add_space(6.0);
+            ui.label(if count > 0 {
+                t.preview_note
+            } else {
+                t.nothing_to_program
+            });
+            ui.add_space(6.0);
+            for checked in &*found {
+                ui.separator();
                 ui.strong(&checked.label);
                 match &checked.result {
                     Ok(Check::Ready(plan)) => show_plan(ui, t, plan),
@@ -934,12 +1168,13 @@ impl ProgramForm {
                 }
                 ui.add_space(4.0);
             }
+            for (is_needed, note) in [(writes_links, t.links_untested), (has_new, t.new_untested)] {
+                if is_needed {
+                    ui.add_space(6.0);
+                    ui.colored_label(ui.visuals().warn_fg_color, note);
+                }
+            }
         });
-        if writes_links {
-            ui.add_space(6.0);
-            ui.colored_label(ui.visuals().warn_fg_color, t.links_untested);
-        }
-        ui.add_space(10.0);
         let (mut is_agreed, mut is_closed) = (false, false);
         ui.horizontal(|ui| {
             if count > 0 {
@@ -966,6 +1201,13 @@ fn show_plan(ui: &mut Ui, t: &Texts, plan: &Plan) {
     }
     if !plan.is_known {
         ui.label(t.unknown);
+    }
+    if let Work::All { address, .. } = &plan.work {
+        ui.label(t.new_note);
+        ui.label(match address {
+            Address::Missing(_) => t.new_address,
+            Address::Assigned | Address::Known => t.new_with_address,
+        });
     }
     let own: Vec<_> = plan.settings.iter().chain(&plan.objects).collect();
     let foreign: Vec<_> = plan.foreign.iter().collect();
@@ -1016,13 +1258,103 @@ fn show_differences(ui: &mut Ui, t: &Texts, id: (&str, &str), differences: &[&Di
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     Waiting,
+    /// It is the turn of the user.
+    Current,
+    /// Something is being done.
     Active,
     Done,
     Failed,
 }
 
+/// A step on the left of the dialog.
+struct StepLine<'a> {
+    name: &'a str,
+    mark: Mark,
+    /// What has come out of it.
+    note: String,
+}
+
+const STEPS_WIDTH: f32 = 215.0;
+/// For the buttons below the details.
+const BUTTONS_HEIGHT: f32 = 38.0;
+
+fn needs_button(found: &[Checked]) -> bool {
+    let mut plans = found.iter().filter_map(|checked| match &checked.result {
+        Ok(Check::Ready(plan)) => Some(plan),
+        _ => None,
+    });
+    plans.any(|plan| plan.needs_button())
+}
+
+/// All steps stay on the left. `add` shows what belongs to the current one. The
+/// dialog always has the same size, so that nothing jumps.
+fn show_steps<R>(ui: &mut Ui, t: &Texts, steps: &[StepLine], add: impl FnOnce(&mut Ui) -> R) -> R {
+    let height = (ui.ctx().content_rect().height() - 130.0).clamp(200.0, 440.0);
+    ui.heading(t.program_title);
+    ui.add_space(10.0);
+    ui.horizontal_top(|ui| {
+        let layout = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(egui::vec2(STEPS_WIDTH, height), layout, |ui| {
+            ui.set_min_size(egui::vec2(STEPS_WIDTH, height));
+            for step in steps {
+                let icon = show_step_line(ui, step);
+                let meaning = t.mark(step.mark);
+                let text = format!("{}: {meaning}", step.name);
+                icon.widget_info(|| WidgetInfo::labeled(Role::Image, true, &text));
+                icon.on_hover_text(meaning);
+                ui.add_space(8.0);
+            }
+        });
+        ui.separator();
+        ui.add_space(6.0);
+        let size = egui::vec2(ui.available_width(), height);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_min_size(size);
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn show_step_line(ui: &mut Ui, step: &StepLine) -> Response {
+    let text = RichText::new(step.name);
+    let text = match step.mark {
+        Mark::Waiting => text.weak(),
+        Mark::Current | Mark::Active => text.strong(),
+        Mark::Done | Mark::Failed => text,
+    };
+    let icon = show_marked(ui, step.mark, text);
+    if !step.note.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add_space(22.0);
+            let note = RichText::new(&step.note).small().weak();
+            ui.add(egui::Label::new(note).wrap());
+        });
+    }
+    icon
+}
+
+/// The part above the buttons. It scrolls if there is much to show.
+fn show_details<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let height = ui.available_height() - BUTTONS_HEIGHT;
+    let result = ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(height)
+        .auto_shrink(false)
+        .show(ui, add);
+    ui.add_space(8.0);
+    result.inner
+}
+
 /// Returns the icon.
 fn show_step(ui: &mut Ui, mark: Mark, text: &str) -> Response {
+    let text = RichText::new(text);
+    let is_later = mark == Mark::Waiting;
+    show_marked(ui, mark, if is_later { text.weak() } else { text })
+}
+
+fn show_marked(ui: &mut Ui, mark: Mark, text: RichText) -> Response {
     ui.horizontal(|ui| {
         let icon = if mark == Mark::Active {
             ui.add(egui::Spinner::new().size(14.0))
@@ -1031,15 +1363,7 @@ fn show_step(ui: &mut Ui, mark: Mark, text: &str) -> Response {
             paint_mark(ui, rect, mark);
             icon
         };
-        let text = RichText::new(text);
-        ui.add(
-            egui::Label::new(if mark == Mark::Waiting {
-                text.weak()
-            } else {
-                text
-            })
-            .wrap(),
-        );
+        ui.add(egui::Label::new(text).wrap());
         icon
     })
     .inner
@@ -1054,26 +1378,183 @@ pub struct Row {
 
 pub enum RowState {
     Waiting,
+    /// The user has to press the programming button.
+    Button(Button),
     /// Without a step as long as there is no connection.
     Active(Option<Step>),
     Done,
     Failed(Problem),
 }
 
-/// Shows what is being done with each device.
-pub fn show_rows(ui: &mut Ui, t: &Texts, rows: &[Row], style: Option<GroupAddressStyle>) {
-    ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        for row in rows {
+/// Everything after the user has agreed.
+pub struct Progress {
+    pub rows: Vec<Row>,
+    /// Name of the interface.
+    interface: String,
+    /// How many devices were read.
+    read: usize,
+    /// The step that waits for the programming mode, if there is one.
+    button: Option<Mark>,
+    writing: Mark,
+}
+
+impl Progress {
+    pub fn new(plans: &[Plan], form: &ProgramForm) -> Self {
+        let row = |plan: &Plan| Row {
+            id: plan.id.clone(),
+            label: plan.label.clone(),
+            state: RowState::Waiting,
+        };
+        let needs_button = plans.iter().any(Plan::needs_button);
+        Self {
+            rows: plans.iter().map(row).collect(),
+            interface: form.interface_name(),
+            read: form.labels.len(),
+            button: needs_button.then_some(Mark::Active),
+            writing: if needs_button {
+                Mark::Waiting
+            } else {
+                Mark::Active
+            },
+        }
+    }
+
+    pub fn set(&mut self, id: &str, state: RowState) {
+        if matches!(state, RowState::Active(_)) && self.writing == Mark::Waiting {
+            self.end_button();
+            self.writing = Mark::Active;
+        }
+        if let Some(row) = self.rows.iter_mut().find(|row| row.id == id) {
+            row.state = state;
+        }
+    }
+
+    pub fn set_step(&mut self, step: Step) {
+        for row in &mut self.rows {
+            if let RowState::Active(current) = &mut row.state {
+                *current = Some(step);
+            }
+        }
+    }
+
+    fn has_failed(&self) -> bool {
+        let mut rows = self.rows.iter();
+        rows.any(|row| matches!(row.state, RowState::Failed(_)))
+    }
+
+    fn end_button(&mut self) {
+        let mark = if self.has_failed() {
+            Mark::Failed
+        } else {
+            Mark::Done
+        };
+        self.button = self.button.map(|_| mark);
+    }
+
+    /// Nothing more follows.
+    pub fn end(&mut self) {
+        for row in &mut self.rows {
+            if !matches!(row.state, RowState::Done | RowState::Failed(_)) {
+                // Only after a crash of the thread.
+                row.state = RowState::Failed(Problem::Crashed);
+            }
+        }
+        if self.writing == Mark::Waiting {
+            self.end_button();
+        } else if self.has_failed() {
+            self.writing = Mark::Failed;
+        } else {
+            self.writing = Mark::Done;
+        }
+    }
+
+    pub fn count_done(&self) -> usize {
+        let done = self.rows.iter();
+        done.filter(|row| matches!(row.state, RowState::Done))
+            .count()
+    }
+
+    pub fn is_waiting_for_button(&self) -> bool {
+        self.button == Some(Mark::Active)
+    }
+
+    /// The device that is being worked on, with its position.
+    pub fn current(&self) -> Option<(usize, &Row)> {
+        let mut rows = self.rows.iter().enumerate();
+        rows.find(|(_, row)| matches!(row.state, RowState::Active(_) | RowState::Button(_)))
+    }
+
+    pub fn has_waiting(&self) -> bool {
+        let mut rows = self.rows.iter();
+        rows.any(|row| matches!(row.state, RowState::Waiting))
+    }
+
+    /// Shows what is being done with each device. `heading` and `note` are for
+    /// the end.
+    pub fn show<R>(
+        &self,
+        ui: &mut Ui,
+        t: &Texts,
+        style: Option<GroupAddressStyle>,
+        (heading, note): (Option<&str>, Option<&str>),
+        buttons: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        let done = |name, note| StepLine {
+            name,
+            mark: Mark::Done,
+            note,
+        };
+        let mut steps = vec![
+            done(t.step_interface, self.interface.clone()),
+            done(t.step_devices, t.device_count(self.read)),
+            done(t.step_confirm, t.device_count(self.rows.len())),
+        ];
+        let later = [
+            (t.step_button, self.button),
+            (t.step_program, Some(self.writing)),
+        ];
+        steps.extend(later.into_iter().filter_map(|(name, mark)| {
+            let (mark, note) = (mark?, String::new());
+            Some(StepLine { name, mark, note })
+        }));
+        show_steps(ui, t, &steps, |ui| {
+            show_details(ui, "progress", |ui| {
+                if let Some(heading) = heading {
+                    ui.strong(heading);
+                    ui.add_space(6.0);
+                }
+                self.show_rows(ui, t, style);
+                if let Some(note) = note {
+                    ui.add_space(8.0);
+                    ui.label(note);
+                }
+            });
+            ui.horizontal(buttons).inner
+        })
+    }
+
+    fn show_rows(&self, ui: &mut Ui, t: &Texts, style: Option<GroupAddressStyle>) {
+        for row in &self.rows {
             let mark = match &row.state {
                 RowState::Waiting => Mark::Waiting,
-                RowState::Active(_) => Mark::Active,
+                RowState::Button(_) | RowState::Active(_) => Mark::Active,
                 RowState::Done => Mark::Done,
                 RowState::Failed(_) => Mark::Failed,
             };
-            show_step(ui, mark, &row.label);
+            let icon = show_step(ui, mark, &row.label);
+            if mark == Mark::Active {
+                icon.scroll_to_me(None);
+            }
             ui.indent(("row", &row.id), |ui| match &row.state {
                 RowState::Waiting => {}
+                RowState::Button(button) => {
+                    ui.label(t.press_button);
+                    let text = t.button(button);
+                    let is_wrong = matches!(button, Button::Several | Button::Other(_));
+                    let color = is_wrong.then(|| ui.visuals().warn_fg_color);
+                    let color = color.unwrap_or_else(|| ui.visuals().weak_text_color());
+                    ui.colored_label(color, text);
+                }
                 RowState::Active(step) => show_progress(ui, t, *step),
                 RowState::Done => {
                     ui.weak(t.device_programmed);
@@ -1083,7 +1564,7 @@ pub fn show_rows(ui: &mut Ui, t: &Texts, rows: &[Row], style: Option<GroupAddres
                 }
             });
         }
-    });
+    }
 }
 
 fn show_progress(ui: &mut Ui, t: &Texts, step: Option<Step>) {
