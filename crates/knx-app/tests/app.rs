@@ -1,104 +1,23 @@
 //! Uses the app like a person would, without a window.
 
 mod common;
+mod window;
 
 use std::fs;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::{Harness, Node};
 use knx_app::{App, Language};
 use knx_project::{Device, Group, GroupAddressStyle, ProjectFile};
+use window::{
+    File, click, count, enter, field, fill, marks, open, press, right_click, start, wait_for,
+    wait_until_idle,
+};
 
-/// A project file that is removed after the test.
-struct File(PathBuf);
-
-impl File {
-    fn new(name: &str, is_protected: bool) -> Self {
-        let name = format!("knx-app-{}-{name}.knxproj", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        fs::write(&path, common::project(is_protected)).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for File {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-fn start(language: Language) -> Harness<'static, App> {
-    let builder = Harness::builder().with_size([1400.0, 900.0]);
-    builder.build_eframe(|_| App::new(language))
-}
-
-fn open(app: &mut Harness<App>, file: &File) {
-    let ctx = app.ctx.clone();
-    app.state_mut().open_project(&ctx, file.0.clone(), None);
-}
-
-/// Waits for the thread in the background.
-fn wait_for(app: &mut Harness<App>, label: &str) {
-    let end = Instant::now() + Duration::from_secs(60);
-    while app.query_all_by_label(label).next().is_none() {
-        assert!(Instant::now() < end, "{label} does not appear");
-        std::thread::sleep(Duration::from_millis(10));
-        app.step();
-    }
-    app.run_ok();
-}
-
-fn click(app: &mut Harness<App>, label: &str) {
-    app.query_all_by_label(label)
-        .next()
-        .unwrap_or_else(|| panic!("{label} is missing"))
-        .click();
-    app.run_ok();
-}
-
-fn count(app: &Harness<App>, label: &str) -> usize {
-    app.query_all_by_label(label).count()
-}
-
-/// The text field with this label. A dialog comes after what is behind it.
-fn field<'a>(app: &'a Harness<App>, label: &'a str) -> Node<'a> {
-    app.query_all_by_role_and_label(Role::TextInput, label)
-        .last()
-        .unwrap_or_else(|| panic!("{label} is missing"))
-}
-
-/// Replaces the text of a field and confirms it.
-fn enter(app: &mut Harness<App>, label: &str, text: &str) {
-    field(app, label).focus();
-    app.run_ok();
-    app.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    app.run_ok();
-    field(app, label).type_text(text);
-    app.run_ok();
-    app.key_press(Key::Enter);
-    app.run_ok();
-    wait_until_idle(app);
-}
-
-/// Waits until all edits are made.
-fn wait_until_idle(app: &mut Harness<App>) {
-    let end = Instant::now() + Duration::from_secs(60);
-    app.run_ok();
-    while app.state().is_busy() {
-        assert!(Instant::now() < end, "the edit does not finish");
-        std::thread::sleep(Duration::from_millis(10));
-        app.step();
-    }
-    app.run_ok();
-}
-
-fn press(app: &mut Harness<App>, modifiers: Modifiers, key: Key) {
-    app.key_press_modifiers(modifiers, key);
-    wait_until_idle(app);
+fn demo(name: &str, is_protected: bool) -> File {
+    File::with(name, &common::project(is_protected))
 }
 
 fn open_kitchen(app: &mut Harness<App>, file: &File) {
@@ -112,7 +31,7 @@ fn open_kitchen(app: &mut Harness<App>, file: &File) {
 
 /// Saves a copy and reads it.
 fn saved(app: &mut Harness<App>, name: &str) -> ProjectFile {
-    let copy = File::new(name, false);
+    let copy = demo(name, false);
     app.state_mut().save_as(copy.0.clone());
     app.run_ok();
     ProjectFile::open(&copy.0).unwrap()
@@ -136,11 +55,14 @@ fn kitchen(file: &ProjectFile) -> Device {
 
 #[test]
 fn shows_a_device_from_every_tree() {
-    let file = File::new("trees", false);
+    let file = demo("trees", false);
     let mut app = start(Language::German);
     assert_eq!(count(&app, "Es ist kein Projekt geöffnet."), 1);
+    let column = position(&app, Role::Label, "Gruppenadressen");
+    assert!(column.x > 250.0, "the column before it has shrunk");
     open(&mut app, &file);
     wait_for(&mut app, "Erdgeschoss");
+    assert_eq!(position(&app, Role::Label, "Gruppenadressen"), column);
     // The device with neither room nor line follows at the end.
     assert_eq!(count(&app, "Ohne Raum"), 1);
 
@@ -166,10 +88,16 @@ fn shows_a_device_from_every_tree() {
     click(&mut app, "1/1/11 Wohnzimmer Deckenlicht");
     let datapoint_type = field(&app, "Datenpunkttyp").value();
     assert_eq!(datapoint_type.as_deref(), Some("1.001"));
+    // The devices are on its page, not in the tree.
     app.key_press(Key::ArrowRight);
     app.run_ok();
-    app.key_press(Key::ArrowDown);
-    app.run_ok();
+    let label = "1.1.20 Aktor Wohnzimmer";
+    assert_eq!(
+        app.query_all_by_role_and_label(Role::TreeItem, label)
+            .count(),
+        0
+    );
+    click(&mut app, label);
     click(&mut app, "Kommunikationsobjekte");
     assert!(count(&app, "Kanal 2: Stehlampe") > 0);
     // Follow the link back to the group address.
@@ -185,7 +113,7 @@ fn shows_a_device_from_every_tree() {
 
 #[test]
 fn asks_for_the_password() {
-    let file = File::new("password", true);
+    let file = demo("password", true);
     let mut app = start(Language::English);
     open(&mut app, &file);
     wait_for(&mut app, "Enter password");
@@ -206,7 +134,7 @@ fn asks_for_the_password() {
 
 #[test]
 fn changes_the_language() {
-    let file = File::new("language", false);
+    let file = demo("language", false);
     let mut app = start(Language::English);
     open(&mut app, &file);
     wait_for(&mut app, "Erdgeschoss");
@@ -224,8 +152,8 @@ fn changes_the_language() {
 
 #[test]
 fn saves_without_losing_changes_of_others() {
-    let file = File::new("save", false);
-    let copy = File::new("copy", false);
+    let file = demo("save", false);
+    let copy = demo("copy", false);
     fs::remove_file(&copy.0).unwrap();
     let mut app = start(Language::English);
     open(&mut app, &file);
@@ -244,7 +172,7 @@ fn saves_without_losing_changes_of_others() {
 
 #[test]
 fn reports_files_that_are_not_projects() {
-    let file = File::new("broken", false);
+    let file = demo("broken", false);
     fs::write(&file.0, "no archive").unwrap();
     let mut app = start(Language::German);
     open(&mut app, &file);
@@ -255,8 +183,8 @@ fn reports_files_that_are_not_projects() {
 
 #[test]
 fn asks_before_replacing_a_file_whose_extension_was_left_out() {
-    let file = File::new("source", false);
-    let other = File::new("other", false);
+    let file = demo("source", false);
+    let other = demo("other", false);
     fs::write(&other.0, "other").unwrap();
     let mut app = start(Language::German);
     open(&mut app, &file);
@@ -272,7 +200,7 @@ fn asks_before_replacing_a_file_whose_extension_was_left_out() {
 
 #[test]
 fn asks_before_a_setting_deletes_links() {
-    let file = File::new("setting", false);
+    let file = demo("setting", false);
     let mut app = start(Language::English);
     open_kitchen(&mut app, &file);
 
@@ -332,7 +260,7 @@ fn asks_before_a_setting_deletes_links() {
 
 #[test]
 fn edits_group_addresses() {
-    let file = File::new("groups", false);
+    let file = demo("groups", false);
     let mut app = start(Language::German);
     open(&mut app, &file);
     wait_for(&mut app, "Erdgeschoss");
@@ -369,33 +297,130 @@ fn edits_group_addresses() {
     assert_eq!(left.len(), groups.len() - 1);
 }
 
+/// The middle of the first entry with this text and role.
+fn position(app: &Harness<App>, role: Role, label: &str) -> Pos2 {
+    let mut found = app.query_all_by_role_and_label(role, label);
+    let node = found.next().unwrap_or_else(|| panic!("{label} is missing"));
+    node.rect().center()
+}
+
+/// Opens main and middle groups in the tree.
+fn expand(app: &mut Harness<App>, labels: &[&str]) {
+    for label in labels {
+        let at = position(app, Role::TreeItem, label);
+        for is_pressed in [true, false] {
+            app.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed: is_pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        app.run_ok();
+        app.key_press(Key::ArrowRight);
+        app.run_ok();
+    }
+}
+
+fn drag(app: &mut Harness<App>, from: Pos2, to: Pos2) {
+    app.drag_at(from);
+    app.run_ok();
+    app.hover_at(from + vec2(-20.0, 5.0));
+    app.run_ok();
+    app.hover_at(to);
+    app.run_ok();
+}
+
 #[test]
-fn edits_links() {
-    let file = File::new("links", false);
+fn links_an_object_by_dragging_it() {
+    let file = demo("links", false);
     let mut app = start(Language::English);
     open_kitchen(&mut app, &file);
+    expand(&mut app, &["1 Licht", "1/1 EG"]);
+    click(&mut app, "1.1.10 Aktor Küche");
     click(&mut app, "Group objects");
-    // The first object is the one for the alarm, which has no link.
-    click(&mut app, "+");
-    enter(&mut app, "Search", "flur wand");
-    click(&mut app, "1/1/21 Flur Wandlicht");
-    wait_until_idle(&mut app);
-    let device = kitchen(&saved(&mut app, "links-1"));
+    // The page of the device has no other way to change links.
+    assert_eq!(count(&app, "+") + count(&app, "…"), 0);
+    let before = kitchen(&saved(&mut app, "links-0"));
     let linked = |device: &Device| device.objects.iter().map(|o| o.links.len()).sum::<usize>();
+    // The first object is the one for the alarm, which has no link.
+    assert!(before.objects[0].links.is_empty());
+    let object = position(&app, Role::Label, &before.objects[0].name);
+
+    // Not on a middle group
+    let folder = position(&app, Role::TreeItem, "1/1 EG");
+    drag(&mut app, object, folder);
+    app.drop_at(folder);
+    wait_until_idle(&mut app);
+    assert_eq!(linked(&kitchen(&saved(&mut app, "links-1"))), 4);
+
+    let group = position(&app, Role::TreeItem, "1/1/21 Flur Wandlicht");
+    drag(&mut app, object, group);
+    app.drop_at(group);
+    wait_until_idle(&mut app);
+    let device = kitchen(&saved(&mut app, "links-2"));
     assert_eq!(linked(&device), 5);
     assert_eq!(device.objects[0].links[0].name, "Flur Wandlicht");
 
+    // Not a second time
+    drag(&mut app, object, group);
+    assert_eq!(count(&app, "Already linked"), 1);
+    app.drop_at(group);
+    wait_until_idle(&mut app);
+    assert_eq!(linked(&kitchen(&saved(&mut app, "links-3"))), 5);
+
+    // Links are removed on the page of the group address.
+    click(&mut app, "1/1/21 Flur Wandlicht");
     click(&mut app, "…");
     click(&mut app, "Remove link");
     wait_until_idle(&mut app);
-    let device = kitchen(&saved(&mut app, "links-2"));
-    assert_eq!(linked(&device), 4);
-    assert!(device.objects[0].links.is_empty());
+    let used = saved(&mut app, "links-4").devices("en-US").unwrap();
+    let before = ProjectFile::open(&file.0)
+        .unwrap()
+        .devices("en-US")
+        .unwrap();
+    let count = |devices: &[Device]| devices.iter().map(linked).sum::<usize>();
+    assert_eq!(count(&used), count(&before));
+}
+
+#[test]
+fn opens_groups_while_something_is_held_above_them() {
+    let file = demo("hold", false);
+    let mut app = start(Language::English);
+    open_kitchen(&mut app, &file);
+    click(&mut app, "Group objects");
+    let device = kitchen(&ProjectFile::open(&file.0).unwrap());
+    let object = position(&app, Role::Label, &device.objects[0].name);
+    let group = position(&app, Role::TreeItem, "1 Licht");
+    drag(&mut app, object, group);
+    for _ in 0..10 {
+        app.step();
+    }
+    assert_eq!(count(&app, "1/1 EG"), 1);
+    app.drop_at(group);
+    app.run_ok();
+}
+
+#[test]
+fn shows_only_context_menus_with_entries() {
+    let file = demo("menus", false);
+    let mut app = start(Language::English);
+    open_kitchen(&mut app, &file);
+    for row in ["Küche", "1.1.10 Aktor Küche", "1 Licht"] {
+        right_click(&mut app, row);
+        for entry in ["Open…", "Save", "Save as…"] {
+            assert_eq!(count(&app, entry), 0, "{entry}");
+        }
+        let has_menu = row == "1 Licht";
+        assert_eq!(count(&app, "New group address…"), usize::from(has_menu));
+        app.key_press(Key::Escape);
+        app.run_ok();
+    }
 }
 
 #[test]
 fn asks_before_changes_get_lost() {
-    let file = File::new("unsaved", false);
+    let file = demo("unsaved", false);
     let original = fs::read(&file.0).unwrap();
     let mut app = start(Language::English);
     open_kitchen(&mut app, &file);
@@ -428,7 +453,7 @@ fn asks_before_changes_get_lost() {
 
 #[test]
 fn saves_a_protected_project_twice() {
-    let file = File::new("twice", true);
+    let file = demo("twice", true);
     let mut app = start(Language::English);
     let ctx = app.ctx.clone();
     let password = Some(common::PASSWORD.to_owned());
@@ -443,9 +468,9 @@ fn saves_a_protected_project_twice() {
 
 #[test]
 fn asks_about_the_original_even_after_saving_the_same_content() {
-    let file = File::new("original", false);
+    let file = demo("original", false);
     let original = fs::read(&file.0).unwrap();
-    let copy = File::new("same", false);
+    let copy = demo("same", false);
     let mut app = start(Language::English);
     open_kitchen(&mut app, &file);
     click(&mut app, "Function");
@@ -461,4 +486,79 @@ fn asks_about_the_original_even_after_saving_the_same_content() {
     press(&mut app, Modifiers::COMMAND, Key::S);
     assert_eq!(count(&app, "Replace the file from ETS?"), 1);
     assert_eq!(fs::read(&file.0).unwrap(), original);
+}
+
+#[test]
+fn marks_changed_devices_in_every_tree() {
+    let status = "Changed, programming needed";
+    let file = demo("marks", false);
+    let mut app = start(Language::English);
+    open_kitchen(&mut app, &file);
+    assert_eq!(marks(&app, status), 0);
+    click(&mut app, "Function");
+    enter(&mut app, "Name", "Herd");
+    // The device, its room, the floor, the building, and the main group
+    assert_eq!(marks(&app, status), 4 + 1);
+    // Topology: the device, its line and the area
+    click(&mut app, "Topology");
+    assert_eq!(marks(&app, status), 3 + 1);
+    // Groups: the main group already, then the middle groups with the lights and
+    // with the central address
+    click(&mut app, "1 Licht");
+    app.key_press(Key::ArrowRight);
+    app.run_ok();
+    assert_eq!(marks(&app, status), 3 + 3);
+
+    right_click(&mut app, "1.1 Hauptlinie");
+    assert_eq!(count(&app, "Program all…"), 1);
+    app.key_press(Key::Escape);
+    app.run_ok();
+    right_click(&mut app, "1/2 OG");
+    assert_eq!(count(&app, "Program all…"), 0);
+    app.key_press(Key::Escape);
+    app.run_ok();
+
+    press(&mut app, Modifiers::COMMAND, Key::Z);
+    assert_eq!(marks(&app, status), 0);
+}
+
+#[test]
+fn changes_the_properties_of_devices_and_rooms() {
+    let file = demo("properties", false);
+    let mut app = start(Language::English);
+    open_kitchen(&mut app, &file);
+    click(&mut app, "Properties");
+    enter(&mut app, "Name", "Dimmer");
+    // The trees and the heading show the new name.
+    assert!(count(&app, "1.1.10 Dimmer") > 1);
+    fill(&mut app, "Comment", "Line 1");
+    app.key_press(Key::Enter);
+    app.run_ok();
+    field(&app, "Comment").type_text("Line 2");
+    app.run_ok();
+    field(&app, "Description").focus();
+    wait_until_idle(&mut app);
+    // None of this is in the memory of the device.
+    assert_eq!(marks(&app, "Changed, programming needed"), 0);
+
+    click(&mut app, "Küche");
+    enter(&mut app, "Name", "Wohnküche");
+    enter(&mut app, "Number", "0.2");
+    click(&mut app, "1.1.10 Dimmer");
+    let location = app.query_all_by_label_contains("Wohnküche").count();
+    assert!(location > 1);
+
+    let project = saved(&mut app, "properties-saved");
+    let id = project.device_id("1.1.10").unwrap();
+    let device = project.device(&id, "en-US").unwrap();
+    assert_eq!(device.name, "Dimmer");
+    assert_eq!(device.location.last().unwrap(), "Wohnküche");
+    let comment = project.device_details(&id).unwrap().comment;
+    assert_eq!(comment, "Line 1\nLine 2");
+
+    for _ in 0..4 {
+        press(&mut app, Modifiers::COMMAND, Key::Z);
+    }
+    assert!(count(&app, "1.1.10 Aktor Küche") > 1);
+    assert!(!app.state().is_busy());
 }

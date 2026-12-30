@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel, parse_address};
-use knx_project::{DeviceImage, SegmentKind, Tables};
+use knx_project::{Device as ProjectDevice, DeviceImage, SegmentKind, Tables};
 
 pub use full::FullDownload;
 
@@ -139,6 +139,21 @@ pub struct Block {
     pub data: Vec<u8>,
 }
 
+/// What [`Job::program_with`] is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Reads whether the device still is as expected.
+    Checking,
+    /// So many bytes of all are written.
+    Writing {
+        done: usize,
+        total: usize,
+    },
+    Restarting,
+    /// The device has the right memory after its restart.
+    Checked,
+}
+
 /// A byte of the device that programming changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Change {
@@ -179,6 +194,24 @@ pub struct Job {
     /// In the order of the telegrams.
     areas: Vec<Area>,
     links: Option<Links>,
+}
+
+/// A state of a device in the project, with its memory.
+pub type State<'a> = (&'a ProjectDevice, &'a DeviceImage);
+
+/// A job for the new state, and one for the old state about the same memory.
+/// Like ETS, they are only about the settings or only about the links if that is
+/// enough.
+pub fn jobs(new: State, old: State) -> Result<(Job, Job), Error> {
+    let (job, old_job) = (Job::new(new.1)?, Job::new(old.1)?);
+    if new.0.has_same_objects(old.0) {
+        return Ok((job, old_job));
+    }
+    let with_settings = job.writes() != old_job.writes();
+    Ok((
+        Job::with_links(new.1, old.1, with_settings)?,
+        Job::with_links(old.1, new.1, with_settings)?,
+    ))
 }
 
 impl Area {
@@ -398,6 +431,11 @@ impl Job {
         ))
     }
 
+    /// Whether this job is also about the group objects and their links.
+    pub fn writes_links(&self) -> bool {
+        self.links.is_some()
+    }
+
     /// The memory that this job writes, in the order of the telegrams.
     pub fn writes(&self) -> Vec<Block> {
         self.areas.iter().flat_map(Area::writes).collect()
@@ -500,10 +538,22 @@ impl Job {
         expected: &[Block],
         started: &mut bool,
     ) -> Result<Vec<Block>, Error> {
+        self.program_with(tunnel, expected, started, &mut |_| ())
+    }
+
+    /// Like [`Job::program`], and tells `report` about every step.
+    pub fn program_with(
+        &self,
+        tunnel: &mut Tunnel,
+        expected: &[Block],
+        started: &mut bool,
+        report: &mut dyn FnMut(Step),
+    ) -> Result<Vec<Block>, Error> {
+        report(Step::Checking);
         self.check_memory(tunnel, expected, *started)?;
         let mut attempt = 1;
         loop {
-            match self.write(tunnel, started) {
+            match self.write(tunnel, started, report) {
                 Ok(()) => break,
                 Err(Error::Bus(_)) if attempt < ATTEMPTS && tunnel.is_alive() => attempt += 1,
                 Err(error) if *started => {
@@ -512,6 +562,7 @@ impl Job {
                 Err(error) => return Err(error),
             }
         }
+        report(Step::Restarting);
         let end = Instant::now() + RESTART_TIMEOUT;
         loop {
             thread::sleep(Duration::from_secs(1));
@@ -520,7 +571,12 @@ impl Job {
                 Err(Error::Bus(_) | Error::NotLoaded(_))
                     if Instant::now() < end && tunnel.is_alive() => {}
                 Err(error) => return Err(Error::NotChecked(error.into())),
-                Ok(memory) => return Ok(memory),
+                Ok(memory) => {
+                    if self.changes(&memory).is_empty() {
+                        report(Step::Checked);
+                    }
+                    return Ok(memory);
+                }
             }
         }
     }
@@ -556,7 +612,19 @@ impl Job {
     }
 
     /// The part that changes the device, telegram by telegram like ETS.
-    fn write(&self, tunnel: &mut Tunnel, started: &mut bool) -> Result<(), Error> {
+    fn write(
+        &self,
+        tunnel: &mut Tunnel,
+        started: &mut bool,
+        report: &mut dyn FnMut(Step),
+    ) -> Result<(), Error> {
+        let total = self.writes().iter().map(|block| block.data.len()).sum();
+        let mut done = 0;
+        let mut written = |length| {
+            done += length;
+            report(Step::Writing { done, total });
+        };
+        written(0);
         let mut device = Device::connect(tunnel, self.address, Access::ReadWrite)?;
         let state = self.identify(&mut device)?;
         if state != LOADED && state != LOADING {
@@ -573,7 +641,7 @@ impl Job {
                 if index == 0 {
                     set_verify_mode(&mut device)?;
                 }
-                self.write_areas(&mut device, *machine)?;
+                self.write_areas(&mut device, *machine, &mut written)?;
                 load_control(&mut device, *machine, name, LOADING)?;
                 load_event(&mut device, *machine, LOAD_COMPLETED, LOADED)?;
             }
@@ -582,16 +650,22 @@ impl Job {
         if self.links.is_none() {
             set_verify_mode(&mut device)?;
         }
-        self.write_areas(&mut device, APPLICATION)?;
+        self.write_areas(&mut device, APPLICATION, &mut written)?;
         load_event(&mut device, APPLICATION, LOAD_COMPLETED, LOADED)?;
         device.restart()?;
         Ok(())
     }
 
-    fn write_areas(&self, device: &mut Device, machine: u8) -> Result<(), Error> {
+    fn write_areas(
+        &self,
+        device: &mut Device,
+        machine: u8,
+        written: &mut dyn FnMut(usize),
+    ) -> Result<(), Error> {
         for area in self.areas.iter().filter(|area| area.machine == machine) {
             for block in area.writes() {
                 device.write_memory_verified(block.address, &block.data)?;
+                written(block.data.len());
             }
         }
         Ok(())

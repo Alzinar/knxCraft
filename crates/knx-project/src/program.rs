@@ -52,6 +52,11 @@ impl Parameter {
         self.kind.show(&self.value)
     }
 
+    /// Another value of this setting, in the same form.
+    pub(crate) fn show(&self, value: &str) -> String {
+        self.kind.show(value)
+    }
+
     pub fn default_text(&self) -> String {
         self.kind.show(&self.default)
     }

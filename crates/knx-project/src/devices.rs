@@ -35,6 +35,15 @@ pub struct Device {
 }
 
 impl Device {
+    /// Whether all visible settings have the same values.
+    pub fn has_same_settings(&self, other: &Self) -> bool {
+        let content = |device: &Self| -> Vec<_> {
+            let settings = device.parameters.iter();
+            settings.map(|p| (p.id.clone(), p.value.clone())).collect()
+        };
+        content(self) == content(other)
+    }
+
     /// Whether the group objects and their links are the same for the device.
     /// Names and other texts are not in its memory, so they do not count.
     pub fn has_same_objects(&self, other: &Self) -> bool {

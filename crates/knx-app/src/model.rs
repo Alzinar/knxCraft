@@ -9,8 +9,9 @@ use knx_project::{
     Place, PlaceKind, ProjectFile,
 };
 
+use crate::icons::Icon;
 use crate::texts::Texts;
-use crate::tree::{Icon, Node};
+use crate::tree::Node;
 
 /// What the editor shows. The IDs are those of the project.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -82,7 +83,35 @@ impl Model {
                 }
             }
         }
-        Self::new(file, devices)
+        let mut model = Self::new(file, devices)?;
+        model.update_locations();
+        Ok(model)
+    }
+
+    /// Devices know the names of the rooms and so on that they are in.
+    fn update_locations(&mut self) {
+        fn walk<'a>(
+            places: &'a [Place],
+            path: &mut Vec<&'a str>,
+            found: &mut Vec<(&'a str, Vec<String>)>,
+        ) {
+            for place in places {
+                path.push(&place.name);
+                let names = || path.iter().map(|name| (*name).to_owned()).collect();
+                found.extend(place.devices.iter().map(|id| (id.as_str(), names())));
+                walk(&place.places, path, found);
+                path.pop();
+            }
+        }
+        let mut found = Vec::new();
+        walk(&self.buildings, &mut Vec::new(), &mut found);
+        for (id, location) in found {
+            if let Some(index) = self.device_index.get(id)
+                && self.devices[*index].location != location
+            {
+                Arc::make_mut(&mut self.devices[*index]).location = location;
+            }
+        }
     }
 
     fn new(file: &ProjectFile, devices: Vec<Arc<Device>>) -> Result<Self, Error> {
@@ -118,6 +147,11 @@ impl Model {
         self.device_index
             .get(id)
             .map(|index| &*self.devices[*index])
+    }
+
+    /// Where the device is in the list of devices.
+    pub fn position(&self, id: &str) -> Option<usize> {
+        self.device_index.get(id).copied()
     }
 
     pub fn object(&self, usage: Use) -> (&Device, &GroupObject) {
@@ -183,6 +217,8 @@ impl Model {
                 target: None,
                 label: others.to_owned(),
                 icon: Icon::Folder,
+                devices: Vec::new(),
+                status: None,
                 children: missing,
             });
         }
@@ -210,14 +246,15 @@ impl Model {
             label: place_label(place, &address, t),
             icon: match &place.kind {
                 PlaceKind::Area | PlaceKind::Line => Icon::Line,
-                PlaceKind::Space(kind) if kind == "Building" => Icon::Building,
-                PlaceKind::Space(_) => Icon::Room,
+                PlaceKind::Space(kind) => Icon::of_space(kind),
             },
+            devices: Vec::new(),
+            status: None,
             children,
         }
     }
 
-    /// The group addresses, each with the devices that use it.
+    /// The group addresses. They know the devices that use them, for the status.
     pub fn group_tree(&self) -> Vec<Node> {
         let ranges = self.ranges.iter();
         ranges.map(|range| self.range_node(range, 0)).collect()
@@ -231,15 +268,15 @@ impl Model {
         children.extend(range.groups.iter().map(|group| {
             let mut devices: Vec<_> = self.uses(&group.id).iter().map(|u| u.device).collect();
             devices.dedup();
-            let devices = devices.into_iter().map(|index| &self.devices[index]);
+            let ids = devices.iter().map(|index| self.devices[*index].id.clone());
             Node {
                 key: group.id.clone(),
                 target: Some(Selection::Group(group.id.clone())),
                 label: join(&[&group.address.format(self.style), &group.name], " "),
                 icon: Icon::Group,
-                children: devices
-                    .map(|device| device_node(device, &group.id))
-                    .collect(),
+                devices: ids.map(|id| (id, None)).collect(),
+                status: None,
+                children: Vec::new(),
             }
         }));
         Node {
@@ -247,6 +284,8 @@ impl Model {
             target: Some(Selection::Range(range.id.clone())),
             label: join(&[&self.range_address(range, level), &range.name], " "),
             icon: Icon::Folder,
+            devices: Vec::new(),
+            status: None,
             children,
         }
     }
@@ -299,6 +338,8 @@ fn device_node(device: &Device, parent: &str) -> Node {
         target: Some(Selection::Device(device.id.clone())),
         label: device_label(device),
         icon: Icon::Device,
+        devices: vec![(device.id.clone(), None)],
+        status: None,
         children: Vec::new(),
     }
 }

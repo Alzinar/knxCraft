@@ -21,6 +21,7 @@ signature is no longer valid. The way back therefore uses the original ETS proje
 | Changed device parameters and links | Enter by hand in ETS |
 | Added or removed devices | Enter by hand in ETS |
 | Comments on group addresses | Enter by hand in ETS |
+| Names, descriptions and other texts of devices, buildings, rooms, areas and lines | Enter by hand in ETS |
 
 ## Before you switch to KnxCraft
 
@@ -95,6 +96,9 @@ cargo run --release -p knx-report -- my-project.knxproj --reference original.knx
 2. Go through the devices from the list at the top. The pages and parameters are in the
    same order as in ETS, and the previous value is next to the new one.
 3. Work from top to bottom, because some values make further parameters visible.
+
+The page shows changed names and descriptions of devices. It does not show changed comments and
+installation notes, or changed texts of buildings, rooms, areas and lines, so write those down.
 
 The page also lists new, replaced and removed devices, and changed links and flags of
 the group objects. It is saved next to the project as `my-project.knxproj.html`, or where

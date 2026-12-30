@@ -25,5 +25,7 @@
   <string>11.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>KnxCraft programs KNX devices through the KNX IP interface in your network.</string>
 </dict>
 </plist>

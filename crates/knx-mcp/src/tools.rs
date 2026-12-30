@@ -4,11 +4,10 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::fs::File;
 use std::io::Write as _;
-use std::net::ToSocketAddrs;
 use std::path::Path;
 
-use knx_ip::{Direction, Identity, SecureUser, Tunnel, describe};
-use knx_load::{Block, Change, Job, differences};
+use knx_ip::{Direction, Identity, Interface, PORT, SecureUser, Tunnel, describe};
+use knx_load::{Block, Change, Job, differences, jobs};
 use knx_project::{
     Device, DeviceImage, Error as ProjectError, GroupAddressStyle, GroupObject, Parameter,
     ProjectFile,
@@ -48,13 +47,6 @@ struct Plan {
     /// State of the project that the plan was made from.
     device: Device,
     image: DeviceImage,
-}
-
-#[derive(Clone)]
-pub(crate) struct Interface {
-    host: String,
-    port: u16,
-    user: Option<SecureUser>,
 }
 
 pub fn list() -> Value {
@@ -505,15 +497,8 @@ impl Server {
                 "the devices are locked with a key (BCU key), which is not supported".into(),
             );
         }
-        let mut job = Job::new(&image).map_err(text)?;
-        let mut old_job = Job::new(&old_image).map_err(text)?;
-        // Like ETS, write only the settings or only the links if that is enough.
+        let (job, old_job) = jobs((&device, &image), (&old_device, &old_image)).map_err(text)?;
         let has_new_links = !device.has_same_objects(&old_device);
-        if has_new_links {
-            let with_settings = job.writes() != old_job.writes();
-            job = Job::with_links(&image, &old_image, with_settings).map_err(text)?;
-            old_job = Job::with_links(&old_image, &image, with_settings).map_err(text)?;
-        }
         let interface = interface(arguments, &project.file)?;
         let settings = changed_settings(&project.file, &device, &old_device)?;
 
@@ -618,13 +603,7 @@ impl Server {
             && let Some(project) = self.projects.get_mut(&plan.project)
         {
             let current = project.file.device(&plan.device_id, "en").map_err(text)?;
-            let planned = plan.device.parameters.iter().map(|p| (&p.id, &p.value));
-            if current
-                .parameters
-                .iter()
-                .map(|p| (&p.id, &p.value))
-                .eq(planned)
-            {
+            if current.has_same_settings(&plan.device) {
                 project
                     .file
                     .set_parameters_loaded(&plan.device_id)
@@ -785,7 +764,7 @@ pub(crate) fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<
             .filter(|v| (1..=65535).contains(v))
             .ok_or_else(|| format!("the argument {name} must be a positive number")),
     };
-    let port = number("port", 3671)? as u16;
+    let port = number("port", PORT.into())? as u16;
     let number = number("tunnel", 1)?;
     let user = match Arguments(settings).optional("secure_device")? {
         None => None,
@@ -820,17 +799,8 @@ pub(crate) fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<
 }
 
 pub(crate) fn connect(interface: &Interface) -> Result<Tunnel, String> {
-    let address = (interface.host.as_str(), interface.port)
-        .to_socket_addrs()
-        .map_err(|error| format!("{}: {error}", interface.host))?
-        // The interfaces only know IPv4.
-        .find(|address| address.is_ipv4())
-        .ok_or_else(|| format!("{}: no IPv4 address", interface.host))?;
-    match &interface.user {
-        Some(user) => Tunnel::connect_secure(address, user),
-        None => Tunnel::connect(address),
-    }
-    .map_err(text)
+    let failed = |error| format!("{}: {error}", interface.host);
+    interface.connect().map_err(failed)
 }
 
 fn bytes(changes: &[Change]) -> Value {

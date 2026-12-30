@@ -1,4 +1,8 @@
+use knx_ip::Error as BusError;
+use knx_load::Error as LoadError;
 use knx_project::{Error, GroupAddress, GroupAddressStyle, PlaceKind};
+
+use crate::program::{Problem, Status};
 
 /// Language of the user interface, and of the product texts in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,9 +82,11 @@ texts! {
     new_middle_group: "Neue Mittelgruppe", "New middle group";
     new_group: "Neue Gruppenadresse", "New group address";
     link: "Verknüpfen…", "Link…";
-    link_object: "Gruppenadresse verknüpfen mit", "Link a group address to";
     link_group: "Kommunikationsobjekt verknüpfen mit", "Link a group object to";
     nothing_fits: "Es gibt keinen passenden Eintrag.", "There is no matching entry.";
+    drag_note: "Ziehe ein Kommunikationsobjekt auf eine Gruppenadresse, um es zu verknüpfen.", "Drag a group object onto a group address to link it.";
+    already_linked: "Schon verknüpft", "Already linked";
+    other_size: "Die Gruppenadresse hat eine andere Größe", "The group address has another size";
     make_sending: "Als sendende Adresse setzen", "Make this the sending address";
     unlink: "Verknüpfung lösen", "Remove link";
     not_empty: "Lösche zuerst, was diese Gruppe enthält.", "Delete the content of this group first.";
@@ -185,9 +191,227 @@ texts! {
     sending: "Sendet", "Sends";
     sending_note: "Das Objekt sendet auf diese Gruppenadresse.", "The object sends to this group address.";
     hidden: "ausgeblendet", "hidden";
+    view: "Darstellung", "View";
+    window: "Fenster", "Window";
+    about: "Über KnxCraft", "About KnxCraft";
+    services: "Dienste", "Services";
+    hide: "KnxCraft ausblenden", "Hide KnxCraft";
+    hide_others: "Andere ausblenden", "Hide Others";
+    show_all: "Alle einblenden", "Show All";
+    quit_app: "KnxCraft beenden", "Quit KnxCraft";
+    cut: "Ausschneiden", "Cut";
+    copy: "Kopieren", "Copy";
+    paste: "Einsetzen", "Paste";
+    select_all: "Alles auswählen", "Select All";
+    minimize: "Im Dock ablegen", "Minimize";
+    zoom: "Zoomen", "Zoom";
+    full_screen: "Vollbild", "Full Screen";
+    program: "Programmieren…", "Program…";
+    program_all: "Alle programmieren…", "Program all…";
+    program_title: "Geräte programmieren", "Program devices";
+    search_again: "Erneut suchen", "Search again";
+    searching: "KNX-IP-Schnittstellen werden gesucht…", "Searching for KNX IP interfaces…";
+    found: "Gefunden:", "Found:";
+    found_interface: "Diese KNX-IP-Schnittstelle wurde gefunden:", "This KNX IP interface was found:";
+    choose_interface: "Es wurden mehrere KNX-IP-Schnittstellen gefunden. Welche soll KnxCraft verwenden?", "Several KNX IP interfaces were found. Which one should KnxCraft use?";
+    none_found: "Es wurde keine KNX-IP-Schnittstelle gefunden. Suche erneut, oder gib die Adresse ein.", "No KNX IP interface was found. Search again, or enter the address.";
+    type_address: "Adresse eingeben", "Enter address";
+    interface_used: "Schnittstelle:", "Interface:";
+    connecting: "Verbindung wird aufgebaut…", "Connecting…";
+    connected: "Verbunden", "Connected";
+    reading_devices: "Geräte werden gelesen", "Reading the devices";
+    read_waiting: "Muss noch gelesen werden", "Still to be read";
+    read_active: "Wird gelesen", "Being read";
+    read_done: "Gelesen", "Read";
+    read_failed: "Konnte nicht geprüft werden", "Could not be checked";
+    checking: "Dabei ändert sich nichts in den Geräten.", "This changes nothing in the devices.";
+    devices_read: "Geräte gelesen, noch nichts geschrieben", "Devices read, nothing written yet";
+    preview_note: "Soll KnxCraft das in die Geräte schreiben? Jedes Gerät startet am Ende neu.", "Should KnxCraft write this to the devices? Each device restarts at the end.";
+    foreign: "Außerdem im Gerät anders", "Also different in the device";
+    foreign_note: "Das hast du seit dem Öffnen des Projekts nicht geändert. Programmieren überschreibt es mit dem Stand des Projekts.", "You have not changed this since you opened the project. Programming overwrites it with what the project has.";
+    other_foreign: "Es gibt weitere Unterschiede bei Einstellungen oder Verknüpfungen.", "There are more differences in settings or links.";
+    step_connect: "Verbinden", "Connect";
+    step_check: "Prüfen, ob das Gerät noch unverändert ist", "Check that the device is still the same";
+    step_write: "Schreiben", "Write";
+    step_restart: "Neu starten und den Inhalt vergleichen", "Restart and compare the content";
+    device_programmed: "Programmiert. Das Gerät hat jetzt den Stand des Projekts.", "Programmed. The device now has what the project has.";
+    result_good: "Programmieren abgeschlossen", "Programming finished";
+    not_programmed: "Nicht alle Geräte wurden programmiert", "Not all devices were programmed";
+    save_hint: "Speichere das Projekt, damit es zu den Geräten passt.", "Save the project so that it matches the devices.";
+    save_project: "Projekt speichern", "Save project";
+    close: "Schließen", "Close";
+    programming_title: "Geräte werden programmiert", "Programming devices";
+    details: "Details", "Details";
+    in_background: "Im Hintergrund fortsetzen", "Continue in the background";
+    still_programming_text: "Warte, bis das fertig ist, oder halte es unten im Fenster an.", "Wait until this is finished, or stop it at the bottom of the window.";
+    local_network: "Erlaube KnxCraft den Zugriff in den Systemeinstellungen unter „Datenschutz & Sicherheit“ > „Lokales Netzwerk“, falls er dort ausgeschaltet ist.", "If it is turned off, allow KnxCraft in System Settings under Privacy & Security > Local Network.";
+    no_keys: "Das Projekt enthält keine Schlüssel für diese Schnittstelle.", "The project has no keys for this interface.";
+    interface: "KNX-IP-Schnittstelle", "KNX IP interface";
+    port: "Port", "Port";
+    ip_secure: "KNX IP Secure", "KNX IP Secure";
+    no_ip_secure: "ohne", "without";
+    tunnel: "Tunnel", "Tunnel";
+    skip_identity: "Trotzdem verbinden, ohne die Echtheit der Schnittstelle zu prüfen", "Connect anyway, without checking that it is the right interface";
+    check: "Verbinden und prüfen", "Connect and check";
+    nothing_to_program: "KnxCraft schreibt nichts in diese Geräte.", "KnxCraft writes nothing to these devices.";
+    before: "Im Gerät", "In the device";
+    after: "Neu", "After";
+    up_to_date: "Das Gerät ist schon auf dem Stand des Projekts.", "The device is up to date with the project already.";
+    links_untested: "Verknüpfungen und Kommunikationsobjekte hat KnxCraft bisher nur in ein simuliertes Gerät geschrieben, noch nie in ein echtes.", "So far, KnxCraft has written links and group objects only to a simulated device, never to a real one.";
+    repeat_note: "Der letzte Versuch wurde unterbrochen. Er wird wiederholt, damit das Gerät wieder arbeitet.", "The last attempt was interrupted. It is repeated so that the device works again.";
+    unknown: "Das Projekt war schon beim Öffnen geändert. Deshalb ist nicht bekannt, was das Gerät jetzt enthält, und KnxCraft schreibt auch das, was hier nicht aufgeführt ist.", "The project was changed before it was opened. So it is not known what the device has now, and KnxCraft also writes what is not listed here.";
+    programming: "Wird programmiert:", "Programming:";
+    stop: "Nach diesem Gerät anhalten", "Stop after this device";
+    stopping: "Hält nach diesem Gerät an", "Stopping after this device";
+    programmed: "Programmierte Geräte:", "Devices programmed:";
+    still_programming: "Es werden noch Geräte programmiert", "Devices are still being programmed";
+    leave_interrupted: "Ein Gerät ist nicht fertig programmiert", "A device is not programmed completely";
+    leave_interrupted_text: "Diese Geräte arbeiten nicht, bis sie wieder programmiert sind. KnxCraft kann das nur, solange das Projekt offen ist, danach geht es nur mit der ETS:", "These devices do not work until they are programmed again. KnxCraft can only do that while the project is open, and afterwards only ETS can:";
+    leave_anyway: "Trotzdem fortfahren", "Continue anyway";
 }
 
 impl Texts {
+    pub fn status(&self, status: Status) -> &'static str {
+        match status {
+            Status::Changed => self.pick(
+                "Geändert, muss programmiert werden",
+                "Changed, programming needed",
+            ),
+            Status::Queued => self.pick("Wartet auf das Programmieren", "Queued for programming"),
+            Status::Programming => self.pick("Wird programmiert", "Programming"),
+            Status::Interrupted => self.pick(
+                "Unterbrochen, muss noch einmal programmiert werden",
+                "Interrupted, has to be programmed again",
+            ),
+        }
+    }
+
+    pub fn program_count(&self, count: usize) -> String {
+        match (count, self.is_german) {
+            (1, true) => "1 Gerät programmieren".to_owned(),
+            (_, true) => format!("{count} Geräte programmieren"),
+            (1, false) => "Program 1 device".to_owned(),
+            (_, false) => format!("Program {count} devices"),
+        }
+    }
+
+    pub fn device_count(&self, count: usize) -> String {
+        let word = match count {
+            1 => self.device,
+            _ => self.devices,
+        };
+        let word = if self.is_german {
+            word.to_owned()
+        } else {
+            word.to_lowercase()
+        };
+        format!("{count} {word}")
+    }
+
+    pub fn problem(&self, problem: &Problem, style: Option<GroupAddressStyle>) -> String {
+        let text = match problem {
+            Problem::InvalidPort => {
+                self.pick("Der Port ist ungültig.", "The port is not valid.")
+            }
+            Problem::NoTunnel => self.pick(
+                "Das Projekt enthält keine Schlüssel für diesen Tunnel.",
+                "The project has no keys for this tunnel.",
+            ),
+            Problem::NoIdentity => self.pick(
+                "Das Projekt enthält keinen Schlüssel, mit dem sich die Echtheit der Schnittstelle prüfen lässt.",
+                "The project has no key to check that it is the right interface.",
+            ),
+            Problem::New => self.pick(
+                "Das Gerät ist neu: Laut Projekt hat die ETS seine Applikation noch nicht geladen. Die App kann neue Geräte noch nicht in Betrieb nehmen.",
+                "The device is new: according to the project, ETS has not loaded its application yet. The app cannot put new devices into operation yet.",
+            ),
+            Problem::DataSecure => self.pick(
+                "Das Gerät verwendet KNX Data Secure. Das unterstützt KnxCraft noch nicht.",
+                "The device uses KNX Data Secure, which KnxCraft does not support yet.",
+            ),
+            Problem::DeviceKey => self.pick(
+                "Die Geräte sind mit einem Schlüssel (BCU-Schlüssel) gesperrt. Das unterstützt KnxCraft noch nicht.",
+                "The devices are locked with a key (BCU key), which KnxCraft does not support yet.",
+            ),
+            Problem::Crashed => self.pick(
+                "Das Programmieren ist unerwartet abgebrochen. Prüfe das Gerät noch einmal.",
+                "Programming has ended unexpectedly. Check the device again.",
+            ),
+            Problem::NotStarted => self.pick("Nicht begonnen.", "Not started."),
+            Problem::Project(error) => return self.error(error, style),
+            Problem::Connection(error) => {
+                let text = self.pick("Keine Verbindung zum Bus:", "No connection to the bus:");
+                return format!("{text} {}", self.bus_error(error));
+            }
+            Problem::Load(error) => return self.load_error(error),
+        };
+        text.to_owned()
+    }
+
+    fn load_error(&self, error: &LoadError) -> String {
+        if !self.is_german {
+            let text = error.to_string();
+            let mut letters = text.chars();
+            let first = letters.next().map(|c| c.to_ascii_uppercase());
+            return first.into_iter().chain(letters).chain(['.']).collect();
+        }
+        match error {
+            LoadError::Unsupported(what) => {
+                format!("KnxCraft kann dieses Gerät noch nicht programmieren ({what}).")
+            }
+            LoadError::WrongDevice {
+                expected, found, ..
+            } => format!(
+                "Das Gerät auf dem Bus passt nicht zum Projekt (erwartet {expected}, gefunden {found})."
+            ),
+            LoadError::NotLoaded(_) => "Im Gerät ist keine Applikation vollständig geladen.                 Programmiere es zuerst mit der ETS."
+                .to_owned(),
+            LoadError::MemoryChanged(_) => {
+                "Der Inhalt des Geräts hat sich seit der Prüfung geändert. Es wurde nichts                 geschrieben."
+                    .to_owned()
+            }
+            LoadError::AlreadyLoaded => "Das Gerät hat schon eine Applikation.".to_owned(),
+            LoadError::NotStored(address) => format!(
+                "Das Gerät wurde programmiert, hat aber bei 0x{address:04X} nicht den geschriebenen                 Inhalt."
+            ),
+            LoadError::Incomplete(error) => format!(
+                "Das Programmieren wurde unterbrochen. Das Gerät arbeitet nicht, bis es wieder                 programmiert ist. {}",
+                self.load_error(error)
+            ),
+            LoadError::NotChecked(error) => format!(
+                "Das Gerät wurde beschrieben und neu gestartet, ließ sich danach aber nicht prüfen.                 Programmiere es noch einmal. {}",
+                self.load_error(error)
+            ),
+            LoadError::Bus(error) => self.bus_error(error),
+            other => other.to_string(),
+        }
+    }
+
+    fn bus_error(&self, error: &BusError) -> String {
+        if !self.is_german {
+            return error.to_string();
+        }
+        match error {
+            BusError::Io(error) => format!("Netzwerkfehler: {error}"),
+            BusError::Timeout(_) => "Keine Antwort.".to_owned(),
+            BusError::Refused(status) => {
+                format!("Die Schnittstelle lehnt die Verbindung ab (0x{status:02X}).")
+            }
+            BusError::NotAuthentic => {
+                "Die Schnittstelle konnte ihre Echtheit nicht nachweisen.".to_owned()
+            }
+            BusError::WrongCredentials => {
+                "Die Schnittstelle lehnt Benutzer oder Passwort ab.".to_owned()
+            }
+            BusError::Closed => "Die Schnittstelle hat die Verbindung beendet.".to_owned(),
+            BusError::DeviceDisconnected => "Das Gerät hat die Verbindung beendet.".to_owned(),
+            BusError::DeviceRefused(what) => format!("Das Gerät lehnt den Zugriff ab ({what})."),
+            BusError::Protocol(what) => format!("Unerwartete Antwort ({what})."),
+            // The app does not do what the others belong to.
+            other => other.to_string(),
+        }
+    }
+
     fn pick(&self, german: &'static str, english: &'static str) -> &'static str {
         if self.is_german { german } else { english }
     }

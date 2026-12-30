@@ -2,13 +2,13 @@
 
 use std::fs::File;
 
-use knx_ip::{assign_address, check_new_device, in_programming_mode, is_used, parse_address};
+use knx_ip::{
+    Interface, assign_address, check_new_device, in_programming_mode, is_used, parse_address,
+};
 use knx_load::FullDownload;
 use serde_json::{Value, json};
 
-use crate::tools::{
-    Arguments, Interface, Outcome, Server, connect, find, interface, text, tool, write_log,
-};
+use crate::tools::{Arguments, Outcome, Server, connect, find, interface, text, tool, write_log};
 
 pub(crate) struct Plan {
     project: String,

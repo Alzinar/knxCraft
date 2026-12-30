@@ -74,7 +74,9 @@ impl NewForm {
         let mut answer = None;
         ui.horizontal(|ui| {
             let is_filled = !self.address.trim().is_empty();
-            let add = ui.add_enabled(is_filled, Button::new(t.add)).clicked();
+            let add = ui
+                .add_enabled(is_filled, crate::style::main_button(ui, t.add))
+                .clicked();
             if is_filled && (add || enter) {
                 answer = Some(Answer::Run(Edit::Add {
                     kind: self.kind,
@@ -110,33 +112,6 @@ impl Picker {
                 .collect(),
             has_focus: false,
         }
-    }
-
-    /// The group addresses that fit a group object.
-    pub fn groups(model: &Model, device_id: &str, object_id: &str, t: &Texts) -> Option<Self> {
-        let device = model.device(device_id)?;
-        let object = device.objects.iter().find(|o| o.id == object_id)?;
-        let mut ranges: Vec<_> = model.ranges.iter().rev().collect();
-        let mut groups = Vec::new();
-        while let Some(range) = ranges.pop() {
-            groups.extend(&range.groups);
-            ranges.extend(range.ranges.iter().rev());
-        }
-        let groups = groups.into_iter().filter(|group| {
-            let is_linked = object.links.iter().any(|link| link.id == group.id);
-            !is_linked && fits(model.group_size(&group.id), &object.size)
-        });
-        let title = format!("{} {}", t.link_object, object.name);
-        let entries = groups.map(|group| {
-            let address = group.address.format(model.style);
-            let edit = Edit::Link(LinkId {
-                device: device.id.clone(),
-                object: object.id.clone(),
-                group: group.id.clone(),
-            });
-            (join(&[&address, &group.name], " "), edit)
-        });
-        Some(Self::new(title, entries))
     }
 
     /// The group objects of all devices that fit a group address.
@@ -211,6 +186,6 @@ impl Picker {
 }
 
 /// All objects of a group address must have the same size.
-fn fits(size: Option<&str>, other: &str) -> bool {
+pub fn fits(size: Option<&str>, other: &str) -> bool {
     size.is_none_or(|size| other.is_empty() || size.eq_ignore_ascii_case(other))
 }

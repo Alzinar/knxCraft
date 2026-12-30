@@ -74,6 +74,23 @@ impl ProjectFile {
         Ok(tunnels)
     }
 
+    /// Whether ETS has put a device into operation with KNX Data Secure. Then it
+    /// has a tool key, and accepts only encrypted access.
+    pub fn is_data_secure(&self, device_id: &str) -> bool {
+        let mut devices = Vec::new();
+        find_devices(self.groups().root(), ["-", "-"], &mut devices);
+        let mut devices = devices.into_iter().map(|(_, device)| device);
+        let device = devices.find(|device| device.attribute("Id") == Some(device_id));
+        let mut security = Vec::new();
+        if let Some(device) = device {
+            collect(device, "Security", &mut security);
+        }
+        security.iter().any(|element| {
+            let key = element.attribute("LoadedToolKey");
+            key.is_some_and(|key| !key.is_empty())
+        })
+    }
+
     /// Whether the devices are locked with a key (the BCU key in ETS).
     pub fn has_device_key(&self) -> bool {
         self.groups().root().any(&mut |element| {

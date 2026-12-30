@@ -33,8 +33,9 @@ enum State {
 }
 
 impl Fields {
-    /// A field for one line. `label` is the text that names it. `check` gives
-    /// the reason if the value is not allowed.
+    /// A field for text. With more than one row, it takes line breaks. `label`
+    /// is the text that names it. `check` gives the reason if the value is not
+    /// allowed.
     #[expect(clippy::too_many_arguments)]
     pub fn text(
         &mut self,
@@ -42,16 +43,18 @@ impl Fields {
         key: &str,
         label: Id,
         current: &str,
-        width: f32,
+        (width, rows): (f32, usize),
         make: impl Fn(String) -> Edit,
         check: impl Fn(&str) -> Option<String>,
     ) -> Option<Edit> {
         let frame = ui.ctx().cumulative_frame_nr();
         let draft = self.drafts.get(key);
         let mut text = draft.map_or(current, |draft| &draft.text).to_owned();
-        let field = TextEdit::singleline(&mut text)
-            .id_salt(key)
-            .desired_width(width);
+        let field = match rows {
+            0 | 1 => TextEdit::singleline(&mut text),
+            _ => TextEdit::multiline(&mut text).desired_rows(rows),
+        };
+        let field = field.id_salt(key).desired_width(width);
         let response = ui.add(field).labelled_by(label);
         if response.changed() {
             // An edit that is still being made counts as made.

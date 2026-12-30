@@ -4,14 +4,27 @@ A knx editor like ETS but running available for free, with MCP and running on th
 ## The app
 
 The app opens an ETS project (`.knxproj`), also with a password. On the left it shows the
-devices by building or by topology, next to them the group addresses with the devices that use
-them, and in the rest of the window everything about the selected entry. It is in German and
+devices by building or by topology, next to them the group addresses, and in the rest of the
+window everything about the selected entry. It is in German and
 English.
 
 You can change the settings of devices, add, change and delete group addresses, and link them to
-group objects. If a change deletes links, the app asks first. All edits can be undone. ETS does not
-import a project that was changed outside of ETS, so keep the original file. The app cannot
-program devices yet.
+group objects: drag an object from the page of its device onto a group address. The page of the
+group address removes links and sets the address that an object sends to. You can also change names, descriptions, comments and similar properties of
+devices, buildings, rooms, lines and group addresses. If a change deletes links, the app asks first. All edits can be undone. ETS does not
+import a project that was changed outside of ETS, so keep the original file.
+
+An icon marks every device that has other settings or links in the project than in its memory,
+and everything above it in the trees. Right-click it and choose **Program…**, or **Program
+all…** on a building, line or group. The app searches your network for KNX IP interfaces. It uses
+the only one, or asks which one to take. You can also type an address. It then reads the devices
+and shows what will change, and what else differs in them, for example after someone has
+programmed them with another tool. It writes only after you agree, and shows each step and the
+result. Many devices cannot be programmed yet, and the app says why. The
+[limits of the MCP server](docs/mcp-server.md#limits) apply here too. New devices can only be put
+into operation through the MCP server so far.
+
+If you program a device, save the project afterwards, so that it matches the device.
 
 ```
 cargo run --release -p knx-app
@@ -19,6 +32,10 @@ cargo run --release -p knx-app
 
 To try it without a project of your own, create a made-up one with
 `cargo run -p knx-app --example demo_project -- demo.knxproj`.
+
+To try programming without a real device, run
+`cargo run -p knx-app --example simulated_button -- button.knxproj`. Open that project, change a
+setting of the button and program it through the interface `127.0.0.1`.
 
 ## Test builds
 

@@ -169,6 +169,46 @@ impl ValueType {
         }
     }
 
+    /// The value for what stands in memory, the other way round than
+    /// [`Self::encode`]. `None` if no value is stored like this.
+    pub fn decode(&self, raw: &[u8]) -> Option<String> {
+        let number = || {
+            let bytes = raw.iter().fold(0_u64, |n, byte| n << 8 | u64::from(*byte));
+            i64::try_from(bytes).ok()
+        };
+        let value = match self {
+            Self::Integer { bits, signed, .. } => {
+                let number = number()?;
+                let is_negative = *signed && number >> (bits - 1) & 1 == 1;
+                (if is_negative {
+                    number - (1 << bits)
+                } else {
+                    number
+                })
+                .to_string()
+            }
+            Self::Choice { bits, values } => {
+                let (number, mask) = (number()?, (1_i64 << bits) - 1);
+                let choice = values.iter().find(|value| **value & mask == number);
+                choice.copied().unwrap_or(number).to_string()
+            }
+            Self::Float16 { .. } => {
+                let raw = u16::from_be_bytes(raw.try_into().ok()?);
+                let mantissa = i32::from(raw & 0x07FF) - i32::from(raw >> 15) * 2048;
+                let value = f64::from(mantissa) * f64::from(1_u32 << (raw >> 11 & 15));
+                (value / 100.0).to_string()
+            }
+            Self::Float { bits: 32, .. } => f32::from_be_bytes(raw.try_into().ok()?).to_string(),
+            Self::Float { .. } => f64::from_be_bytes(raw.try_into().ok()?).to_string(),
+            Self::Text { .. } => {
+                let text = raw.iter().map(|byte| char::from(*byte)).collect::<String>();
+                text.trim_end_matches('\0').to_owned()
+            }
+            Self::None | Self::Unknown { .. } => return None,
+        };
+        (self.encode(&value).as_deref() == Some(raw)).then_some(value)
+    }
+
     /// Finds the stored value for what a user typed: a stored value, or the
     /// text of a choice.
     pub fn parse(&self, input: &str, kind: &ValueKind) -> Option<String> {
@@ -327,5 +367,26 @@ mod tests {
         let text = value_type(r#"<TypeText SizeInBit="32"/>"#);
         assert_eq!(text.encode("Tür"), Some(vec![b'T', 0xFC, b'r', 0]));
         assert!(!text.allows("Küche") && !text.allows("€"));
+    }
+
+    #[test]
+    fn values_are_read_back_from_memory() {
+        let number = value_type(r#"<TypeNumber SizeInBit="12" Type="unsignedInt"/>"#);
+        assert_eq!(number.decode(&[0x0F, 0xA0]).as_deref(), Some("4000"));
+        // More bits than the type has
+        assert_eq!(number.decode(&[0x1F, 0xA0]), None);
+        let signed = value_type(r#"<TypeNumber SizeInBit="4" Type="signedInt"/>"#);
+        assert_eq!(signed.decode(&[0x0F]).as_deref(), Some("-1"));
+        let choice = value_type(
+            r#"<TypeRestriction Base="Value" SizeInBit="8"><Enumeration Text="A" Value="-1"/></TypeRestriction>"#,
+        );
+        assert_eq!(choice.decode(&[0xFF]).as_deref(), Some("-1"));
+        assert_eq!(choice.decode(&[3]).as_deref(), Some("3"));
+        let float = value_type(r#"<TypeFloat Encoding="DPT 9"/>"#);
+        assert_eq!(float.decode(&[0x0C, 0x1A]).as_deref(), Some("21"));
+        assert_eq!(float.decode(&[0x8A, 0x24]).as_deref(), Some("-30"));
+        let text = value_type(r#"<TypeText SizeInBit="32"/>"#);
+        assert_eq!(text.decode(&[b'T', 0xFC, b'r', 0]).as_deref(), Some("Tür"));
+        assert_eq!(value_type("<TypeNone/>").decode(&[0]), None);
     }
 }
