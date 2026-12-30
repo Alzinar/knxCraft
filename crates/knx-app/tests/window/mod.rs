@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Modifiers};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 use knx_app::{App, Language};
 
@@ -31,7 +31,11 @@ impl Drop for File {
 }
 
 pub fn start(language: Language) -> Harness<'static, App> {
-    let builder = Harness::builder().with_size([1400.0, 900.0]);
+    // A dialog that grows is drawn several times until it is in its place. A click
+    // before that would miss its buttons.
+    let builder = Harness::builder()
+        .with_size([1400.0, 900.0])
+        .with_max_steps(20);
     builder.build_eframe(|_| App::new(language))
 }
 
@@ -117,4 +121,14 @@ pub fn right_click(app: &mut Harness<App>, label: &str) {
 /// How many entries have an icon with this meaning.
 pub fn marks(app: &Harness<App>, status: &str) -> usize {
     app.query_all_by_role_and_label(Role::Image, status).count()
+}
+
+/// All texts on the screen, for the message of a failed test.
+pub fn labels(app: &Harness<App>) -> String {
+    let texts = app.query_all_by(|node| node.role() == Role::Label || node.role() == Role::Button);
+    let texts = texts.filter_map(|node| {
+        let node = node.accesskit_node();
+        node.value().or_else(|| node.label())
+    });
+    texts.collect::<Vec<_>>().join(" | ")
 }

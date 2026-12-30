@@ -6,18 +6,20 @@ mod window;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{LOADED_MEMORY, START, button, project_archive, serve, serve_cut};
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use knx_app::{App, Language};
 use knx_ip::{FoundInterface, search_at};
 use knx_project::ProjectFile;
 use knx_sim::{LOADING, Shared, lock};
 use window::{
-    File, click, count, enter, field, fill, marks, open, press, right_click, start, wait_for,
-    wait_until_idle,
+    File, click, count, enter, field, fill, labels, marks, open, press, right_click, start,
+    wait_for, wait_until_idle,
 };
 
 const BUTTON: &str = "1.1.5 Button";
@@ -64,7 +66,7 @@ fn wait_for_the_end(app: &mut Harness<App>) {
 
 /// Closes the dialog with the result.
 fn close_result(app: &mut Harness<App>, title: &str) {
-    assert_eq!(count(app, title), 1);
+    assert_eq!(count(app, title), 1, "{}", labels(app));
     click(app, "Close");
 }
 
@@ -86,14 +88,16 @@ fn programs_a_device_after_the_user_has_agreed() {
     assert_eq!(lock(&simulator).device.restarts, 0);
 
     check(&mut app, "1.1 Line", "Program all…", interface);
-    click(&mut app, "Program 1 device");
-    app.step();
-    assert_eq!(
-        marks(&app, "Queued for programming") + marks(&app, "Programming"),
-        3
-    );
+    app.query_all_by_label("Program 1 device")
+        .next()
+        .unwrap()
+        .click();
+    // Only a few frames, so that programming is still going on.
+    app.run_steps(3);
+    let going_on = marks(&app, "Queued for programming") + marks(&app, "Programming");
+    assert_eq!(going_on, 3, "{}", labels(&app));
     assert_eq!(count(&app, "Programming devices"), 1);
-    wait_for(&mut app, "Restart and compare the content");
+    assert_eq!(count(&app, "Restart and compare the content"), 1);
     wait_for_the_end(&mut app);
     let text = "Programmed. The device now has what the project has.";
     assert_eq!(count(&app, text), 1);
@@ -269,13 +273,20 @@ fn uses_the_only_interface_without_a_question() {
     let simulator = button();
     let mut app = changed(&file);
     let interface = serve(&simulator);
+    // The search waits until the test has seen it.
+    let is_seen = Arc::new(AtomicBool::new(false));
+    let may_search = Arc::clone(&is_seen);
     app.state_mut()
         .find_interfaces_with(Arc::new(move |report| {
+            while !may_search.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             search_at(interface, Duration::from_millis(300), report).unwrap();
         }));
     right_click(&mut app, BUTTON);
     click(&mut app, "Program…");
     assert_eq!(count(&app, "Searching for KNX IP interfaces…"), 1);
+    is_seen.store(true, Ordering::Relaxed);
     wait_for(&mut app, "1 byte of the memory changes");
     let text = "Interface: 15.15.250 KnxCraft Simulator (127.0.0.1)";
     assert_eq!(count(&app, text), 1);
