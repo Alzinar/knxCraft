@@ -75,10 +75,11 @@ connection, unless the user agrees to `skip_identity_check`.
   with the load steps that KnxCraft knows. The order of the telegrams was compared with a
   recording of ETS 6.4.1 for one push button: it is the same.
 - Changed links, and settings that show or hide group objects, are programmed too. In six
-  recordings of ETS 6.4.1 with one push button, KnxCraft sends the same telegrams. This has
-  only been tried with the simulator. It is refused for products with modules, for objects
-  that read their value after a start or have system priority, and if a hidden object still
-  has links.
+  recordings of ETS 6.4.1 with one push button, KnxCraft sends the same telegrams. One
+  real push button was programmed this way, and it works. Other products, and an interrupted
+  download of links to a real device, have not been tried. It is refused for products with
+  modules, for objects that read their value after a start or have system priority, and if a
+  hidden object still has links.
 - A new device needs a product that the project has data for already.
 - A device whose application ETS has not loaded yet according to the project is loaded with
   `plan_commissioning` and `commission_device`. The device has to be empty: one with another

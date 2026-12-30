@@ -555,8 +555,9 @@ impl Server {
         );
         if has_new_links {
             answer["warning"] = json!(
-                "Links and group objects have only been programmed on a simulated device so far, \
-                 not on a real one. Tell the user before you ask for the agreement."
+                "Links and group objects have only been programmed on one type of real push button \
+                 so far. Other products, and an interrupted download to a real device, have not \
+                 been tried. Tell the user before you ask for the agreement."
             );
         }
         let plan = Plan {
