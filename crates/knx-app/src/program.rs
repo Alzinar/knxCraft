@@ -248,6 +248,8 @@ pub fn check(
             result,
         });
     }
+    // Programming needs a connection of its own, and some interfaces have only one.
+    drop(tunnel);
     send(Event::Checked(found));
 }
 

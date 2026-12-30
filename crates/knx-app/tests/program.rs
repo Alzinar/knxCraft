@@ -88,16 +88,18 @@ fn programs_a_device_after_the_user_has_agreed() {
     assert_eq!(lock(&simulator).device.restarts, 0);
 
     check(&mut app, "1.1 Line", "Program all…", interface);
+    // The simulator does not answer for now, so that programming is still going on.
+    let paused = lock(&simulator);
     app.query_all_by_label("Program 1 device")
         .next()
         .unwrap()
         .click();
-    // Only a few frames, so that programming is still going on.
-    app.run_steps(3);
+    wait_for(&mut app, "Restart and compare the content");
     let going_on = marks(&app, "Queued for programming") + marks(&app, "Programming");
     assert_eq!(going_on, 3, "{}", labels(&app));
     assert_eq!(count(&app, "Programming devices"), 1);
     assert_eq!(count(&app, "Restart and compare the content"), 1);
+    drop(paused);
     wait_for_the_end(&mut app);
     let text = "Programmed. The device now has what the project has.";
     assert_eq!(count(&app, text), 1);
