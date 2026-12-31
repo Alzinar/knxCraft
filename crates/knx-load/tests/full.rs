@@ -261,3 +261,16 @@ fn the_age_of_the_product_decides_about_hidden_settings() {
     let same = [(hidden, always.as_str()), (r#"Value="77""#, r#"Value="5""#)];
     assert!(load(old, &same).is_ok());
 }
+
+#[test]
+fn loads_what_the_product_has_after_a_table() {
+    let table = r#"_AS-4201" Offset="0" MaxEntries="#;
+    let archive = archive_with_program(&format!(r#"{table}"8""#), &format!(r#"{table}"7""#));
+    let writes = full(&archive).unwrap().writes();
+    let table: Vec<_> = writes
+        .iter()
+        .filter(|block| (0x4201..0x4212).contains(&block.address))
+        .map(|block| (block.address, &block.data[..]))
+        .collect();
+    assert_eq!(table, [(0x4201, &[0][..]), (0x4210, &[0, 0])]);
+}

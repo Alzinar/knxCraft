@@ -120,8 +120,8 @@ connection, unless the user agrees to `skip_identity_check`.
   for real. An interrupted download of links to a real device has not been tried. For one product with modules
   (MDT BE-GT2Tx.02), the telegrams of a full download and of two changes of links are the same
   as in a recording too. It is refused if the numbers of the group objects in modules are not
-  fixed, for objects that read their value after a start or have system priority, and if a
-  hidden object still has links.
+  fixed, for objects with system priority, if the project changes whether an object reads its
+  value after a start, and if a hidden object still has links.
 - A project with new products from a product file was not compared with ETS yet. Pictures and
   signatures in the product file are not copied.
 - `find_interfaces` only reaches the network of the computer that runs the server. If a
@@ -162,3 +162,11 @@ With `0/56=00FE`, the telegrams may be longer, which is faster for devices with 
 In ETS, add a connection of the type KNXnet/IP Tunnelling (UDP) to 127.0.0.1, port 3671,
 and choose it before you program. Use a project made for tests. The recording contains
 data of the product, so do not commit it.
+
+To compare a recording with KnxCraft, export the project after each download, and give the
+lines of the recording that belong to it. The first download has to be a full one:
+
+```sh
+cargo run -p knx-load --example compare_recording -- telegrams.log 1.1.2 \
+  step1.knxproj@1-1027 step2.knxproj@1028-1496 0/78=000000000A01
+```

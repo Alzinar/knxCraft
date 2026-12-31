@@ -41,17 +41,14 @@ limits here are only about programming.
 | BE-TAL55T4.01 push button Light 55, 4 buttons | 1.5 | yes | simulator | |
 | BE-TAL63T4.01 push button Light 63, 4 buttons | 1.4 | yes | no | |
 | JAL-01UP.02 shutter actuator, 1 channel | 3.8 | yes | yes | |
-| SCN-BWM55T.G2 motion detector | 4.4 | partly | no | Only settings [^init] |
-| SCN-G360D3.03 glass presence detector | 4.4 | partly | no | Only settings [^init] |
-| SCN-G360K3.03 glass presence detector | 4.4 | partly | no | Only settings [^init] |
+| SCN-BWM55T.G2 motion detector | 4.4 | yes | simulator | |
+| SCN-G360D3.03 glass presence detector | 4.4 | partly | no | Settings. Links are probably supported too, but this was not checked yet |
+| SCN-G360K3.03 glass presence detector | 4.4 | partly | no | Settings. Links are probably supported too, but this was not checked yet |
 | SCN-IP000.03 IP interface | 2.1 | no | no | System type 0x0012 |
 | SCN-IP000.03 IP interface, e-mail part | 2.0 | no | no | System type 0x07B0 (System B) |
-| SCN-P360K3.03 presence detector | 4.4 | partly | no | Only settings [^init] |
-| SCN-P360K4.03 presence detector | 4.4 | partly | no | Only settings [^init] |
+| SCN-P360K3.03 presence detector | 4.4 | partly | no | Settings. Links are probably supported too, but this was not checked yet |
+| SCN-P360K4.03 presence detector | 4.4 | partly | no | Settings. Links are probably supported too, but this was not checked yet |
 | STC-0960.01 power supply with diagnosis, 960 mA | 1.1 | yes | no | |
-
-[^init]: Links, a full download, and settings that show or hide group objects are refused, because
-    a group object reads its value after a start.
 
 ## STEINEL professional
 

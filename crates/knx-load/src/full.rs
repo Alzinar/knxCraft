@@ -83,11 +83,14 @@ impl FullDownload {
                         segment.kind == SegmentKind::Absolute(start.into())
                             && segment.data.len() == usize::from(size)
                     });
+                    let mut rest = usize::from(size);
                     let mut data = match (machine, start) {
                         (ADDRESSES, start) if start == tables.addresses_at => {
+                            rest = tables.addresses_size;
                             address_table(&tables)
                         }
                         (ASSOCIATIONS, start) if start == tables.associations_at => {
+                            rest = tables.associations_size;
                             association_table(&tables)
                         }
                         (APPLICATION, _) => segment.ok_or_else(invalid)?.data.clone(),
@@ -108,6 +111,16 @@ impl FullDownload {
                     if machine == ADDRESSES {
                         // The address of the device itself.
                         is_written[1..3].fill(false);
+                    }
+                    let rest = segment.and_then(|segment| segment.data.get(rest..));
+                    if let Some(rest) = rest.filter(|rest| !rest.is_empty()) {
+                        // ETS leaves out the unused part of a table, but it
+                        // loads what the product has after the table.
+                        data.resize(usize::from(size), 0);
+                        is_written.resize(usize::from(size), false);
+                        let start = data.len() - rest.len();
+                        data[start..].copy_from_slice(rest);
+                        is_written[start..].fill(true);
                     }
                     let block = Block {
                         address: start,

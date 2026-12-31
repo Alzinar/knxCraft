@@ -37,7 +37,11 @@ pub struct Tables {
     /// In ascending order. The table also holds the address of the device
     /// itself in front of them.
     pub addresses: Vec<u16>,
+    /// Bytes that the table takes with the most addresses that it can hold. The
+    /// memory after it belongs to the product.
+    pub addresses_size: usize,
     pub associations_at: u16,
+    pub associations_size: usize,
     /// Position of the group address, which starts at 1, and number of the
     /// object. The first one of an object is the address that it sends to.
     pub associations: Vec<(u8, u8)>,
@@ -139,10 +143,15 @@ pub(crate) fn build(
             entry[2] &= !COMMUNICATION;
             continue;
         };
-        if object.flags.read_on_init {
-            return Err(format!("the object {number} reads its value after a start"));
+        // The table does not hold whether the object reads its value after a start:
+        // the application knows it. So a change of that has no known form.
+        let instance = instance(object, element, program);
+        if instance.is_some_and(|e| e.attribute("ReadOnInitFlag").is_some()) {
+            return Err(format!(
+                "it was changed whether the object {number} reads its value after a start"
+            ));
         }
-        let priority = priority(object, element, program, visible)
+        let priority = priority(object, instance, visible)
             .ok_or_else(|| format!("the priority of the object {number}"))?;
         let flags = object.flags;
         // An object without links does not communicate.
@@ -164,8 +173,11 @@ pub(crate) fn build(
     }
     Ok(Tables {
         addresses_at,
+        // The address of the device itself comes on top.
+        addresses_size: 1 + 2 * (max_addresses + 1),
         addresses,
         associations_at,
+        associations_size: 1 + 2 * max_associations,
         associations,
         objects_at,
         objects,
@@ -230,18 +242,21 @@ fn last_number(program: &Program) -> Result<Option<u8>, String> {
     Ok(numbers.into_iter().max())
 }
 
-fn priority(
+/// The element with the changes of the group object in the project.
+fn instance<'a>(
     object: &GroupObject,
-    device: &Element,
+    device: &'a Element,
     program: &Program,
-    visible: &Visible,
-) -> Option<u8> {
+) -> Option<&'a Element> {
     let mut instances = Vec::new();
     collect(device, "ComObjectInstanceRef", &mut instances);
-    let instance = instances.into_iter().find(|e| {
+    instances.into_iter().find(|e| {
         let id = e.attribute("RefId").map(|id| program.short(id));
         id == Some(object.id.as_str())
-    });
+    })
+}
+
+fn priority(object: &GroupObject, instance: Option<&Element>, visible: &Visible) -> Option<u8> {
     let known = visible.objects.iter().find(|o| o.id == object.id);
     let product = known.map(|o| [o.reference, o.base]);
     let mut elements = instance.into_iter().chain(product.into_iter().flatten());

@@ -379,6 +379,20 @@ fn the_priority_is_in_the_lowest_bits() {
 }
 
 #[test]
+fn the_table_does_not_say_what_reads_its_value_after_a_start() {
+    let tables = |archive: Vec<u8>| {
+        let project = ProjectFile::from_bytes(archive).unwrap();
+        project.device_image(BUTTON).unwrap().tables
+    };
+    let flag = r#"TransmitFlag="Enabled""#;
+    let with_flag = format!(r#"{flag} ReadOnInitFlag="Enabled""#);
+    assert_eq!(
+        tables(archive_with_program(flag, &with_flag)).unwrap(),
+        tables(archive_with_program(flag, flag)).unwrap()
+    );
+}
+
+#[test]
 fn unknown_forms_of_objects_are_refused() {
     let refuse = |from: &str, to: &str, reason: &str| {
         let project = ProjectFile::from_bytes(archive_with_program(from, to)).unwrap();
@@ -388,7 +402,6 @@ fn unknown_forms_of_objects_are_refused() {
     };
     let flag = r#"TransmitFlag="Enabled""#;
     refuse(flag, r#"Priority="System""#, "priority");
-    refuse(flag, r#"ReadOnInitFlag="Enabled""#, "after a start");
     refuse(
         r#"ObjectSize="1 Bit" CommunicationFlag="Enabled" TransmitFlag"#,
         r#"ObjectSize="5 Bytes" TransmitFlag"#,
