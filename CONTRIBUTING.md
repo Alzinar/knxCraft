@@ -167,9 +167,9 @@ object is visible only if the delay is enabled. It is not a complete product fil
    in the application program. Pay attention to modules, parameter calculations,
    scripts, the mask version and the load procedures.
 4. **Import it into KnxCraft.** Right-click a room in the app, choose **Add device…**
-   and load the product file. The project then contains the application program, and
-   the entries of the product in `Hardware.xml` and `Catalog.xml`. If a feature is
-   missing, implement it in general form with a test.
+   and load the product file, or use `add_device` of the MCP server. The project then
+   contains the application program, and the entries of the product in `Hardware.xml`
+   and `Catalog.xml`. If a feature is missing, implement it in general form with a test.
 5. **Compare with ETS6.** Use a new, empty test project in both programs. Make one
    change at a time and compare the saved result:
    - Add the device, then set its individual address.

@@ -4,9 +4,14 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::fs::File;
 use std::io::Write as _;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::Path;
+use std::time::Duration;
 
-use knx_ip::{Direction, Identity, Interface, PORT, SecureUser, Tunnel, describe};
+use knx_ip::{
+    Direction, FoundInterface, Identity, Interface, PORT, SecureUser, Tunnel, describe, search,
+    search_at,
+};
 use knx_load::{Block, Change, Job, differences, jobs};
 use knx_project::{
     Device, DeviceImage, Error as ProjectError, GroupAddressStyle, GroupObject, Parameter,
@@ -14,7 +19,7 @@ use knx_project::{
 };
 use serde_json::{Value, json};
 
-use crate::{commission, devices, groups, secret};
+use crate::{commission, devices, groups, locations, secret};
 
 pub(crate) type Outcome = Result<Value, String>;
 
@@ -53,7 +58,8 @@ pub fn list() -> Value {
     let project = json!({ "type": "string", "description": "Handle from open_project" });
     let address = json!({
         "type": "string",
-        "description": "Individual address of the device, such as 1.1.5"
+        "description": "Individual address of the device, such as 1.1.5, or its ID from \
+            list_devices"
     });
     let language = json!({
         "type": "string",
@@ -110,7 +116,7 @@ pub fn list() -> Value {
         ),
         tool(
             "list_devices",
-            "Lists the devices of the project with address, name, product and room.",
+            "Lists the devices of the project with address, name, description, product and room.",
             [true, false],
             json!({
                 "project": project,
@@ -203,9 +209,11 @@ pub fn list() -> Value {
     ];
     // Before the tools that save and program.
     let position = tools.len() - 3;
-    let more = devices::list().into_iter().chain(groups::list());
+    let more = devices::list().into_iter().chain(locations::list());
+    let more = more.chain(groups::list());
     tools.splice(position..position, more);
     tools.extend(commissioning);
+    tools.push(find_interfaces_tool());
     Value::Array(tools)
 }
 
@@ -242,6 +250,11 @@ impl Server {
             "set_parameter" => self.set_parameter(&arguments),
             "list_products" => self.list_products(&arguments),
             "add_device" => self.add_device(&arguments),
+            "edit_device" => self.edit_device(&arguments),
+            "delete_device" => self.delete_device(&arguments),
+            "list_locations" => self.list_locations(&arguments),
+            "add_location" => self.add_location(&arguments),
+            "edit_location" => self.edit_location(&arguments),
             "list_group_addresses" => self.list_group_addresses(&arguments),
             "add_group_address" => self.add_group_address(&arguments),
             "edit_group_address" => self.edit_group_address(&arguments),
@@ -253,6 +266,7 @@ impl Server {
             "program_device" => self.program_device(&arguments),
             "plan_commissioning" => self.plan_commissioning(&arguments),
             "commission_device" => self.commission_device(&arguments),
+            "find_interfaces" => find_interfaces(&arguments),
             _ => return None,
         })
     }
@@ -318,6 +332,7 @@ impl Server {
             .iter()
             .map(|device| {
                 json!({
+                    "id": device.id,
                     "address": device.address,
                     "name": device.name,
                     "description": device.description,
@@ -373,6 +388,7 @@ impl Server {
         Ok(json!({
             "address": device.address,
             "name": device.name,
+            "description": device.description,
             "location": device.location.join(" / "),
             "product": device.product,
             "application": device.application,
@@ -452,6 +468,17 @@ impl Server {
             answer["warning"] = json!("The links of the hidden group objects were deleted.");
         }
         Ok(answer)
+    }
+
+    /// Forgets what was planned for a device that is no longer in the project.
+    pub(crate) fn forget_device(&mut self, project: &str, device_id: &str) {
+        self.plans
+            .retain(|_, plan| plan.project != project || plan.device_id != device_id);
+        self.commissionings
+            .retain(|_, plan| plan.project != project || plan.device_id != device_id);
+        if let Some(project) = self.projects.get_mut(project) {
+            project.programmed.remove(device_id);
+        }
     }
 
     fn save_project(&mut self, arguments: &Arguments) -> Outcome {
@@ -653,6 +680,17 @@ impl<'a> Arguments<'a> {
         }
     }
 
+    fn number(&self, name: &str, default: u16) -> Result<u16, String> {
+        match self.0.get(name) {
+            None | Some(Value::Null) => Ok(default),
+            Some(value) => value
+                .as_u64()
+                .and_then(|value| u16::try_from(value).ok())
+                .filter(|value| *value > 0)
+                .ok_or_else(|| format!("the argument {name} must be a positive number")),
+        }
+    }
+
     pub(crate) fn language(&self) -> Result<&'a str, String> {
         Ok(self.optional("language")?.unwrap_or("en"))
     }
@@ -663,8 +701,22 @@ pub(crate) fn text(error: impl std::fmt::Display) -> String {
 }
 
 pub(crate) fn find(project: &ProjectFile, address: &str, language: &str) -> Result<Device, String> {
-    let id = project.device_id(address).map_err(text)?;
-    project.device(&id, language).map_err(text)
+    let ids = project.device_ids(address);
+    let id = match &ids[..] {
+        [id] => id,
+        // It may be the ID of a device.
+        [] => address,
+        _ => {
+            return Err(format!(
+                "several devices have the address {address}, so give the ID from list_devices"
+            ));
+        }
+    };
+    let device = project.device(id, language);
+    device.map_err(|error| match error {
+        ProjectError::NotFound(_) => format!("no device {address}, see list_devices"),
+        error => text(error),
+    })
 }
 
 fn page(parameter: &Parameter) -> String {
@@ -675,7 +727,7 @@ fn page(parameter: &Parameter) -> String {
     page
 }
 
-fn group_object(object: &GroupObject, style: GroupAddressStyle) -> Value {
+pub(crate) fn group_object(object: &GroupObject, style: GroupAddressStyle) -> Value {
     let links = object.links.iter();
     json!({
         "id": object.id,
@@ -757,15 +809,8 @@ pub(crate) fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<
         .get("interface")
         .ok_or("the argument interface is missing")?;
     let host = Arguments(settings).text("host")?.to_owned();
-    let number = |name: &str, default: u64| match settings.get(name) {
-        None | Some(Value::Null) => Ok(default),
-        Some(value) => value
-            .as_u64()
-            .filter(|v| (1..=65535).contains(v))
-            .ok_or_else(|| format!("the argument {name} must be a positive number")),
-    };
-    let port = number("port", PORT.into())? as u16;
-    let number = number("tunnel", 1)?;
+    let port = Arguments(settings).number("port", PORT)?;
+    let number = Arguments(settings).number("tunnel", 1)?;
     let user = match Arguments(settings).optional("secure_device")? {
         None => None,
         Some(address) => {
@@ -773,7 +818,7 @@ pub(crate) fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<
             let skips_check = settings.get("skip_identity_check") == Some(&Value::Bool(true));
             let tunnel = tunnels
                 .into_iter()
-                .find(|tunnel| u64::from(tunnel.number) == number)
+                .find(|tunnel| u16::from(tunnel.number) == number)
                 .ok_or_else(|| {
                     format!("the project has no keys for tunnel {number} of {address}")
                 })?;
@@ -796,6 +841,63 @@ pub(crate) fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<
         }
     };
     Ok(Interface { host, port, user })
+}
+
+fn find_interfaces_tool() -> Value {
+    tool(
+        "find_interfaces",
+        "Searches the local network for KNX IP interfaces, for about 3 seconds. The host, port \
+         and individual address in the answer are for the argument interface of \
+         plan_programming and plan_commissioning. Sends nothing to the bus.",
+        [true, false],
+        json!({
+            "host": {
+                "type": "string",
+                "description": "Only ask this IP address or name, for example if the search \
+                    does not find an interface that should be there"
+            },
+            "port": { "type": "integer", "description": "Only with host. Default: 3671" }
+        }),
+        vec![],
+    )
+}
+
+fn find_interfaces(arguments: &Arguments) -> Outcome {
+    let mut found = Vec::new();
+    let mut report = |all: &[FoundInterface]| found = all.to_vec();
+    match arguments.optional("host")? {
+        Some(host) => {
+            let addresses = (host, arguments.number("port", PORT)?).to_socket_addrs();
+            let mut addresses = addresses.map_err(|error| format!("{host}: {error}"))?;
+            let address = addresses.find(SocketAddr::is_ipv4);
+            let address = address.ok_or_else(|| format!("{host} has no IPv4 address"))?;
+            search_at(address, Duration::from_secs(2), &mut report)
+        }
+        None => search(&mut report),
+    }
+    .map_err(text)?;
+    let interfaces = found.iter().map(|interface| {
+        json!({
+            "host": interface.address.ip().to_string(),
+            "port": interface.address.port(),
+            "name": interface.name,
+            "individual_address": interface.individual_address,
+            "needs_secure": interface.needs_secure,
+        })
+    });
+    let mut answer = json!({ "interfaces": interfaces.collect::<Vec<_>>() });
+    if found.is_empty() {
+        answer["note"] = json!(
+            "No interface has answered. The search only reaches the network of this computer, \
+             and a firewall can block the answers. The user may know the IP address."
+        );
+    } else if found.iter().any(|f| f.needs_secure != Some(false)) {
+        answer["note"] = json!(
+            "If needs_secure is true, give the individual_address as secure_device. The project \
+             needs the keys of the interface. If it is null, the interface does not tell."
+        );
+    }
+    Ok(answer)
 }
 
 pub(crate) fn connect(interface: &Interface) -> Result<Tunnel, String> {

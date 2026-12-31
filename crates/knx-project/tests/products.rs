@@ -276,3 +276,51 @@ fn adds_the_first_building() {
     assert!(position("</Topology>") < position("<Locations>"));
     assert!(position("</Locations>") < position("<GroupAddresses>"));
 }
+
+#[test]
+fn moves_and_removes_a_device() {
+    let device = "P-0001-0_DI-1";
+    // The same device in a list that is not about places
+    let trades = "<Trades><Trade Id=\"P-0001-0_T-1\" Name=\"Licht\">\
+        <DeviceInstanceRef RefId=\"P-0001-0_DI-1\" /></Trade></Trades></Installation>";
+    let mut project = project(&DEVICES.replace("</Installation>", trades));
+    let house = project.buildings()[0].id.clone();
+    project.place_device(device, &house).unwrap();
+    let before = project.groups().to_xml();
+    project.place_device(device, &house).unwrap();
+    assert_eq!(project.groups().to_xml(), before);
+    let places = project.buildings();
+    assert_eq!(places[0].devices, [device]);
+    assert!(places[0].places[0].devices.is_empty());
+    // The trade still has it.
+    assert_eq!(before.matches("<DeviceInstanceRef").count(), 2);
+    let unknown = project.place_device("P-0001-0_DI-9", &house);
+    assert_eq!(unknown, Err(Error::NotFound("P-0001-0_DI-9".to_owned())));
+
+    let last = project.clone();
+    project.remove_device(device).unwrap();
+    let mut read = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+    assert!(!read.groups().to_xml().contains("P-0001-0_DI-1"));
+    assert_eq!(read.devices("de").unwrap().len(), 1);
+    assert_eq!(read.groups().links().unwrap(), []);
+    assert_eq!(read.groups().ranges(), last.groups().ranges());
+    let twice = read.remove_device(device);
+    assert_eq!(twice, Err(Error::NotFound(device.to_owned())));
+
+    // A new device does not get the ID of a deleted one.
+    project.remove_device("P-0001-0_DI-2").unwrap();
+    let product = project.products("de").unwrap().remove(0);
+    let new = project.add_device("1.1.2", &product, "").unwrap();
+    assert_eq!(new, "P-0001-0_DI-3");
+}
+
+#[test]
+fn keeps_a_device_that_something_else_needs() {
+    let other = "<Other Parent=\"P-0001-0_DI-1_X-1\" /></Installation>";
+    let mut project = project(&DEVICES.replace("</Installation>", other));
+    let before = project.groups().to_xml();
+    let result = project.remove_device("P-0001-0_DI-1");
+    assert!(matches!(result, Err(Error::DeviceStillReferenced(_))));
+    assert_eq!(project.groups().to_xml(), before);
+    project.remove_device("P-0001-0_DI-2").unwrap();
+}

@@ -4,7 +4,7 @@
 #[path = "../../knx-load/tests/common/mod.rs"]
 mod common;
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -109,7 +109,7 @@ fn speaks_both_forms_of_the_protocol() {
     )
     .unwrap();
     let tools = client.request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 23);
     let unknown = client.request("tools/call", json!({ "name": "nothing" }));
     assert_eq!(unknown["error"]["code"], -32602);
     assert_eq!(
@@ -383,7 +383,9 @@ fn edits_group_addresses_and_links() {
     client
         .call(
             "edit_group_address",
-            edit(json!({ "new_address": "1/2/7", "datapoint_type": "1.003" })),
+            edit(
+                json!({ "new_address": "1/2/7", "datapoint_type": "1.003", "description": "Hall" }),
+            ),
         )
         .unwrap();
     let list = json!({ "project": project, "search": "1/2/7" });
@@ -391,9 +393,10 @@ fn edits_group_addresses_and_links() {
     assert_eq!(
         listed["groups"],
         json!([
-            { "group": "1", "name": "Lights", "group_addresses": [] },
-            { "group": "1/2", "name": "Upstairs", "group_addresses": [{
-                "address": "1/2/7", "name": "Lock", "datapoint_type": "DPST-1-3",
+            { "group": "1", "name": "Lights", "description": "", "group_addresses": [] },
+            { "group": "1/2", "name": "Upstairs", "description": "", "group_addresses": [{
+                "address": "1/2/7", "name": "Lock", "description": "Hall",
+                "datapoint_type": "DPST-1-3",
                 "linked_objects": ["1.1.5 Button: 1 Lock, Input"]
             }] }
         ])
@@ -563,4 +566,205 @@ fn commissions_a_device() {
     let planned = client.call("plan_programming", plan).unwrap();
     client.call("program_device", agreed(&planned)).unwrap();
     assert_eq!(lock(&simulator).device.memory[0x5007], 6);
+}
+
+#[test]
+fn describes_devices_and_puts_them_into_rooms() {
+    let mut client = Client::start();
+    let project = client.open("rooms.knxproj");
+    let mut add = |kind: &str, name: &str, parent: Option<&Value>| {
+        let mut new = json!({ "project": project, "type": kind, "name": name });
+        if let Some(parent) = parent {
+            new["parent"] = parent.clone();
+        }
+        let added = client.call("add_location", new);
+        added.map(|mut added| added["added"].take())
+    };
+    let refused = add("Room", "Hall", None).unwrap_err();
+    assert!(refused.contains("only Building, Area, Ground"), "{refused}");
+    let house = add("Building", "House", None).unwrap();
+    let hall = add("Room", "Hall", Some(&house)).unwrap();
+    let attic = add("Room", "Attic", Some(&house)).unwrap();
+    let refused = add("Floor", "x", Some(&hall)).unwrap_err();
+    assert!(refused.contains("only DistributionBoard"), "{refused}");
+    assert!(add("Room", "x", Some(&json!("P-0002-0_L-1"))).is_err());
+
+    let edit = |more: Value| {
+        let mut arguments = json!({ "project": project, "address": "1.1.5" });
+        for (name, value) in more.as_object().unwrap() {
+            arguments[name] = value.clone();
+        }
+        arguments
+    };
+    assert!(client.call("edit_device", edit(json!({}))).is_err());
+    // Nothing changes if a part is not possible.
+    let wrong = edit(json!({ "name": "x", "location": "P-0002-0_L-1" }));
+    assert!(client.call("edit_device", wrong).is_err());
+    client
+        .call("edit_device", edit(json!({ "location": hall })))
+        .unwrap();
+    let edited = client.call(
+        "edit_device",
+        edit(json!({ "description": "at the door", "location": attic })),
+    );
+    assert_eq!(
+        edited.unwrap(),
+        json!({
+            "address": "1.1.5", "name": "Button", "description": "at the door",
+            "location": "House / Attic"
+        })
+    );
+    client
+        .call("edit_device", edit(json!({ "name": "Lamp" })))
+        .unwrap();
+
+    // Only locations, although other things have names too.
+    let device = json!({ "project": project, "location": "P-0002-0_DI-1", "name": "x" });
+    assert!(client.call("edit_location", device).is_err());
+    let room = json!({
+        "project": project, "location": hall, "name": "Hallway", "number": "0.1",
+        "description": "dark"
+    });
+    client.call("edit_location", room).unwrap();
+    let path = file("rooms-saved.knxproj");
+    client
+        .call("save_project", json!({ "project": project, "path": path }))
+        .unwrap();
+    let opened = client
+        .call("open_project", json!({ "path": path }))
+        .unwrap();
+    let listed = client
+        .call("list_locations", json!({ "project": opened["project"] }))
+        .unwrap();
+    let place = |id: &Value, kind: &str, name: &str| {
+        json!({
+            "id": id, "type": kind, "name": name, "number": "", "description": "",
+            "devices": [], "locations": []
+        })
+    };
+    let mut hall = place(&hall, "Room", "Hallway");
+    hall["number"] = json!("0.1");
+    hall["description"] = json!("dark");
+    let mut attic = place(&attic, "Room", "Attic");
+    attic["devices"] = json!(["1.1.5 Lamp"]);
+    let mut house = place(&house, "Building", "House");
+    house["locations"] = json!([hall, attic]);
+    assert_eq!(listed["locations"], json!([house]));
+}
+
+#[test]
+fn adds_a_device_from_a_product_file() {
+    // The products of the project, but of another manufacturer.
+    let mut source = zip::ZipArchive::new(Cursor::new(project_archive())).unwrap();
+    let mut target = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..source.len() {
+        let mut entry = source.by_index(index).unwrap();
+        if entry.name().starts_with("P-") {
+            continue;
+        }
+        let mut content = String::new();
+        entry.read_to_string(&mut content).unwrap();
+        let options = zip::write::SimpleFileOptions::default();
+        let name = entry.name().replace("M-00FA", "M-00FB");
+        target.start_file(name, options).unwrap();
+        let content = content.replace("M-00FA", "M-00FB");
+        target.write_all(content.as_bytes()).unwrap();
+    }
+    let path = file("products.knxprod");
+    std::fs::write(&path, target.finish().unwrap().into_inner()).unwrap();
+
+    let mut client = Client::start();
+    let project = client.open("import.knxproj");
+    let list = |search: &str| json!({ "project": project, "product_file": path, "search": search });
+    let none = client.call("list_products", list("no such")).unwrap();
+    assert_eq!(none["products"], json!([]));
+    let listed = client.call("list_products", list("pb-1")).unwrap();
+    let product = &listed["products"][0]["product"];
+    assert!(product.as_str().unwrap().starts_with("M-00FB"));
+    let mut new = json!({
+        "project": project, "address": "1.1.7", "product": product, "name": "New"
+    });
+    // The project does not know it, and a refused device leaves no data behind.
+    assert!(client.call("add_device", new.clone()).is_err());
+    new["product_file"] = json!(path);
+    new["location"] = json!("nowhere");
+    assert!(client.call("add_device", new.clone()).is_err());
+    let known = |client: &mut Client| {
+        let listed = client.call("list_products", json!({ "project": project }));
+        listed.unwrap()["products"].as_array().unwrap().len()
+    };
+    assert_eq!(known(&mut client), 1);
+    let house = json!({ "project": project, "type": "Building", "name": "House" });
+    new["location"] = client.call("add_location", house).unwrap()["added"].take();
+    client.call("add_device", new).unwrap();
+    assert_eq!(known(&mut client), 2);
+    let device = json!({ "project": project, "address": "1.1.7" });
+    let found = client.call("get_device", device).unwrap();
+    assert_eq!(found["location"], "House");
+    assert_eq!(found["parameters"][0]["value"], "10");
+
+    let wrong = json!({ "project": project, "product_file": file("missing.knxprod") });
+    let missing = client.call("list_products", wrong).unwrap_err();
+    assert!(missing.contains("missing.knxprod"), "{missing}");
+}
+
+#[test]
+fn deletes_a_device() {
+    let simulator = button();
+    let interface = json!({ "host": "127.0.0.1", "port": serve(&simulator).port() });
+    let mut client = Client::start();
+    let project = client.open("delete.knxproj");
+    for (group, name) in [("1", "Lights"), ("1/2", "Upstairs"), ("1/2/3", "Hall")] {
+        let group = json!({ "project": project, "group": group, "name": name });
+        client.call("add_group_address", group).unwrap();
+    }
+    let link = json!({
+        "project": project, "address": "1.1.5", "object": "0", "group_address": "1/2/3"
+    });
+    client.call("link_group_object", link).unwrap();
+    let plan = json!({ "project": project, "address": "1.1.5", "interface": interface });
+    let planned = client.call("plan_programming", plan).unwrap();
+
+    let device = json!({ "project": project, "address": "1.1.5" });
+    let refused = client.call("delete_device", device.clone()).unwrap_err();
+    assert!(refused.contains("1/2/3 Hall"), "{refused}");
+    client.call("get_device", device.clone()).unwrap();
+    let mut agreed = device.clone();
+    agreed["remove_links"] = json!(true);
+    let deleted = client.call("delete_device", agreed).unwrap();
+    assert_eq!(deleted["deleted"], "1.1.5 Button");
+    assert_eq!(
+        deleted["deleted_links"][0]["group_addresses"],
+        json!(["1/2/3 Hall"])
+    );
+    let gone = client.call("get_device", device).unwrap_err();
+    assert!(gone.contains("no device 1.1.5"), "{gone}");
+    // An old plan must not write to the real device any more.
+    let old = json!({ "plan": planned["plan"], "user_agreed": true });
+    assert!(client.call("program_device", old).is_err());
+    assert_eq!(lock(&simulator).device.restarts, 0);
+    // The group address stays, and is free now.
+    let group = json!({ "project": project, "group": "1/2/3" });
+    client.call("delete_group_address", group).unwrap();
+    let other = json!({ "project": project, "address": "1.1.6" });
+    client.call("delete_device", other).unwrap();
+}
+
+#[test]
+fn asks_an_interface_who_it_is() {
+    let port = serve(&button()).port();
+    let mut client = Client::start();
+    let asked = json!({ "host": "127.0.0.1", "port": port });
+    let found = client.call("find_interfaces", asked).unwrap();
+    let [interface] = &found["interfaces"].as_array().unwrap()[..] else {
+        panic!("one interface expected: {found}");
+    };
+    assert_eq!(interface["host"], "127.0.0.1");
+    assert_eq!(interface["port"], port);
+    assert_eq!(interface["needs_secure"], false);
+    assert!(
+        client
+            .call("find_interfaces", json!({ "port": 0, "host": "127.0.0.1" }))
+            .is_err()
+    );
 }

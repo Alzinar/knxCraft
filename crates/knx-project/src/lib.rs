@@ -89,6 +89,8 @@ pub enum Error {
     RangeNotEmpty(String),
     /// Something else in the project, such as a device, uses this address.
     StillReferenced(String),
+    /// Something else in the project than its place refers to this device.
+    DeviceStillReferenced(String),
     /// The document does not contain the devices, so it cannot show whether
     /// this address is still in use.
     UsesUnknown(String),
@@ -160,6 +162,10 @@ impl fmt::Display for Error {
             Self::NoRangeFor(raw) => write!(f, "no group contains the address {raw}"),
             Self::RangeNotEmpty(id) => write!(f, "the group is not empty: {id}"),
             Self::StillReferenced(id) => write!(f, "the group address is still in use: {id}"),
+            Self::DeviceStillReferenced(id) => write!(
+                f,
+                "something else in the project still refers to the device: {id}"
+            ),
             Self::UsesUnknown(id) => write!(
                 f,
                 "this file does not show whether the group address is still in use: {id}"

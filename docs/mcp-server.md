@@ -18,11 +18,16 @@ It supports the protocol version 2026-07-28 and the older ones with `initialize`
 | `list_devices` | Lists the devices | nothing |
 | `get_device` | Shows settings, allowed values and group objects | nothing |
 | `set_parameter` | Changes a setting and those that the product calculates from it, and lists what else appears, disappears or changes | the project in memory |
-| `list_products` | Lists the products that a new device can be made of | nothing |
-| `add_device` | Adds a device with default settings | the project in memory |
+| `list_products` | Lists the products of the project or of a product file (`.knxprod`) | nothing |
+| `add_device` | Adds a device with default settings, also from a product file, and puts it into a room | the project in memory |
+| `edit_device` | Changes name or description, or moves the device to another room | the project in memory |
+| `delete_device` | Deletes a device with its settings and links. The real device stays as it is | the project in memory |
+| `list_locations` | Lists buildings, floors, rooms and so on with their devices | nothing |
+| `add_location` | Adds a building, floor, room or other location | the project in memory |
+| `edit_location` | Changes name, number or description of a location | the project in memory |
 | `list_group_addresses` | Lists groups and group addresses with the linked group objects | nothing |
 | `add_group_address` | Adds a group address, or a main or middle group | the project in memory |
-| `edit_group_address` | Changes name, address or datapoint type | the project in memory |
+| `edit_group_address` | Changes name, description, address or datapoint type | the project in memory |
 | `delete_group_address` | Deletes a group address without links, or an empty group | the project in memory |
 | `link_group_object` | Links a group object to a group address, or makes it the sending one | the project in memory |
 | `unlink_group_object` | Removes a link | the project in memory |
@@ -31,6 +36,11 @@ It supports the protocol version 2026-07-28 and the older ones with `initialize`
 | `program_device` | Carries out a plan and reads the memory again | **the real device** |
 | `plan_commissioning` | Checks that a new device in programming mode can get its address | nothing |
 | `commission_device` | Gives a new device its address and loads everything into it | **the real device** |
+| `find_interfaces` | Searches the local network for KNX IP interfaces | nothing |
+
+There is no undo for edits. To get back, open the file again. `delete_device` refuses a
+device with links until the user has agreed to lose them. Devices without an address may look
+the same, so all tools also take the ID of a device from `list_devices`.
 
 `program_device` needs a plan, and the consent of the user to it. It writes nothing
 if the memory of the device has changed since the plan was made. There is no plan if
@@ -80,8 +90,10 @@ connection, unless the user agrees to `skip_identity_check`.
   download of links to a real device, have not been tried. It is refused for products with
   modules, for objects that read their value after a start or have system priority, and if a
   hidden object still has links.
-- A new device needs a product that the project has data for already. The app can load it from
-  a product file, the MCP server cannot.
+- A project with new products from a product file was not compared with ETS yet. Pictures and
+  signatures in the product file are not copied.
+- `find_interfaces` only reaches the network of the computer that runs the server. If a
+  firewall blocks the answers, give it the address of the interface.
 - Settings that are hidden are not written if the product says so, or if it was made for a
   version before ETS 5. The second rule comes from recordings that others have published, not
   from our own. Products with another rule are refused.
