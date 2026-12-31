@@ -4,8 +4,11 @@
 use eframe::egui;
 use egui::style::WidgetVisuals;
 use egui::{
-    Color32, Context, CornerRadius, FontFamily, Stroke, TextStyle, Theme, Ui, Visuals, vec2,
+    Color32, Context, CornerRadius, FontFamily, IntoAtoms, Stroke, TextStyle, Theme, Ui, Visuals,
+    vec2,
 };
+
+use crate::icons::{Action, action_atom};
 
 /// Of the sidebar, which is not white.
 pub fn sidebar(visuals: &Visuals) -> Color32 {
@@ -35,9 +38,20 @@ pub fn title(ui: &Ui, text: &str, size: f32) -> egui::RichText {
 
 /// For the button that a dialog is about.
 pub fn main_button(ui: &Ui, text: &str) -> egui::Button<'static> {
+    let text = egui::RichText::new(text).color(ui.visuals().selection.stroke.color);
+    main_button_with(ui, text)
+}
+
+/// The same with an icon before the text.
+pub fn main_action(ui: &Ui, action: Action, text: &str) -> egui::Button<'static> {
+    let color = ui.visuals().selection.stroke.color;
+    let text = egui::RichText::new(text).color(color);
+    main_button_with(ui, (action_atom(action, Some(color)), text))
+}
+
+fn main_button_with(ui: &Ui, content: impl IntoAtoms<'static>) -> egui::Button<'static> {
     let selection = &ui.visuals().selection;
-    let text = egui::RichText::new(text).color(selection.stroke.color);
-    egui::Button::new(text)
+    egui::Button::new(content)
         .fill(selection.bg_fill)
         .stroke(Stroke::NONE)
 }

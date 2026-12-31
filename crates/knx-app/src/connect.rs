@@ -45,15 +45,6 @@ impl Connection {
         }
     }
 
-    /// Whether nobody has chosen an interface yet.
-    pub fn is_empty(&self) -> bool {
-        self.host.trim().is_empty()
-    }
-
-    pub fn host(&self) -> &str {
-        self.host.trim()
-    }
-
     pub fn stored(&self) -> String {
         let secure = self.secure.as_deref().unwrap_or_default();
         [&self.host, &self.port, secure, &self.tunnel].join("\n")

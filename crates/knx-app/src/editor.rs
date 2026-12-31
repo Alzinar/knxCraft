@@ -682,10 +682,7 @@ fn place(
     } else {
         &place.name
     };
-    let icon = match &place.kind {
-        PlaceKind::Space(kind) => Icon::of_space(kind),
-        _ => Icon::Line,
-    };
+    let icon = Icon::of_place(&place.kind);
     header(ui, icon, &kind, &join(&[&address, name], " "));
     facts(ui, |ui| {
         let id = &place.id;

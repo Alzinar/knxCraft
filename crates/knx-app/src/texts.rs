@@ -213,7 +213,6 @@ texts! {
     stop_recording: "Beenden", "Stop";
     clear: "Löschen", "Clear";
     clear_note: "Löscht alle empfangenen Telegramme aus der Liste.", "Removes all received telegrams from the list.";
-    other_interface: "Ändern…", "Change…";
     not_recording: "Keine Aufzeichnung", "Not recording";
     recording: "Aufzeichnung läuft", "Recording";
     paused: "Pausiert. Telegramme werden jetzt nicht aufgezeichnet.", "Paused. Telegrams are not recorded now.";

@@ -9,14 +9,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use eframe::egui;
 use egui::collapsing_header::CollapsingState;
 use egui::{
-    Align, CentralPanel, Checkbox, CollapsingHeader, Context, Frame, Id, Label, Layout, Margin,
-    Modal, Panel, RichText, ScrollArea, Sense, TextEdit, Ui, ViewportBuilder, ViewportId,
+    Align, Button, CentralPanel, Checkbox, CollapsingHeader, Context, Frame, Id, Label, Layout,
+    Margin, Modal, Panel, RichText, ScrollArea, Sense, TextEdit, Ui, ViewportBuilder, ViewportId,
 };
 use egui_extras::{Column as Width, TableBuilder};
 use knx_monitor::{Column, Filter, MAX_TELEGRAMS, Names, Recorder, Row, State, Telegram};
 use knx_project::{Device, GroupRange, Place, ProjectFile};
 
 use crate::connect::{Choice, ConnectForm, Connection, Finder};
+use crate::icons::{Action, Icon, action_atom, icon_atom};
 use crate::model::{Model, join, place_label};
 use crate::program::Problem;
 use crate::style;
@@ -35,7 +36,11 @@ type Project = (Arc<ProjectFile>, Arc<Model>);
 
 pub struct Monitor {
     pub is_open: bool,
-    pub connection: Connection,
+    connection: Connection,
+    /// The user has chosen another one, and the main window does not know yet.
+    has_new_connection: bool,
+    /// The interface that is or was in use, in words.
+    interface_name: String,
     language: Language,
     project: Option<Project>,
     finder: Option<Finder>,
@@ -60,6 +65,8 @@ impl Monitor {
         Self {
             is_open: false,
             connection: Connection::restored(""),
+            has_new_connection: false,
+            interface_name: String::new(),
             language,
             project: None,
             finder: None,
@@ -83,6 +90,16 @@ impl Monitor {
     /// Closes the connection and waits for that.
     pub fn end(&mut self) {
         self.recorder = None;
+    }
+
+    /// Programming and the monitor offer the interface that was used last by
+    /// either of them.
+    pub fn share_connection(&mut self, connection: &mut Connection) {
+        if std::mem::take(&mut self.has_new_connection) {
+            connection.clone_from(&self.connection);
+        } else if self.connection != *connection {
+            self.connection.clone_from(connection);
+        }
     }
 
     /// Takes over the project and the language of the main window. Returns
@@ -174,6 +191,7 @@ impl Monitor {
         }
     }
 
+    /// As before programming: searches every time, and asks only if there is a choice.
     fn ask_for_interface(&mut self, ctx: &Context, problem: Option<Problem>) {
         let project = self.project.as_ref();
         let project = project.map(|(file, model)| (&**file, &**model));
@@ -187,19 +205,19 @@ impl Monitor {
         self.form = Some(form);
     }
 
+    /// Starts with the interface from the dialog.
     fn start(&mut self, ctx: &Context) {
-        if self.connection.is_empty() {
-            return self.ask_for_interface(ctx, None);
-        }
+        let Some(form) = &mut self.form else { return };
         let file = self.project.as_ref().map(|(file, _)| &**file);
-        let interface = match self.connection.interface(file) {
+        let interface = match form.connection.interface(file) {
             Ok(interface) => interface,
-            Err(problem) => match &mut self.form {
-                Some(form) => return form.ask_again(problem),
-                None => return self.ask_for_interface(ctx, Some(problem)),
-            },
+            Err(problem) => return form.ask_again(problem),
         };
+        self.connection = form.connection.clone();
+        self.interface_name = form.interface_name();
+        self.has_new_connection = true;
         self.form = None;
+        ctx.request_repaint_of(ViewportId::ROOT);
         let window = if ctx.embed_viewports() {
             ViewportId::ROOT
         } else {
@@ -248,44 +266,47 @@ impl Monitor {
         ui.horizontal(|ui| {
             match &self.recorder {
                 None => {
-                    if ui.add(style::main_button(ui, t.start_recording)).clicked() {
-                        self.start(&ui.ctx().clone());
+                    let start = style::main_action(ui, Action::Start, t.start_recording);
+                    if ui.add(start).clicked() {
+                        self.ask_for_interface(&ui.ctx().clone(), None);
                     }
                 }
                 Some(recorder) => {
                     let is_paused = recorder.is_paused();
-                    let name = if is_paused { t.resume } else { t.pause };
-                    if ui.button(name).clicked() {
+                    let (icon, name) = if is_paused {
+                        (Action::Start, t.resume)
+                    } else {
+                        (Action::Pause, t.pause)
+                    };
+                    if ui.button((action_atom(icon, None), name)).clicked() {
                         recorder.set_paused(!is_paused);
                     }
-                    if ui.button(t.stop_recording).clicked() {
+                    if ui
+                        .button((action_atom(Action::Stop, None), t.stop_recording))
+                        .clicked()
+                    {
                         recorder.stop();
                     }
                 }
             }
             let has_telegrams = !self.telegrams.is_empty();
-            let clear = ui.add_enabled(has_telegrams, egui::Button::new(t.clear));
+            let clear = (action_atom(Action::Clear, None), t.clear);
+            let clear = ui.add_enabled(has_telegrams, Button::new(clear));
             if clear.on_hover_text(t.clear_note).clicked() {
                 self.telegrams.clear();
                 self.rows.clear();
                 self.visible.clear();
             }
-            let is_idle = self.recorder.is_none();
-            if !self.connection.is_empty() {
+            if !self.interface_name.is_empty() {
                 ui.separator();
-                ui.label(format!("{} {}", t.interface_used, self.connection.host()));
-                let change = ui.add_enabled(is_idle, egui::Button::new(t.other_interface));
-                if change.clicked() {
-                    self.ask_for_interface(&ui.ctx().clone(), None);
-                    if let Some(form) = &mut self.form {
-                        // The user wants to choose.
-                        form.is_automatic = false;
-                    }
-                }
+                ui.label(format!("{} {}", t.interface_used, self.interface_name));
             }
             if !self.filter.is_empty() {
                 ui.separator();
-                if ui.button(t.reset_filter).clicked() {
+                if ui
+                    .button((action_atom(Action::ResetFilter, None), t.reset_filter))
+                    .clicked()
+                {
                     self.filter = Filter::default();
                 }
             }
@@ -341,7 +362,7 @@ impl Monitor {
             return;
         }
         ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-            CollapsingHeader::new(t.groups)
+            CollapsingHeader::new((icon_atom(Icon::Group), t.groups))
                 .id_salt("groups")
                 .default_open(true)
                 .show(ui, |ui| {
@@ -349,7 +370,7 @@ impl Monitor {
                         entry.show(ui, &mut self.filter.groups);
                     }
                 });
-            CollapsingHeader::new(t.places)
+            CollapsingHeader::new((icon_atom(Icon::Building), t.places))
                 .id_salt("places")
                 .default_open(true)
                 .show(ui, |ui| {
@@ -465,7 +486,6 @@ impl Monitor {
         let is_closed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
         match response.inner {
             Some(Choice::Connect) => {
-                self.connection = form.connection.clone();
                 self.start(ctx);
                 ctx.request_repaint();
             }
@@ -502,6 +522,7 @@ pub fn show(ctx: &Context, monitor: &Arc<Mutex<Monitor>>, t: &Texts) {
 /// A row with a check box: a group or a location, with those inside it.
 struct Entry<T> {
     id: String,
+    icon: Icon,
     label: String,
     /// What the check box stands for, including everything inside it.
     items: Vec<T>,
@@ -532,7 +553,8 @@ impl<T: Clone + Ord> Entry<T> {
         let count = self.items.iter().filter(|i| chosen.contains(i)).count();
         let mut is_on = count > 0 && count == self.items.len();
         let is_partly_on = count > 0 && !is_on;
-        let check_box = Checkbox::new(&mut is_on, &self.label).indeterminate(is_partly_on);
+        let check_box = Checkbox::new(&mut is_on, (icon_atom(self.icon), &*self.label))
+            .indeterminate(is_partly_on);
         if !ui.add_enabled(!self.items.is_empty(), check_box).changed() {
             return;
         }
@@ -551,12 +573,14 @@ fn group_entry(model: &Model, range: &GroupRange, level: usize) -> Entry<u16> {
     let mut children: Vec<_> = ranges.map(|r| group_entry(model, r, level + 1)).collect();
     children.extend(range.groups.iter().map(|group| Entry {
         id: group.id.clone(),
+        icon: Icon::Group,
         label: join(&[&group.address.format(model.style), &group.name], " "),
         items: vec![group.address.raw()],
         children: Vec::new(),
     }));
     Entry {
         id: range.id.clone(),
+        icon: Icon::Folder,
         label: join(&[&model.range_address(range, level), &range.name], " "),
         items: children.iter().flat_map(|c| c.items.clone()).collect(),
         children,
@@ -569,6 +593,7 @@ fn place_entry(place: &Place, t: &Texts) -> Entry<String> {
     items.extend(children.iter().flat_map(|child| child.items.clone()));
     Entry {
         id: place.id.clone(),
+        icon: Icon::of_place(&place.kind),
         label: place_label(place, "", t),
         items,
         children,

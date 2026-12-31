@@ -254,10 +254,7 @@ impl Model {
             key: place.id.clone(),
             target: Some(Selection::Place(place.id.clone())),
             label: place_label(place, &address, t),
-            icon: match &place.kind {
-                PlaceKind::Area | PlaceKind::Line => Icon::Line,
-                PlaceKind::Space(kind) => Icon::of_space(kind),
-            },
+            icon: Icon::of_place(&place.kind),
             devices: Vec::new(),
             status: None,
             children,

@@ -46,7 +46,6 @@ pub const REDO: KeyboardShortcut =
 pub const QUIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
 const LANGUAGE_KEY: &str = "language";
 const CONNECTION_KEY: &str = "connection";
-const MONITOR_KEY: &str = "monitor";
 /// Fingerprints of files that KnxCraft has changed.
 const OWN_FILES_KEY: &str = "own_files";
 const MAX_OWN_FILES: usize = 100;
@@ -339,8 +338,6 @@ impl App {
         let connection = storage.and_then(|storage| storage.get_string(CONNECTION_KEY));
         let connection = connection.unwrap_or_default();
         app.connection = Connection::restored(&connection);
-        let monitor = storage.and_then(|storage| storage.get_string(MONITOR_KEY));
-        app.monitor().connection = Connection::restored(&monitor.unwrap_or(connection));
         app.own_files = own.split(',').filter_map(|n| n.parse().ok()).collect();
         app
     }
@@ -1341,10 +1338,15 @@ impl App {
     }
 
     /// The window with the telegrams, as long as it is open.
-    fn show_monitor(&self, ctx: &Context) {
+    fn show_monitor(&mut self, ctx: &Context) {
+        let monitor = Arc::clone(&self.monitor);
+        let mut monitor = monitor.lock().unwrap_or_else(PoisonError::into_inner);
+        monitor.share_connection(&mut self.connection);
         let project = self.open.as_ref();
         let project = project.map(|open| (Arc::clone(&open.file), Arc::clone(&open.model)));
-        if self.monitor().update(self.language, project) {
+        let is_open = monitor.update(self.language, project);
+        drop(monitor);
+        if is_open {
             monitor::show(ctx, &self.monitor, self.language.texts());
         }
     }
@@ -1511,7 +1513,6 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(CONNECTION_KEY, self.connection.stored());
-        storage.set_string(MONITOR_KEY, self.monitor().connection.stored());
         storage.set_string(LANGUAGE_KEY, self.language.code().to_owned());
         let own: Vec<_> = self.own_files.iter().map(u64::to_string).collect();
         storage.set_string(OWN_FILES_KEY, own.join(","));

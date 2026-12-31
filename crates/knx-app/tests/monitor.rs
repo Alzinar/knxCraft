@@ -126,3 +126,34 @@ fn uses_the_only_interface_and_works_without_a_project() {
     drop(app);
     assert!(!lock(&simulator).has_tunnel());
 }
+
+#[test]
+fn asks_every_time_if_there_are_several_interfaces() {
+    let (simulator, port) = bus();
+    let mut app = start(Language::English);
+    let found = [("127.0.0.1", port, "Cellar"), ("127.0.0.2", 3671, "Attic")];
+    let found = found.map(|(host, port, name)| FoundInterface {
+        address: format!("{host}:{port}").parse().unwrap(),
+        individual_address: "1.1.28".to_owned(),
+        name: name.to_owned(),
+        needs_secure: Some(false),
+    });
+    app.state_mut()
+        .find_interfaces_with(Arc::new(move |report| report(&found)));
+    open_monitor(&mut app);
+    let question = "Several KNX IP interfaces were found. Which one should KnxCraft use?";
+    click(&mut app, "Start");
+    wait_for(&mut app, question);
+    click(&mut app, "1.1.28 Cellar");
+    // The next time, the last one is chosen already.
+    for _ in 0..2 {
+        app.query_all_by_label("Start").last().unwrap().click();
+        wait_for(&mut app, "Recording");
+        assert_eq!(count(&app, "Interface: 1.1.28 Cellar (127.0.0.1)"), 1);
+        click(&mut app, "Stop");
+        wait_for(&mut app, "Not recording");
+        assert!(!lock(&simulator).has_tunnel());
+        click(&mut app, "Start");
+        wait_for(&mut app, question);
+    }
+}
