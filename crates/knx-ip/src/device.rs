@@ -11,8 +11,8 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(6);
 const ATTEMPTS: usize = 4;
 /// Every device takes this many bytes of memory in one telegram.
 const BLOCK: usize = 12;
-/// The same for memory services with longer addresses.
-const USER_BLOCK: usize = 11;
+/// The same for addresses above 0xFFFF.
+pub const USER_BLOCK: usize = 11;
 
 /// What a connection may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -7,8 +7,8 @@
 //! download loads everything, the others only what has changed. Nothing is sent
 //! to a real device: the other side is a simulated one.
 //!
-//! For system type 0x07B0, the device has the application already before the
-//! first download, so that only its settings and links are loaded. ETS writes
+//! For system type 0x07B0, give `4/13=` with the application if the device had it
+//! already before the first download. Then ETS loads only settings and links. It writes
 //! more bytes in one telegram there. So writes that follow each other are
 //! compared as one.
 
@@ -51,7 +51,8 @@ fn main() -> Result<()> {
     let mask_version = steps.first().ok_or(USAGE)?.0.1.mask_version;
     let is_system_b = mask_version == 0x07B0;
     let mut simulated = SimulatedDevice::new(number, mask_version);
-    if !is_system_b {
+    let has_application = is_system_b && properties.iter().any(|(key, _)| *key == (4, 13));
+    if !has_application {
         simulated.load_states = [0; 5];
     }
     simulated.properties.extend(properties);
@@ -63,7 +64,7 @@ fn main() -> Result<()> {
     let mut is_same = true;
     for (index, ((device, image), lines)) in steps.iter().enumerate() {
         let start = tunnel.recording().len();
-        if index == 0 && is_system_b {
+        if index == 0 && has_application {
             let job = Job::with_links(image, image, true)?;
             let before = job.read(&mut tunnel)?;
             job.program(&mut tunnel, &before, &mut false)?;

@@ -123,9 +123,9 @@ connection, unless the user agrees to `skip_identity_check`.
   fixed, for objects with system priority, if the project changes whether an object reads its
   value after a start, and if a hidden object still has links.
 - A device of the type 0x07B0 decides itself where its content is stored. So an address such
-  as `4:0x03A3` means the byte 0x03A3 of its object 4, the application. In four recordings of
-  ETS 6.4.1 with one weather station, for settings and links, KnxCraft writes the same. No real
-  device of this type was programmed yet. ETS has to load a new one for the first time.
+  as `4:0x03A3` means the byte 0x03A3 of its object 4, the application. In five recordings of
+  ETS 6.4.1 with one weather station, for a new device, settings and links, KnxCraft writes the
+  same. No real device of this type was programmed yet. Loading a new one can take many minutes.
 - A project with new products from a product file was not compared with ETS yet. Pictures and
   signatures in the product file are not copied.
 - `find_interfaces` only reaches the network of the computer that runs the server. If a
@@ -160,8 +160,8 @@ With `new` instead of the address, the device is empty and in programming mode, 
 it can get an individual address.
 
 ETS also reads the manufacturer, so a product may need `0/12=` with its manufacturer code. With
-`07B0` instead of `0705`, the device is of the type System B. It counts as loaded: with `4/13=`
-and the identification of the application, ETS loads only settings and links.
+`07B0` instead of `0705`, the device is of the type System B. With `4/13=` and
+the identification of the application, ETS takes it as loaded and leaves out the application.
 With `0/56=00FE`, the telegrams may be longer, which is faster for devices with much memory.
 
 In ETS, add a connection of the type KNXnet/IP Tunnelling (UDP) to 127.0.0.1, port 3671,
@@ -170,7 +170,7 @@ data of the product, so do not commit it.
 
 To compare a recording with KnxCraft, export the project after each download, and give the
 lines of the recording that belong to it. The first download has to be a full one. For `07B0`,
-it has to be one of all settings and links, with the application loaded already:
+give the same `4/13=` as in the recording, if there was one:
 
 ```sh
 cargo run -p knx-load --example compare_recording -- telegrams.log 1.1.2 \

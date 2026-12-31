@@ -14,7 +14,7 @@ limits here are only about programming.
 
 | Device | Version | Supported | Tested | Comment |
 |---|---|---|---|---|
-| 2074 00 Wetterstation Plus | 2.7 | partly | simulator | Not a new device: ETS has to load it for the first time |
+| 2074 00 Wetterstation Plus | 2.7 | yes | simulator | |
 
 ## Hugo Müller
 
@@ -32,8 +32,8 @@ limits here are only about programming.
 | AKD-0424V.02 LED controller, 4 channels/RGBW | 2.5 | yes | yes | |
 | AKD-0424V.02 LED controller, 4 channels/RGBW | 2.6 | yes | yes | |
 | AKD-0424V.02 LED controller, 4 channels/RGBW | 2.8 | yes | yes | |
-| AKH-0600.03 heating actuator, 6 channels | 3.3 | partly | no | Not a new device: ETS has to load it for the first time |
-| AKH-0800.03 heating actuator, 8 channels | 3.3 | partly | no | Not a new device: ETS has to load it for the first time |
+| AKH-0600.03 heating actuator, 6 channels | 3.3 | yes | no | |
+| AKH-0800.03 heating actuator, 8 channels | 3.3 | yes | no | |
 | AMS-1216.03 switch actuator with current measurement, 12 channels | 3.0 | yes | no | |
 | BE-02001.02 push button interface, 2 channels | 3.2 | yes | no | |
 | BE-GT2Tx.02 glass push button II Smart | 3.1 | yes | simulator | |

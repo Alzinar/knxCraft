@@ -322,12 +322,17 @@ impl Area {
     }
 
     fn writes(&self) -> Vec<Block> {
+        self.writes_of(BLOCK)
+    }
+
+    /// The same, with this many bytes in each block at most.
+    fn writes_of(&self, size: usize) -> Vec<Block> {
         let mut found = Vec::new();
         let mut index = 0;
         while index < self.block.data.len() {
             let length = self.is_written[index..]
                 .iter()
-                .take(BLOCK)
+                .take(size)
                 .take_while(|is| **is)
                 .count();
             if length > 0 {

@@ -11,7 +11,7 @@ use crate::{
     ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Job, LOAD_COMPLETED,
     LOAD_STATES, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, Step, UNLOAD, UNLOADED,
     address_table, association_table, load_control, load_event, number, reserve, set_verify_mode,
-    task,
+    system_b, task,
 };
 
 /// Kind of memory that keeps its content without power.
@@ -23,6 +23,8 @@ pub struct FullDownload {
     /// For the checks of the device. Its areas are not used.
     job: Job,
     steps: Vec<Action>,
+    /// All memory instead of the steps, for System B.
+    system_b: Option<Vec<Area>>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +44,14 @@ enum Action {
 impl FullDownload {
     pub fn new(image: &DeviceImage) -> Result<Self, Error> {
         let unsupported = |what: &str| Error::Unsupported(what.to_owned());
+        if image.mask_version == system_b::SYSTEM_TYPE {
+            let (job, areas) = system_b::for_new_device(image)?;
+            return Ok(Self {
+                job,
+                steps: Vec::new(),
+                system_b: Some(areas),
+            });
+        }
         let job = Job::new(image)?;
         let tables = image.tables.clone().map_err(Error::Unsupported)?;
         let Form::Fixed {
@@ -157,7 +167,11 @@ impl FullDownload {
         if !tables.into_iter().chain(settings).all(is_loaded) {
             return Err(unsupported("a part that the product does not load"));
         }
-        Ok(Self { job, steps })
+        Ok(Self {
+            job,
+            steps,
+            system_b: None,
+        })
     }
 
     /// All memory that is written, in the order of the telegrams.
@@ -166,6 +180,7 @@ impl FullDownload {
             Action::Memory(area) => Some(area),
             _ => None,
         });
+        let areas = areas.chain(self.system_b.iter().flatten());
         areas.flat_map(Area::writes).collect()
     }
 
@@ -174,8 +189,13 @@ impl FullDownload {
     pub fn check(&self, tunnel: &mut Tunnel) -> Result<(), Error> {
         let state = {
             let mut device = Device::connect(tunnel, self.job.address, Access::ReadOnly)?;
-            self.job.identify_hardware(&mut device)?;
-            device.read_memory(LOAD_STATES[0], 1)?[0]
+            match &self.job.system_b {
+                Some(system_b) => system_b.application_state(&self.job, &mut device)?,
+                None => {
+                    self.job.identify_hardware(&mut device)?;
+                    device.read_memory(LOAD_STATES[0], 1)?[0]
+                }
+            }
         };
         if state != LOADED {
             return Ok(());
@@ -238,6 +258,9 @@ impl FullDownload {
         started: &mut bool,
         report: &mut dyn FnMut(Step),
     ) -> Result<(), Error> {
+        if let (Some(system_b), Some(areas)) = (&self.job.system_b, &self.system_b) {
+            return system_b.write_new(&self.job, tunnel, areas, started, report);
+        }
         let total = self.writes().iter().map(|block| block.data.len()).sum();
         let mut done = 0;
         report(Step::Writing { done, total });
@@ -274,6 +297,15 @@ impl FullDownload {
 
     fn verify(&self, tunnel: &mut Tunnel) -> Result<(), Error> {
         let mut device = Device::connect(tunnel, self.job.address, Access::ReadOnly)?;
+        if let Some(system_b) = &self.job.system_b {
+            // The device has answered each write with what it has stored. So only
+            // the settings and links are read again after the restart.
+            let memory = system_b.read_new(&self.job, &mut device)?;
+            return match self.job.changes(&memory).first() {
+                Some(change) => Err(Error::NotStored(change.address)),
+                None => Ok(()),
+            };
+        }
         let state = self.job.identify(&mut device)?;
         if state != LOADED {
             return Err(Error::NotLoaded(state));

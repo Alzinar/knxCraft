@@ -80,6 +80,9 @@ pub struct Segment {
     pub id: String,
     pub kind: SegmentKind,
     pub data: Vec<u8>,
+    /// Bits of `data` that a new device gets. The product says nothing about the
+    /// others.
+    pub defined: Vec<u8>,
     /// Bits that belong to settings, in the layout of `data`. Other bits are
     /// fixed data of the product, or tables that are not calculated here.
     pub settings: Vec<u8>,
@@ -485,16 +488,20 @@ fn segments(root: &Element) -> Result<Vec<Segment>, Error> {
         if size > 1 << 24 {
             return Err(invalid(element, "Size"));
         }
-        let mut data = match element.elements().find(|e| e.name == "Data") {
-            Some(data) => {
-                let text: String = data.text().split_whitespace().collect();
-                STANDARD
-                    .decode(text)
-                    .map_err(|_| Error::Xml("invalid segment data".into()))?
-            }
-            None => Vec::new(),
+        let content = |name: &str| -> Result<Option<Vec<u8>>, Error> {
+            let Some(content) = element.elements().find(|e| e.name == name) else {
+                return Ok(None);
+            };
+            let text: String = content.text().split_whitespace().collect();
+            let content = STANDARD.decode(text);
+            content
+                .map(Some)
+                .map_err(|_| Error::Xml("invalid segment data".into()))
         };
+        let mut data = content("Data")?.unwrap_or_default();
         data.resize(size, 0);
+        let mut defined = content("Mask")?.unwrap_or_else(|| vec![0xFF; size]);
+        defined.resize(size, 0);
         found.push(Segment {
             id: element
                 .attribute("Id")
@@ -505,6 +512,7 @@ fn segments(root: &Element) -> Result<Vec<Segment>, Error> {
             hidden: vec![0; size],
             hidden_settings: Vec::new(),
             data,
+            defined,
         });
     }
     Ok(found)

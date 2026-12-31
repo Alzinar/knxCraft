@@ -4,9 +4,10 @@
 //!
 //! The order of the telegrams comes from a recording of ETS 6.4.1. It differs
 //! from the other devices in what is loaded: ETS leaves out each table that stays
-//! the same, and if it knows the content, also each byte.
+//! the same, and if it knows the content, also each byte. A new device gets
+//! everything that the product defines.
 
-use knx_ip::{Access, Device, Tunnel, parse_address};
+use knx_ip::{Access, Device, Tunnel, USER_BLOCK, parse_address};
 use knx_project::{DeviceImage, HiddenSetting, Segment, SegmentKind};
 
 use crate::{
@@ -40,8 +41,12 @@ type Attributes = [(String, String)];
 pub struct SystemB {
     /// Manufacturers that the device may name.
     manufacturers: Vec<u16>,
-    /// What reserves the memory for the settings.
+    /// What reserves the memory for the settings, and what does it for a new
+    /// device, if that is known.
     reserve: [u8; 10],
+    reserve_new: Option<[u8; 10]>,
+    /// Load everything, whatever the device has now.
+    is_new: bool,
     /// What the product writes to the list of the parts of this memory.
     parts: Vec<(u8, Vec<u8>)>,
     /// Write all settings and tables, not only what the device has with another
@@ -92,7 +97,10 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
         return Err(unsupported(&segment.id));
     }
     let same_segment = other.segments.first().filter(|s| s.id == segment.id);
-    let areas = areas(segment, same_segment.unwrap_or(segment));
+    let same_segment = same_segment.unwrap_or(segment);
+    let masks = segment.settings.iter().zip(&same_segment.settings);
+    let is_covered = masks.map(|(a, b)| a | b != 0).collect();
+    let areas = areas(segment, is_covered, &segment.settings);
     if areas.is_empty() {
         return Err(unsupported("no settings in memory"));
     }
@@ -113,29 +121,53 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
         system_b: Some(SystemB {
             manufacturers: manufacturers.into_iter().flatten().collect(),
             reserve: steps.reserve,
+            reserve_new: steps.reserve_new,
+            is_new: false,
             parts: steps.parts,
             writes_all: true,
         }),
     })
 }
 
-/// Each run of bytes with settings, in this state or in the other one. The
-/// memory between them is large, and nothing in it changes.
-fn areas(segment: &Segment, other: &Segment) -> Vec<Area> {
-    let masks = segment.settings.iter().zip(&other.settings);
-    let mut has_settings: Vec<bool> = masks.map(|(a, b)| a | b != 0).collect();
-    has_settings.resize(segment.data.len(), false);
+/// Everything for a new device. The areas of the job are only what is worth
+/// reading again afterwards.
+pub fn for_new_device(image: &DeviceImage) -> Result<(Job, Vec<Area>), Error> {
+    let mut job = Job::with_links(image, image, true)?;
+    let system_b = job.system_b.as_mut();
+    let reserve = system_b.and_then(|system_b| {
+        system_b.is_new = true;
+        system_b.reserve = system_b.reserve_new?;
+        Some(())
+    });
+    let (Some(()), [segment]) = (reserve, &image.segments[..]) else {
+        return Err(Error::Unsupported(
+            "loading a new device with these load steps".to_owned(),
+        ));
+    };
+    let masks = segment.defined.iter().zip(&segment.settings);
+    let all: Vec<u8> = masks.map(|(a, b)| a | b).collect();
+    let is_covered = all.iter().map(|mask| *mask != 0).collect();
+    let tables = job.areas.iter().filter(|area| area.machine != APPLICATION);
+    let tables = tables.cloned();
+    let areas = tables.chain(areas(segment, is_covered, &all)).collect();
+    Ok((job, areas))
+}
+
+/// Each run of covered bytes, with those of `mask` to be written. The memory
+/// between them can be large.
+fn areas(segment: &Segment, mut is_covered: Vec<bool>, mask: &[u8]) -> Vec<Area> {
+    is_covered.resize(segment.data.len(), false);
     let mut found = Vec::new();
     let mut start = 0;
-    while start < has_settings.len() {
-        let length = has_settings[start..].iter().take_while(|is| **is).count();
+    while start < is_covered.len() {
+        let length = is_covered[start..].iter().take_while(|is| **is).count();
         let end = start + length;
         if length > 0 {
             let block = Block {
                 address: segment.kind.start() + start as u32,
                 data: segment.data[start..end].to_vec(),
             };
-            let is_written = segment.settings[start..end].iter().map(|mask| *mask != 0);
+            let is_written = mask[start..end].iter().map(|mask| *mask != 0);
             let inside = |setting: &&HiddenSetting| {
                 (start..end).contains(&(setting.bit_offset / 8)) && setting.bits > 0
             };
@@ -156,10 +188,11 @@ fn areas(segment: &Segment, other: &Segment) -> Vec<Area> {
     found
 }
 
-/// What the product adds to the steps of the system type when only settings and
-/// links change.
+/// What the product adds to the steps of the system type.
 struct Steps {
+    /// When only settings and links change, and for a new device.
     reserve: [u8; 10],
+    reserve_new: Option<[u8; 10]>,
     parts: Vec<(u8, Vec<u8>)>,
     checks: Vec<(u8, u8, Vec<u8>)>,
 }
@@ -168,6 +201,7 @@ struct Steps {
 fn steps(image: &DeviceImage, size: usize) -> Result<Steps, Error> {
     let mut place = "";
     let mut reserve = None;
+    let mut reserve_new = None;
     let mut parts = Vec::new();
     let mut checks = Vec::new();
     let mut is_written = false;
@@ -176,16 +210,16 @@ fn steps(image: &DeviceImage, size: usize) -> Result<Steps, Error> {
         let number = |name: &str| get(name).and_then(|v| v.parse::<u32>().ok());
         let byte = |name: &str| number(name).and_then(|n| u8::try_from(n).ok());
         // Without `AppliesTo`, it is for every kind of download.
-        if get("AppliesTo").is_some_and(|kinds| kinds.split(',').all(|kind| kind.trim() == "full"))
-        {
-            continue;
-        }
+        let applies = |kind: &str| {
+            get("AppliesTo").is_none_or(|kinds| kinds.split(',').any(|k| k.trim() == kind))
+        };
+        let is_for_both = applies("full") && applies("par");
         let is_known = match (place, name.as_str()) {
             (_, "LoadProcedure") => {
                 place = get("MergeId").unwrap_or("");
                 true
             }
-            ("1", "LdCtrlCompareProp") => {
+            ("1", "LdCtrlCompareProp") if is_for_both => {
                 let check = || {
                     let value = parse_hex(get("InlineData")?)?;
                     Some((byte("ObjIdx")?, byte("PropId")?, value))
@@ -194,16 +228,28 @@ fn steps(image: &DeviceImage, size: usize) -> Result<Steps, Error> {
                 check().is_some()
             }
             ("2", "LdCtrlRelSegment") => {
+                let mode = byte("Mode").filter(|mode| {
+                    // Anything else would erase the application.
+                    matches!((applies("par"), mode), (true, 0) | (false, 0 | 1))
+                });
+                let value = mode.zip(byte("Fill"));
+                let value = value.map(|(mode, fill)| reserving(size, mode, fill));
                 let is_right = byte("LsmIdx") == Some(APPLICATION)
                     && number("Size") == Some(size as u32)
-                    // Anything else would erase the application.
-                    && byte("Mode") == Some(0)
-                    && reserve.is_none();
-                reserve = byte("Fill").map(|fill| reserving(size, fill));
-                is_right && reserve.is_some()
+                    && value.is_some();
+                for (applies, reserve) in [
+                    (applies("par"), &mut reserve),
+                    (applies("full"), &mut reserve_new),
+                ] {
+                    if applies {
+                        *reserve = value;
+                    }
+                }
+                is_right
             }
             ("2", "LdCtrlWriteProp") => {
-                let is_right = byte("ObjIdx") == Some(APPLICATION)
+                let is_right = is_for_both
+                    && byte("ObjIdx") == Some(APPLICATION)
                     && byte("PropId") == Some(PID_MEMORY_CONTROL)
                     && matches!(number("Count"), None | Some(1));
                 let start = get("StartElement").map_or(Some(1), |_| byte("StartElement"));
@@ -219,7 +265,8 @@ fn steps(image: &DeviceImage, size: usize) -> Result<Steps, Error> {
                 is_right && part.is_some()
             }
             ("4", "LdCtrlWriteRelMem") => {
-                is_written = byte("ObjIdx") == Some(APPLICATION)
+                is_written = is_for_both
+                    && byte("ObjIdx") == Some(APPLICATION)
                     && number("Offset") == Some(0)
                     && number("Size") == Some(size as u32);
                 is_written
@@ -237,6 +284,7 @@ fn steps(image: &DeviceImage, size: usize) -> Result<Steps, Error> {
         .ok_or_else(|| Error::Unsupported("the memory for the settings".to_owned()))?;
     Ok(Steps {
         reserve,
+        reserve_new,
         parts,
         checks,
     })
@@ -247,10 +295,11 @@ fn text<'a>(attributes: &'a Attributes, name: &str) -> Option<&'a str> {
     found.map(|(_, value)| value.as_str())
 }
 
-/// The value that reserves so many bytes and keeps what is in them.
-fn reserving(size: usize, fill: u8) -> [u8; 10] {
+/// The value that reserves so many bytes. The mode 0 keeps what is in them, and 1
+/// fills them.
+fn reserving(size: usize, mode: u8, fill: u8) -> [u8; 10] {
     let [a, b, c, d] = (size as u32).to_be_bytes();
-    [LOAD_CONTROL, RELATIVE_SEGMENT, a, b, c, d, 0, fill, 0, 0]
+    [LOAD_CONTROL, RELATIVE_SEGMENT, a, b, c, d, mode, fill, 0, 0]
 }
 
 fn uses(job: &Job, machine: u8) -> bool {
@@ -281,11 +330,11 @@ impl SystemB {
             *state = found.first().copied().unwrap_or(UNLOADED);
         }
         let found = Found { states };
-        if found.state(APPLICATION) == LOADED {
+        if found.state(APPLICATION) == LOADED && !self.is_new {
             let version = device.read_property(APPLICATION, PID_PROGRAM_VERSION, 1)?;
             same("the application", &job.application, &version)?;
         }
-        if uses(job, APPLICATION) {
+        if uses(job, APPLICATION) && !self.is_new {
             // ETS would load it again too, which was not recorded.
             let state = device.read_property(SECOND_APPLICATION, PID_LOAD_CONTROL, 1);
             if state.is_ok_and(|state| state == [LOADED]) {
@@ -304,6 +353,33 @@ impl SystemB {
             same("the hardware", value, &found)?;
         }
         Ok(found)
+    }
+
+    /// The load state of the application in a device with the right hardware.
+    pub fn application_state(&self, job: &Job, device: &mut Device) -> Result<u8, Error> {
+        Ok(self.identify(job, device)?.state(APPLICATION))
+    }
+
+    /// Everything in a new device, whatever it has now.
+    pub fn write_new(
+        &self,
+        job: &Job,
+        tunnel: &mut Tunnel,
+        areas: &[Area],
+        started: &mut bool,
+        report: &mut dyn FnMut(Step),
+    ) -> Result<(), Error> {
+        let memory: Vec<_> = areas.iter().map(|area| area.block.clone()).collect();
+        self.write(job, tunnel, areas, &memory, started, report)
+    }
+
+    /// Like for any other job, the device has to have its application now.
+    pub fn read_new(&self, job: &Job, device: &mut Device) -> Result<Vec<Block>, Error> {
+        let loaded = Self {
+            is_new: false,
+            ..self.clone()
+        };
+        loaded.read(job, device)
     }
 
     pub fn read(&self, job: &Job, device: &mut Device) -> Result<Vec<Block>, Error> {
@@ -361,7 +437,10 @@ impl SystemB {
                         *is_written &= new != now;
                     }
                 }
-                blocks.append(&mut area.writes());
+                blocks.append(&mut match machine {
+                    APPLICATION => area.writes_of(USER_BLOCK),
+                    _ => area.writes(),
+                });
             }
             contents.push((machine, blocks));
         }
@@ -401,10 +480,17 @@ impl SystemB {
 
         let has = |machine: u8| machines.iter().any(|(m, _)| *m == machine);
         let before = match found.state(APPLICATION) {
-            LOADED if has(APPLICATION) => Some(pointer(device, APPLICATION)?),
+            LOADED if has(APPLICATION) && !self.is_new => Some(pointer(device, APPLICATION)?),
             _ => None,
         };
         *started = true;
+        if self.is_new {
+            // Most devices do not use it, and some may refuse this.
+            match load_event(device, SECOND_APPLICATION, UNLOAD, UNLOADED) {
+                Ok(()) | Err(Error::Bus(knx_ip::Error::DeviceRefused(_))) => {}
+                Err(error) => return Err(error),
+            }
+        }
         for (machine, _) in &machines {
             load_event(device, *machine, UNLOAD, UNLOADED)?;
         }
@@ -419,7 +505,7 @@ impl SystemB {
             }
             let own = areas.iter().filter(|area| area.machine == machine);
             let size = own.map(|area| area.used).sum();
-            load_control(device, machine, &reserving(size, 0), LOADING)?;
+            load_control(device, machine, &reserving(size, 0, 0), LOADING)?;
         }
         let mut is_verifying = false;
         for (machine, blocks) in &machines {

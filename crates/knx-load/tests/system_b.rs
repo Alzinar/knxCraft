@@ -64,7 +64,11 @@ fn changed(more: &[(&str, &str)]) -> ProjectFile {
                 r#"<RelativeSegment Id="{id}_AS-5004" Offset="0" Size="16" LoadStateMachine="4">"#
             ),
         ),
-        ("</AbsoluteSegment>".into(), "</RelativeSegment>".into()),
+        // The product says nothing about the bytes 6, 7, 14 and 15.
+        (
+            "</AbsoluteSegment>".into(),
+            "<Mask>////////AAD///////8AAA==</Mask></RelativeSegment>".into(),
+        ),
         (place("4000"), String::new()),
         (place("4201"), String::new()),
         (place("4400"), String::new()),
@@ -347,14 +351,64 @@ fn unknown_forms_are_refused() {
         true,
     );
     assert!(tables.unwrap_err().to_string().contains("group object 0"));
-    // How ETS loads a new device of this kind is not known yet.
-    let new = FullDownload::new(&open().device_image(BUTTON).unwrap());
+    // Without this, it is not known how to load a new device.
+    let changes = changed(&[(
+        r#"Mode="1" Fill="255" AppliesTo="full""#,
+        r#"Mode="0" Fill="255" AppliesTo="par""#,
+    )]);
+    let new = FullDownload::new(&changes.device_image(BUTTON).unwrap());
     assert!(matches!(new, Err(Error::Unsupported(_))));
 }
 
 fn linked_state(mut project: ProjectFile) -> knx_project::DeviceImage {
     project.set_parameter(BUTTON, "P-4_R-4", "1", "en").unwrap();
     project.device_image(BUTTON).unwrap()
+}
+
+#[test]
+fn loads_a_new_device_completely() {
+    let simulator = button();
+    {
+        let device = &mut lock(&simulator).device;
+        device.load_states = [UNLOADED; 5];
+        device.reserved = [0; 5];
+        device.properties.insert((4, 13), vec![0; 5]);
+    }
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let download = FullDownload::new(&linked().device_image(BUTTON).unwrap()).unwrap();
+    download.check(&mut tunnel).unwrap();
+    let already_sent = tunnel.recording().len();
+    download.program(&mut tunnel).unwrap();
+    let sent = written(&tunnel.recording()[already_sent..]);
+    let start = [
+        event(5, "04"),
+        event(4, "04"),
+        event(3, "04"),
+        event(2, "04"),
+        event(1, "04"),
+    ];
+    assert_eq!(sent[..5], start);
+    assert_eq!(
+        sent[5..7],
+        [event(4, "01"), control(4, "03 0B 00 00 00 10 01 FF 00 00")]
+    );
+    {
+        let device = &lock(&simulator).device;
+        let mut expected = LOADED_MEMORY;
+        expected[4..8].copy_from_slice(&[1, 77, 0xFF, 0xFF]);
+        expected[14..].fill(0xFF);
+        assert_eq!(device.memory[SETTINGS..][..16], expected);
+        assert_eq!(device.memory[0x4000..0x4006], [0, 2, 0x0A, 3, 0x0A, 4]);
+        assert_eq!(device.load_states[..4], [LOADED; 4]);
+        assert_eq!(device.properties[&(4, 13)], [0x00, 0xFA, 0xAF, 0x02, 0x01]);
+    }
+    // It has exactly this content now, but not that of another project.
+    download.check(&mut tunnel).unwrap();
+    let other = FullDownload::new(&open().device_image(BUTTON).unwrap()).unwrap();
+    assert!(matches!(
+        other.check(&mut tunnel),
+        Err(Error::AlreadyLoaded)
+    ));
 }
 
 /// Loses the connection after so many datagrams, and repeats the job with a new
