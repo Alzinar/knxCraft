@@ -3,6 +3,7 @@
 //! Standard output only carries messages of the protocol.
 
 mod commission;
+mod comparison;
 mod devices;
 mod groups;
 mod locations;

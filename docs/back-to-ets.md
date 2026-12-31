@@ -40,7 +40,8 @@ the settings page, are not encrypted.
 **To export only what you have changed**, open your project in KnxCraft and choose
 **View > Compare projects**. Choose the original file as project 2. Then choose **Export groups for
 ETS > New and changed ones from project 1**. The window also shows the groups that you have
-deleted: they are missing in project 1.
+deleted: they are missing in project 1. An AI assistant can do the same with
+`export_comparison` of the [MCP server](mcp-server.md#comparing-projects).
 
 **To export all group addresses**, run this command in the source code folder. It
 needs [Rust](https://www.rust-lang.org/tools/install).

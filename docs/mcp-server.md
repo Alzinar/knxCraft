@@ -31,6 +31,8 @@ It supports the protocol version 2026-07-28 and the older ones with `initialize`
 | `delete_group_address` | Deletes a group address without links, or an empty group | the project in memory |
 | `link_group_object` | Links a group object to a group address, or makes it the sending one | the project in memory |
 | `unlink_group_object` | Removes a link | the project in memory |
+| `compare_projects` | Lists what differs between two projects, or what was edited since a project was opened | nothing |
+| `export_comparison` | Writes the comparison as an HTML report, or the new and changed groups for ETS | a new file |
 | `save_project` | Saves the project as a new file | a new file |
 | `plan_programming` | Reads the device and shows which bytes would change | nothing |
 | `program_device` | Carries out a plan and reads the memory again | **the real device** |
@@ -59,6 +61,16 @@ The app does the same, with two exceptions, because hidden settings may depend o
 - If the project was changed before it was opened, nothing is kept.
 
 To undo a change, set the old values and program again, or program the device from ETS.
+
+## Comparing projects
+
+`compare_projects` compares like **View > Compare projects** in the app. Open both files with
+`open_project` first. With one project only, it compares the project with the file as it was
+opened, which shows all edits, for example before you save. Long results come in parts.
+
+`export_comparison` writes what the app exports. The report can contain passwords and PINs that
+are set in devices. The groups are for **Import group addresses** in ETS; see
+[Switching back to ETS](back-to-ets.md#the-way-back).
 
 ## Recording the bus
 
