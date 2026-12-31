@@ -115,9 +115,9 @@ connection, unless the user agrees to `skip_identity_check`.
   with the load steps that KnxCraft knows. The order of the telegrams was compared with a
   recording of ETS 6.4.1 for one push button: it is the same.
 - Changed links, and settings that show or hide group objects, are programmed too. In six
-  recordings of ETS 6.4.1 with one push button, KnxCraft sends the same telegrams. One
-  real push button was programmed this way, and it works. Other products, and an interrupted
-  download of links to a real device, have not been tried. For one product with modules
+  recordings of ETS 6.4.1 with one push button, KnxCraft sends the same telegrams.
+  [Supported devices](supported-devices.md) lists the products that were programmed this way
+  for real. An interrupted download of links to a real device has not been tried. For one product with modules
   (MDT BE-GT2Tx.02), the telegrams of a full download and of two changes of links are the same
   as in a recording too. It is refused if the numbers of the group objects in modules are not
   fixed, for objects that read their value after a start or have system priority, and if a

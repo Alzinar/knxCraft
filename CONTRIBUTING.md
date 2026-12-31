@@ -182,6 +182,7 @@ object is visible only if the delay is enabled. It is not a complete product fil
 6. **Compare the network traffic.** Record what ETS sends to a simulated device and
    compare it with the telegrams of KnxCraft; see
    [Recording what ETS sends](docs/mcp-server.md#recording-what-ets-sends).
+7. **Write down what was tested** in [Supported devices](docs/supported-devices.md).
 
 ## 5. Path B: develop your own device
 
