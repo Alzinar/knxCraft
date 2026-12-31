@@ -151,6 +151,23 @@ fn changes_the_language() {
 }
 
 #[test]
+fn shows_the_version() {
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    for (language, menu, about) in [
+        (Language::German, "Hilfe", "Über KnxCraft"),
+        (Language::English, "Help", "About KnxCraft"),
+    ] {
+        let mut app = start(language);
+        click(&mut app, menu);
+        click(&mut app, about);
+        assert_eq!(count(&app, about), 1);
+        assert_eq!(count(&app, &version), 1);
+        click(&mut app, "OK");
+        assert_eq!(count(&app, &version), 0);
+    }
+}
+
+#[test]
 fn saves_without_losing_changes_of_others() {
     let file = demo("save", false);
     let copy = demo("copy", false);

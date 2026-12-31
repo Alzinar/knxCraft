@@ -5,7 +5,7 @@
   <!-- Never change the UpgradeCode: with it, Windows finds the installed version and replaces it. -->
   <Package Name="KnxCraft" Manufacturer="KnxCraft" Version="$(Version)" Language="0"
            UpgradeCode="d1f3be4b-dc41-45c5-aef7-f6a9f1a60a75" Scope="perMachine">
-    <!-- Windows ignores the fourth part of the version, which is the build number. -->
+    <!-- Builds for pull requests can have the same version. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of KnxCraft is already installed. / Eine neuere Version von KnxCraft ist bereits installiert." />
     <MediaTemplate EmbedCab="yes" />

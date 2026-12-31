@@ -176,6 +176,7 @@ pub enum Command {
     Undo,
     Redo,
     Language(Language),
+    About,
     /// Something new near the selection.
     New(NewKind, Selection),
     /// A device in a part of a building, by ID, or without a room.
@@ -592,6 +593,11 @@ impl App {
                 self.leave_project(ctx, frame, &command);
             }
             Command::Language(language) => self.change_language(ctx, language),
+            // On macOS, the menu bar shows the panel of the system instead.
+            Command::About => {
+                let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+                self.message(t.about, version);
+            }
             Command::Undo => self.go(ctx, true),
             Command::Redo => self.go(ctx, false),
             Command::Save => self.save(),
@@ -943,6 +949,9 @@ impl App {
                         ui.close();
                     }
                 }
+            });
+            ui.menu_button(t.help, |ui| {
+                menu_entry(ui, t.about, None, true, Command::About, command);
             });
         });
     }
