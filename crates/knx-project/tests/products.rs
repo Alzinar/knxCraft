@@ -218,3 +218,61 @@ fn starts_with_an_empty_project() {
 
     assert!(ProjectFile::new("\u{1}", style).is_err());
 }
+
+#[test]
+fn adds_locations() {
+    let mut project = ProjectFile::new("Haus", GroupAddressStyle::ThreeLevel).unwrap();
+    let house = project.buildings()[0].id.clone();
+    let before = project.clone();
+    let floor = project.add_location(Some(&house), "Floor", "EG").unwrap();
+    let room = project.add_location(Some(&floor), "Room", "Küche").unwrap();
+    project.add_location(Some(&floor), "Room", "Bad").unwrap();
+    project.add_location(None, "Building", "Garage").unwrap();
+    let file = product_file();
+    let product = &products(&file)[0];
+    project.import_product(&file, product).unwrap();
+    let device = project.add_device("1.1.1", product, "").unwrap();
+    project.place_device(&device, &room).unwrap();
+    // Rooms come before devices, also if the device was there first.
+    let board = project.add_location(Some(&room), "DistributionBoard", "UV");
+    let board = board.unwrap();
+
+    let result = project.add_location(Some(&room), "Building", "");
+    assert!(matches!(result, Err(Error::WrongLocation(_))));
+    let result = project.add_location(None, "Room", "");
+    assert!(matches!(result, Err(Error::WrongLocation(_))));
+    let result = project.add_location(Some("P-1-0_BP-99"), "Room", "");
+    assert!(matches!(result, Err(Error::NotFound(_))));
+
+    let project = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+    let buildings = project.buildings();
+    let names: Vec<_> = buildings.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Haus", "Garage"]);
+    let rooms = &buildings[0].places[0].places;
+    let names: Vec<_> = rooms.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Küche", "Bad"]);
+    assert_eq!(rooms[0].devices, [device]);
+    assert_eq!(rooms[0].places[0].id, board);
+
+    // An ID is not given out again after going back.
+    let mut undone = project.clone();
+    undone.go(&project.step_to(&before)).unwrap();
+    assert_eq!(undone.buildings().len(), 1);
+    assert!(undone.buildings()[0].places.is_empty());
+}
+
+#[test]
+fn adds_the_first_building() {
+    let xml = DEVICES;
+    let start = xml.find("<Locations>").unwrap();
+    let end = xml.find("</Locations>").unwrap() + "</Locations>".len();
+    let without = format!("{}{}", &xml[..start], &xml[end..]);
+    let mut project = project(&without);
+    assert!(project.buildings().is_empty());
+    let id = project.add_location(None, "Building", "Haus").unwrap();
+    assert_eq!(project.buildings()[0].id, id);
+    let xml = project.groups().to_xml();
+    let position = |text: &str| xml.find(text).unwrap();
+    assert!(position("</Topology>") < position("<Locations>"));
+    assert!(position("</Locations>") < position("<GroupAddresses>"));
+}

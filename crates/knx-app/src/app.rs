@@ -17,12 +17,14 @@ use egui::{
     CentralPanel, Context, Frame, Id, Key, KeyboardShortcut, Label, Margin, MenuBar, Modal,
     Modifiers, Panel, ScrollArea, Sense, TextEdit, Ui, ViewportCommand, vec2,
 };
-use knx_project::{Error, GroupAddressStyle, Product, ProductFile, ProjectFile};
+use knx_project::{
+    Error, GroupAddressStyle, Place, PlaceKind, Product, ProductFile, ProjectFile, location_types,
+};
 
 use crate::drag::Drop;
 use crate::edit::{Change, Edit, Edited, NewKind, Version, go};
 use crate::editor::{Editor, Output, new_entries};
-use crate::forms::{Answer, DeviceForm, NewForm, Picker, ProjectForm};
+use crate::forms::{Answer, DeviceForm, LocationForm, NewForm, Picker, ProjectForm};
 use crate::icons::{Icon, paint_choice, paint_icon};
 use crate::model::{Model, Selection, fingerprint};
 use crate::program::{self, Connection, Finder, ProgramForm, Progress, Status};
@@ -141,6 +143,7 @@ enum Dialog {
     },
     NewProject(ProjectForm),
     New(NewForm),
+    NewLocation(LocationForm),
     NewDevice(Box<DeviceForm>),
     Picker(Picker),
     /// Asks whether the links may be deleted.
@@ -177,6 +180,8 @@ pub enum Command {
     New(NewKind, Selection),
     /// A device in a part of a building, by ID, or without a room.
     AddDevice(Option<String>),
+    /// A part of a building in another one, by ID, or a building.
+    AddLocation(Option<String>),
     /// A group address, or a main or middle group.
     Delete(Selection),
     LinkGroup(String),
@@ -401,7 +406,10 @@ impl App {
                 });
             }
             Ok(edited) => {
-                if matches!(self.dialog, Some(Dialog::New(_) | Dialog::NewDevice(_))) {
+                if matches!(
+                    self.dialog,
+                    Some(Dialog::New(_) | Dialog::NewLocation(_) | Dialog::NewDevice(_))
+                ) {
                     self.dialog = None;
                 }
                 self.accept(*edited);
@@ -413,6 +421,7 @@ impl App {
                 let error = t.error(&error, self.style());
                 match &mut self.dialog {
                     Some(Dialog::New(form)) => form.error = Some(error),
+                    Some(Dialog::NewLocation(form)) => form.error = Some(error),
                     Some(Dialog::NewDevice(form)) => form.error = Some(error),
                     _ => self.message(t.not_changed, error),
                 }
@@ -510,17 +519,20 @@ impl App {
         self.command = Some(command);
     }
 
+    fn place_name(&self, place: Option<&Place>) -> String {
+        match place {
+            Some(place) if place.name.is_empty() => self.language.texts().place(&place.kind),
+            Some(place) => place.name.clone(),
+            None => String::new(),
+        }
+    }
+
     /// Shows the dialog for a new device. The products follow.
     fn ask_for_device(&mut self, ctx: &Context, place: Option<String>) {
         let Some(open) = &self.open else { return };
-        let name = place.as_ref().and_then(|id| open.model.place(id));
-        let t = self.language.texts();
-        let name = name.map(|place| match place.name.as_str() {
-            "" => t.place(&place.kind),
-            name => name.to_owned(),
-        });
+        let name = self.place_name(place.as_ref().and_then(|id| open.model.place(id)));
         let address = open.file.free_address(place.as_deref());
-        let form = DeviceForm::new(place, name.unwrap_or_default(), address.unwrap_or_default());
+        let form = DeviceForm::new(place, name, address.unwrap_or_default());
         self.dialog = Some(Dialog::NewDevice(Box::new(form)));
         let (file, language) = (Arc::clone(&open.file), self.language.code());
         self.run(ctx, Busy::ReadingProducts, move || Done::Products {
@@ -620,6 +632,14 @@ impl App {
                 }
             }
             Command::AddDevice(place) => self.ask_for_device(ctx, place),
+            Command::AddLocation(parent) => {
+                if let Some(open) = &self.open {
+                    let place = parent.and_then(|id| open.model.place(&id));
+                    let kind = place.map(|place| (place.id.clone(), space_type(place)));
+                    let form = LocationForm::new(kind, self.place_name(place));
+                    self.dialog = form.map(Dialog::NewLocation);
+                }
+            }
             Command::Delete(Selection::Group(id)) => self.edit(ctx, Edit::DeleteGroup(id)),
             Command::Delete(Selection::Range(id)) => self.edit(ctx, Edit::DeleteRange(id)),
             Command::Delete(_) => {}
@@ -949,6 +969,8 @@ impl App {
         });
         ui.add_space(4.0);
         let is_running = self.running.is_some();
+        let model = self.open.as_ref().map(|open| Arc::clone(&open.model));
+        let buildings = model.filter(|_| self.view == DeviceView::Buildings);
         let (tree, devices, salt) = match (&mut self.open, self.view) {
             (Some(open), DeviceView::Buildings) => {
                 let tree = Some((&mut open.buildings, &open.selection));
@@ -960,12 +982,11 @@ impl App {
             }
             (None, _) => (None, None, "empty"),
         };
-        let has_buildings = tree.is_some() && self.view == DeviceView::Buildings;
         let mut actions = TreeActions {
             t,
             model: None,
             devices,
-            has_buildings,
+            buildings: buildings.as_deref(),
             is_running,
             command,
             drop: None,
@@ -995,7 +1016,7 @@ impl App {
             t,
             model: model.as_deref(),
             devices: None,
-            has_buildings: false,
+            buildings: None,
             is_running,
             command,
             drop: Some(drop),
@@ -1110,6 +1131,7 @@ impl App {
                     None => {}
                 },
                 Dialog::New(form) => answer = form.show(ui, t),
+                Dialog::NewLocation(form) => answer = form.show(ui, t),
                 Dialog::NewDevice(form) => {
                     ui.set_width(560.0);
                     answer = form.show(ui, t, is_busy);
@@ -1504,8 +1526,8 @@ struct TreeActions<'a> {
     model: Option<&'a Model>,
     /// To find those that are new.
     devices: Option<&'a Devices>,
-    /// Devices can be added to the rooms.
-    has_buildings: bool,
+    /// Only if locations and devices can be added.
+    buildings: Option<&'a Model>,
     is_running: bool,
     command: &'a mut Option<Command>,
     drop: Option<&'a mut Drop>,
@@ -1544,15 +1566,24 @@ impl TreeActions<'_> {
         entries
     }
 
-    /// Adds a device to a room, or to the project without a room.
-    fn device_entry(&self, node: Option<&Node>) -> Option<(String, Command)> {
+    /// Adds a location or a device to a room, or to the project itself.
+    fn building_entries(&self, node: Option<&Node>) -> Vec<(String, Command)> {
+        let Some(model) = self.buildings else {
+            return Vec::new();
+        };
         let place = match node.map(|node| &node.target) {
             None => None,
-            Some(Some(Selection::Place(id))) => Some(id.clone()),
-            Some(_) => return None,
+            Some(Some(Selection::Place(id))) => model.place(id),
+            Some(_) => return Vec::new(),
         };
-        let entry = (format!("{}…", self.t.new_device), Command::AddDevice(place));
-        self.has_buildings.then_some(entry)
+        let id = place.map(|place| place.id.clone());
+        let mut entries = Vec::new();
+        if !location_types(place.map(space_type)).is_empty() {
+            let command = Command::AddLocation(id.clone());
+            entries.push((format!("{}…", self.t.new_location), command));
+        }
+        entries.push((format!("{}…", self.t.new_device), Command::AddDevice(id)));
+        entries
     }
 
     /// Programs the device of a row, or all devices below it that need it.
@@ -1576,26 +1607,34 @@ impl TreeActions<'_> {
     }
 }
 
+/// The type of a part of a building. Empty for a part of the topology.
+fn space_type(place: &Place) -> &str {
+    match &place.kind {
+        PlaceKind::Space(kind) => kind,
+        PlaceKind::Area | PlaceKind::Line => "",
+    }
+}
+
 impl Actions for TreeActions<'_> {
     fn has_menu(&self, node: Option<&Node>) -> bool {
         let target = node.and_then(|node| node.target.as_ref());
         self.program_entry(node).is_some()
-            || self.device_entry(node).is_some()
+            || !self.building_entries(node).is_empty()
             || !self.group_entries(target).is_empty()
     }
 
     fn show_menu(&mut self, ui: &mut Ui, node: Option<&Node>) {
         let target = node.and_then(|node| node.target.as_ref());
         let (program, groups) = (self.program_entry(node), self.group_entries(target));
-        let device = self.device_entry(node);
-        let has_both = program.is_some() && (device.is_some() || !groups.is_empty());
+        let building = self.building_entries(node);
+        let has_both = program.is_some() && (!building.is_empty() || !groups.is_empty());
         if let Some((name, entry, is_enabled)) = program {
             menu_entry(ui, &name, None, is_enabled, entry, self.command);
         }
         if has_both {
             ui.separator();
         }
-        if let Some((name, entry)) = device {
+        for (name, entry) in building {
             menu_entry(ui, &name, None, true, entry, self.command);
         }
         for (name, entry, is_enabled) in groups {

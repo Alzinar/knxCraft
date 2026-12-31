@@ -61,10 +61,11 @@ pub struct GroupAddresses {
     style: GroupAddressStyle,
     installation_id: String,
     last_used_puid: u32,
-    /// Highest numbers given to new ranges, addresses and devices since opening.
+    /// Highest numbers given to new elements since opening.
     last_range: u32,
     last_group: u32,
     last_device: u32,
+    last_space: u32,
 }
 
 impl GroupAddresses {
@@ -100,6 +101,7 @@ impl GroupAddresses {
             last_range: 0,
             last_group: 0,
             last_device: 0,
+            last_space: 0,
         };
         this.ranges()?;
         Ok(this)
@@ -116,6 +118,7 @@ impl GroupAddresses {
         new.last_range = self.last_range;
         new.last_group = self.last_group;
         new.last_device = self.last_device;
+        new.last_space = self.last_space;
         *self = new;
         Ok(())
     }
@@ -494,6 +497,7 @@ impl GroupAddresses {
         match kind {
             "GR" => &mut self.last_range,
             "DI" => &mut self.last_device,
+            "BP" => &mut self.last_space,
             _ => &mut self.last_group,
         }
     }

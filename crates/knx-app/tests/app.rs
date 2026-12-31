@@ -689,3 +689,48 @@ fn creates_a_project() {
     press(&mut app, Modifiers::COMMAND, Key::N);
     assert_eq!(count(&app, "New project"), 1);
 }
+
+#[test]
+fn adds_locations() {
+    let file = demo("locations", false);
+    let mut app = start(Language::English);
+    open(&mut app, &file);
+    wait_until_idle(&mut app);
+    right_click(&mut app, "Erdgeschoss");
+    click(&mut app, "Add location…");
+    assert_eq!(count(&app, "Location: Erdgeschoss"), 1);
+    fill(&mut app, "Name", "Pantry");
+    click(&mut app, "Add");
+    wait_until_idle(&mut app);
+    assert_eq!(count(&app, "Location: Erdgeschoss"), 0);
+    assert!(count(&app, "Pantry") > 0);
+
+    // The type can be chosen.
+    right_click(&mut app, "Küche");
+    click(&mut app, "Add location…");
+    fill(&mut app, "Name", "Fuse box");
+    app.key_press(Key::Enter);
+    app.run_ok();
+    wait_until_idle(&mut app);
+    // Nothing fits into a distribution board, except for devices.
+    app.query_all_by_role_and_label(Role::TreeItem, "Fuse box")
+        .next()
+        .unwrap()
+        .click_secondary();
+    app.run_ok();
+    assert_eq!(count(&app, "Add location…"), 0);
+    click(&mut app, "Add device…");
+    wait_until_idle(&mut app);
+    click(&mut app, "Cancel");
+
+    press(&mut app, Modifiers::COMMAND, Key::Z);
+    wait_until_idle(&mut app);
+    assert_eq!(count(&app, "Fuse box"), 0);
+    let project = saved(&mut app, "locations-saved");
+    let floor = &project.buildings()[0].places[0];
+    let pantry = floor.places.iter().find(|p| p.name == "Pantry").unwrap();
+    assert_eq!(
+        pantry.kind,
+        knx_project::PlaceKind::Space("Room".to_owned())
+    );
+}

@@ -45,7 +45,7 @@ pub use parameters::{Effects, ParameterEdit};
 pub use products::Product;
 pub use program::Parameter;
 pub use properties::Property;
-pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind};
+pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind, location_types};
 pub use tables::Tables;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +79,8 @@ pub enum Error {
     /// XML cannot store this name.
     InvalidName(String),
     NotFound(String),
+    /// This type of location cannot be added there.
+    WrongLocation(String),
     AddressInUse(u16),
     /// The range overlaps the existing range with this ID.
     RangeOverlaps(String),
@@ -149,6 +151,9 @@ impl fmt::Display for Error {
             Self::InvalidDatapointType(text) => write!(f, "invalid datapoint type: {text}"),
             Self::InvalidRange { start, end } => write!(f, "invalid range: {start} to {end}"),
             Self::InvalidName(name) => write!(f, "invalid name: {name:?}"),
+            Self::WrongLocation(kind) => {
+                write!(f, "a location of type {kind} cannot be added here")
+            }
             Self::NotFound(id) => write!(f, "not found: {id}"),
             Self::AddressInUse(raw) => write!(f, "group address already exists: {raw}"),
             Self::RangeOverlaps(id) => write!(f, "the range overlaps {id}"),

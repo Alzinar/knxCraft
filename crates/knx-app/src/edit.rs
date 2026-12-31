@@ -40,6 +40,13 @@ pub enum Edit {
         datapoint_type: String,
     },
     AddDevice(Box<NewDevice>),
+    AddLocation {
+        /// ID of the location around it, if there is one.
+        parent: Option<String>,
+        /// As ETS stores it, for example `Room`.
+        kind: &'static str,
+        name: String,
+    },
     DeleteGroup(String),
     DeleteRange(String),
     Link(LinkId),
@@ -182,6 +189,10 @@ impl Edit {
                 }
                 select = Some(Selection::Device(id.clone()));
                 devices.push(id);
+            }
+            Self::AddLocation { parent, kind, name } => {
+                let id = file.add_location(parent.as_deref(), kind, name.trim())?;
+                select = Some(Selection::Place(id));
             }
             Self::DeleteGroup(id) => {
                 for usage in model.uses(id) {

@@ -81,6 +81,8 @@ texts! {
     new_main_group: "Neue Hauptgruppe", "New main group";
     new_middle_group: "Neue Mittelgruppe", "New middle group";
     new_group: "Neue Gruppenadresse", "New group address";
+    new_location: "Ort hinzufügen", "Add location";
+    location_type: "Art", "Type";
     new_device: "Gerät hinzufügen", "Add device";
     in_project: "Im Projekt vorhanden", "In the project";
     open_products: "Produktdatei laden…", "Load product file…";

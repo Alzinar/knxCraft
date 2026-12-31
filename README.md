@@ -15,6 +15,9 @@ group address removes links and sets the address that an object sends to. You ca
 devices, buildings, rooms, lines and group addresses. If a change deletes links, the app asks first. All edits can be undone. ETS does not
 import a project that was changed outside of ETS, so keep the original file.
 
+To add a floor, a room or another location, right-click the place in the building view where it
+belongs and choose **Add location…**. An empty part of the view adds a building.
+
 To add a device, right-click a room or another part of a building and choose **Add device…**.
 Take one of the products that the project has already, or load the product file (`.knxprod`) of
 the manufacturer. The app copies the data of the chosen product into the project.

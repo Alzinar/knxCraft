@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use eframe::egui;
-use egui::{Button, Grid, Key, ScrollArea, TextEdit, Ui};
-use knx_project::{GroupAddressStyle, Product, ProductFile};
+use egui::{Button, ComboBox, Grid, Key, ScrollArea, TextEdit, Ui};
+use knx_project::{GroupAddressStyle, PlaceKind, Product, ProductFile, location_types};
 
 use crate::edit::{Edit, LinkId, NewDevice, NewKind};
 use crate::model::{Model, Selection, device_label, join, version_text};
@@ -88,6 +88,92 @@ impl NewForm {
                     address: self.address.clone(),
                     name: self.name.clone(),
                     datapoint_type: self.datapoint_type.clone(),
+                }));
+            }
+            if ui.button(t.cancel).clicked() {
+                answer = Some(Answer::Cancel);
+            }
+        });
+        answer
+    }
+}
+
+/// Asks for the type and the name of a new part of a building.
+pub struct LocationForm {
+    parent: Option<String>,
+    /// Name of the location around it. Empty if there is none.
+    place: String,
+    kinds: &'static [&'static str],
+    kind: &'static str,
+    name: String,
+    pub error: Option<String>,
+    has_focus: bool,
+}
+
+impl LocationForm {
+    /// `parent` is the location around it, with its ID and type. `None` if
+    /// nothing can be added there.
+    pub fn new(parent: Option<(String, &str)>, place: String) -> Option<Self> {
+        let kinds = location_types(parent.as_ref().map(|(_, kind)| *kind));
+        Some(Self {
+            parent: parent.map(|(id, _)| id),
+            place,
+            kinds,
+            kind: kinds.first()?,
+            name: String::new(),
+            error: None,
+            has_focus: false,
+        })
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, t: &Texts) -> Option<Answer> {
+        ui.heading(t.new_location);
+        if !self.place.is_empty() {
+            ui.weak(format!("{}: {}", t.location, self.place));
+        }
+        ui.add_space(6.0);
+        let mut enter = false;
+        let text = |kind: &str| t.place(&PlaceKind::Space(kind.to_owned()));
+        Grid::new("location")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                let label = ui.label(t.location_type);
+                ComboBox::from_id_salt("location type")
+                    .width(260.0)
+                    .selected_text(text(self.kind))
+                    .show_ui(ui, |ui| {
+                        for kind in self.kinds {
+                            ui.selectable_value(&mut self.kind, *kind, text(kind));
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+                ui.end_row();
+                let label = ui.label(t.name);
+                let field = TextEdit::singleline(&mut self.name).desired_width(260.0);
+                let field = ui.add(field).labelled_by(label.id);
+                if !self.has_focus {
+                    field.request_focus();
+                    self.has_focus = true;
+                }
+                enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.end_row();
+            });
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.add_space(10.0);
+        let mut answer = None;
+        ui.horizontal(|ui| {
+            let is_filled = !self.name.trim().is_empty();
+            let add = crate::style::main_button(ui, t.add);
+            let add = ui.add_enabled(is_filled, add).clicked();
+            if is_filled && (add || enter) {
+                answer = Some(Answer::Run(Edit::AddLocation {
+                    parent: self.parent.clone(),
+                    kind: self.kind,
+                    name: self.name.clone(),
                 }));
             }
             if ui.button(t.cancel).clicked() {
