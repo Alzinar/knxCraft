@@ -2,6 +2,8 @@
 //! the telegrams comes from a recording of ETS 6.4.1 with another product,
 //! which is not part of this repository.
 
+// Not every test uses all of it.
+#[allow(dead_code)]
 mod common;
 
 use std::thread;
@@ -139,7 +141,7 @@ fn programs_like_ets() {
     let before = job.read(&mut tunnel).unwrap();
     assert_eq!(before[0].data, LOADED_MEMORY);
     let change = Change {
-        address: START as u16 + 3,
+        address: START as u32 + 3,
         before: 0x09,
         after: 0x29,
     };
@@ -379,6 +381,20 @@ fn the_priority_is_in_the_lowest_bits() {
 }
 
 #[test]
+fn the_table_does_not_say_what_reads_its_value_after_a_start() {
+    let tables = |archive: Vec<u8>| {
+        let project = ProjectFile::from_bytes(archive).unwrap();
+        project.device_image(BUTTON).unwrap().tables
+    };
+    let flag = r#"TransmitFlag="Enabled""#;
+    let with_flag = format!(r#"{flag} ReadOnInitFlag="Enabled""#);
+    assert_eq!(
+        tables(archive_with_program(flag, &with_flag)).unwrap(),
+        tables(archive_with_program(flag, flag)).unwrap()
+    );
+}
+
+#[test]
 fn unknown_forms_of_objects_are_refused() {
     let refuse = |from: &str, to: &str, reason: &str| {
         let project = ProjectFile::from_bytes(archive_with_program(from, to)).unwrap();
@@ -388,7 +404,6 @@ fn unknown_forms_of_objects_are_refused() {
     };
     let flag = r#"TransmitFlag="Enabled""#;
     refuse(flag, r#"Priority="System""#, "priority");
-    refuse(flag, r#"ReadOnInitFlag="Enabled""#, "after a start");
     refuse(
         r#"ObjectSize="1 Bit" CommunicationFlag="Enabled" TransmitFlag"#,
         r#"ObjectSize="5 Bytes" TransmitFlag"#,
@@ -445,7 +460,7 @@ fn keeps_hidden_settings_of_the_device() {
     assert_eq!(old_job.unexpected(&before), []);
     let kept = job.kept(&before);
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].address, hidden as u16);
+    assert_eq!(kept[0].address, hidden as u32);
     assert_eq!((kept[0].device, kept[0].project), (7, 5));
     assert_eq!(kept[0].settings, ["P-5"]);
     assert_eq!(job.changes(&before).len(), 1);
@@ -466,17 +481,17 @@ fn keeps_hidden_settings_of_the_device() {
     let before = job.read(&mut tunnel).unwrap();
     assert!(job.kept(&before).is_empty());
     let unexpected = old_job.unexpected(&before);
-    assert!(unexpected.iter().all(|c| c.address != hidden as u16));
+    assert!(unexpected.iter().all(|c| c.address != hidden as u32));
     let written = |job: &Job| {
         let changes = job.changes(&before);
-        let change = changes.iter().find(|c| c.address == hidden as u16);
+        let change = changes.iter().find(|c| c.address == hidden as u32);
         change.map(|change| change.after)
     };
     assert_eq!(written(&job), Some(77));
     let (job, old_job) = both_jobs(&shown, &open());
     assert_eq!(written(&job), Some(5));
     let unexpected = old_job.unexpected(&before);
-    assert!(unexpected.iter().any(|c| c.address == hidden as u16));
+    assert!(unexpected.iter().any(|c| c.address == hidden as u32));
 }
 
 #[test]
@@ -490,7 +505,7 @@ fn keeps_settings_that_are_never_shown_unless_they_are_calculated_anew() {
     let mut memory = LOADED_MEMORY.to_vec();
     memory[3] = 0x19;
     let memory = [Block {
-        address: START as u16,
+        address: START as u32,
         data: memory,
     }];
 
@@ -520,7 +535,7 @@ fn refuses_unexpected_memory() {
     let before = job.read(&mut tunnel).unwrap();
     // Somebody else programs the device in the meantime.
     lock(&simulator).device.memory[START + 1] = 9;
-    let changed = START as u16 + 1;
+    let changed = START as u32 + 1;
     assert!(matches!(
         job.program(&mut tunnel, &before, &mut false),
         Err(Error::MemoryChanged(address)) if address == changed
@@ -657,4 +672,28 @@ fn a_repeated_job_still_refuses_other_content() {
     lock(&simulator).device.memory[START + 1] = 9;
     let result = job.program(&mut tunnel, &before, &mut true);
     assert!(matches!(result, Err(Error::MemoryChanged(_))), "{result:?}");
+}
+
+#[test]
+fn compares_the_hardware_with_a_setting_of_the_product() {
+    let id = "M-00FA_A-AF02-01-0000";
+    let add = |property: u8| {
+        let parameter = format!(
+            r#"<Parameters><Parameter Id="{id}_P-9" Name="Hardware" Text="" ParameterType="{id}_PT-Byte" Value="7"><Property ObjectIndex="0" PropertyId="{property}" /></Parameter>"#
+        );
+        let step =
+            r#"<LdCtrlCompareProp ObjIdx="0" PropId="78" InlineData="000000000A0100000000" />"#;
+        let changes = [("<Parameters>", parameter.as_str()), (step, "")];
+        let project = ProjectFile::from_bytes(archive_with_changes(&changes)).unwrap();
+        Job::new(&project.device_image(BUTTON).unwrap())
+    };
+    let simulator = button();
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let result = add(78).unwrap().read(&mut tunnel);
+    assert!(
+        matches!(result, Err(Error::WrongDevice { .. })),
+        "{result:?}"
+    );
+    // How ETS writes other settings outside the memory is not known.
+    assert!(matches!(add(79), Err(Error::Unsupported(_))));
 }

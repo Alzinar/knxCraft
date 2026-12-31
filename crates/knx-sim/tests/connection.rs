@@ -5,7 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Error, Identity, SecureUser, Tunnel, crypto};
-use knx_sim::{LOADED, LOADING, Passwords, Shared, SimulatedDevice, Simulator, lock};
+use knx_sim::{
+    LOAD_ERROR, LOADED, LOADING, Passwords, Shared, SimulatedDevice, Simulator, UNLOADED, lock,
+};
 
 const DEVICE: u16 = 0x1105;
 
@@ -176,4 +178,97 @@ fn a_new_device_takes_an_address_until_it_restarts() {
     assert_eq!(broadcast(&mut tunnel, &READ), None);
     assert_eq!(broadcast(&mut tunnel, &[0x00, 0xC0, 0x11, 0x06]), None);
     assert_eq!(lock(&simulator).device.address, DEVICE);
+}
+
+#[test]
+fn a_system_b_device_decides_where_the_content_is_stored() {
+    let simulator = Simulator::new(SimulatedDevice::new(DEVICE, 0x07B0));
+    let mut tunnel = Tunnel::connect(udp(&simulator)).unwrap();
+    let mut device = Device::connect(&mut tunnel, DEVICE, Access::ReadWrite).unwrap();
+    assert_eq!(device.descriptor().unwrap(), 0x07B0);
+    // The group objects come before the application.
+    assert_eq!(device.read_property(3, 1, 1).unwrap(), [0, 9]);
+    assert_eq!(device.read_property(4, 1, 1).unwrap(), [0, 3]);
+
+    let control =
+        |device: &mut Device<'_>, value: [u8; 10]| device.write_property(1, 5, 1, &value).unwrap();
+    let unload = [4, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let start = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let complete = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let reserve = |high: u8, low: u8| [3, 0x0B, 0, 0, high, low, 1, 0xEE, 0, 0];
+
+    assert_eq!(control(&mut device, unload), [UNLOADED]);
+    assert_eq!(device.read_property(1, 7, 1).unwrap(), [0; 4]);
+    assert_eq!(control(&mut device, start), [LOADING]);
+    assert_eq!(control(&mut device, reserve(0, 4)), [LOADING]);
+    let place = device.read_property(1, 7, 1).unwrap();
+    let place = u16::from_be_bytes([place[2], place[3]]);
+    assert_eq!(device.read_memory(place, 4).unwrap(), [0xEE; 4]);
+    device.write_memory(place, &[0, 1, 0x0A, 3]).unwrap();
+    // Nothing was reserved after it.
+    assert!(matches!(
+        device.write_memory(place + 4, &[9]),
+        Err(Error::DeviceRefused(_))
+    ));
+    assert_eq!(control(&mut device, complete), [LOADED]);
+    assert!(matches!(
+        device.write_memory(place, &[9]),
+        Err(Error::DeviceRefused(_))
+    ));
+    device.use_extended_memory();
+    let begin = u32::from(place);
+    assert_eq!(device.read_long_memory(begin, 4).unwrap(), [0, 1, 0x0A, 3]);
+    assert_eq!(device.read_long_memory(begin, 25).unwrap().len(), 25);
+    let refused = device.write_long_memory_verified(begin, &[9]);
+    assert!(matches!(refused, Err(Error::DeviceRefused(text)) if text.ends_with("code FC")));
+    assert_eq!(device.read_property(1, 27, 1).unwrap()[..4], [0, 0, 0, 4]);
+
+    control(&mut device, start);
+    assert_eq!(
+        control(&mut device, [3, 0x0B, 0, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0]),
+        [LOAD_ERROR]
+    );
+}
+
+#[test]
+fn a_system_b_device_has_room_for_large_settings() {
+    let mut device = SimulatedDevice::new(DEVICE, 0x07B0);
+    let mut ask = |tpdu: &[u8]| device.handle(1, tpdu).pop().unwrap();
+    ask(&[0x03, 0xD7, 4, 5, 0x10, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // 295390 bytes, filled with FF.
+    let reserve = [3, 0x0B, 0, 4, 0x81, 0xDE, 1, 0xFF, 0, 0];
+    let answer = ask(&[&[0x03, 0xD7, 4, 5, 0x10, 1][..], &reserve].concat());
+    assert_eq!(answer[6..], [LOADING]);
+    let place = ask(&[0x03, 0xD5, 4, 7, 0x10, 1]);
+    let start = u32::from_be_bytes(place[6..].try_into().unwrap());
+    let [_, a, b, c] = (start + 295_388).to_be_bytes();
+
+    let write = |data: &[u8]| [&[0x01, 0xFB, data.len() as u8, a, b, c], data].concat();
+    assert_eq!(ask(&write(&[1, 2])), [0x01, 0xFC, 0, a, b, c]);
+    // The last byte is outside.
+    assert_eq!(ask(&write(&[1, 2, 3])), [0x01, 0xFC, 0xFC, a, b, c]);
+    let answer = ask(&[0x01, 0xFD, 2, a, b, c]);
+    assert_eq!(answer, [0x01, 0xFE, 0, a, b, c, 1, 2]);
+
+    // The services that ETS uses: 4 bits of the address are in the first byte.
+    let head = |count: u8| [a << 4 | count, b, c];
+    assert_eq!(
+        ask(&[&[0x02, 0xC0][..], &head(2)].concat()),
+        [&[0x02, 0xC1][..], &head(2), &[1, 2]].concat()
+    );
+    // Answered in verify mode, with what is stored.
+    let write = [&[0x02, 0xC2][..], &head(2), &[3, 4]].concat();
+    ask(&[0x03, 0xD7, 0, 14, 0x10, 1, 4]);
+    let answer = ask(&write);
+    assert_eq!(answer, [&[0x02, 0xC1][..], &head(2), &[3, 4]].concat());
+    // Two bytes for the address and two for the object.
+    assert_eq!(ask(&[0x03, 0xD8, 2, 23, 0])[5], 0x94);
+
+    for number in 1..=2 {
+        let stamp = [0, 0, 0, number, 0, 0x32, 0, 0, 0, 0];
+        ask(&[&[0x03, 0xD7, 4, 27, 0x10, number][..], &stamp].concat());
+    }
+    let answer = ask(&[0x03, 0xD5, 4, 27, 0x20, 1]);
+    assert_eq!(answer[2..6], [4, 27, 0x20, 1]);
+    assert_eq!((answer.len(), answer[9], answer[19]), (26, 1, 2));
 }

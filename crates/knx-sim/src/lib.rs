@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use knx_ip::{crypto, read_until};
 use x25519_dalek::{PublicKey, StaticSecret};
 
-pub use device::{LOADED, LOADING, SimulatedDevice, UNLOADED};
+pub use device::{LOAD_ERROR, LOADED, LOADING, SimulatedDevice, UNLOADED};
 
 /// Individual address of the interface, 15.15.250.
 const INTERFACE: u16 = 0xFFFA;
@@ -167,7 +167,7 @@ impl Simulator {
         let replies = if service == 0x0420 {
             self.telegram(cemi)
         } else {
-            management(cemi).into_iter().collect()
+            management(cemi, &self.device).into_iter().collect()
         };
         for reply in replies {
             if service == 0x0420
@@ -232,14 +232,16 @@ impl Simulator {
 }
 
 /// Properties of the interface itself.
-fn management(cemi: &[u8]) -> Option<Vec<u8>> {
+fn management(cemi: &[u8], device: &SimulatedDevice) -> Option<Vec<u8>> {
     let [message @ (0xFC | 0xF6), t1, t2, _, id, range, _, ..] = cemi else {
         return None;
     };
     let address = INTERFACE.to_be_bytes();
+    // The interface takes telegrams that are as long as those of the device.
+    let longest = device.properties.get(&(0, 56));
     let value: &[u8] = match (*message, u16::from_be_bytes([*t1, *t2]), id) {
         (0xFC, 0, 83) => &[0x07, 0xB0],
-        (0xFC, 0, 56) => &[0, 15],
+        (0xFC, 0, 56) => longest.map_or(&[0, 15], |value| value),
         (0xFC, 0, 57) => &address[..1],
         (0xFC, 0, 58) => &address[1..],
         (0xFC, 0, 11) => &[0, 0xFA, 0, 0, 0, 1],

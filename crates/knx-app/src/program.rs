@@ -16,7 +16,7 @@ use knx_ip::{
     Error as BusError, Interface, Tunnel, assign_address, check_new_device, format_address,
     in_programming_mode, is_used, parse_address,
 };
-use knx_load::{Block, Error as LoadError, FullDownload, Job, Kept, Step, jobs};
+use knx_load::{Block, Error as LoadError, FullDownload, Job, Kept, Step, format_place, jobs};
 use knx_project::{
     Device, DeviceImage, Error, GroupAddressStyle, GroupObject, Loaded, ProjectFile,
     SettingInMemory,
@@ -113,7 +113,7 @@ pub struct Difference {
 #[derive(Clone)]
 pub struct KeptSetting {
     name: String,
-    address: u16,
+    address: u32,
     device: u8,
     project: u8,
 }
@@ -334,9 +334,9 @@ fn check_device(
     // What the device really has counts, not what the project says about it.
     let stored = file.settings_in_memory(device, &|address| byte_at(&before, address))?;
     let (settings, foreign) = changed_settings(device, known, &stored);
-    let listed = |address: u16| {
+    let listed = |address: u32| {
         let mut listed = stored.iter().filter(|setting| !setting.is_same);
-        listed.any(|setting| setting.addresses.contains(&address.into()))
+        listed.any(|setting| setting.addresses.contains(&address))
     };
     let has_other_foreign = unexpected.iter().any(|change| !listed(change.address));
     let style = file.groups().style();
@@ -434,7 +434,7 @@ fn kept_settings(
 
 fn byte_at(memory: &[Block], address: u32) -> Option<u8> {
     memory.iter().find_map(|block| {
-        let offset = address.checked_sub(block.address.into())?;
+        let offset = address.checked_sub(block.address)?;
         block.data.get(offset as usize).copied()
     })
 }
@@ -893,7 +893,7 @@ fn show_kept(ui: &mut Ui, t: &Texts, kept: &[KeptSetting]) {
     ui.label(t.kept_note);
     for setting in kept {
         ui.label(t.kept_setting(
-            &format!("{} (0x{:04X})", setting.name, setting.address),
+            &format!("{} ({})", setting.name, format_place(setting.address)),
             &format!("{:02X}", setting.device),
             &format!("{:02X}", setting.project),
         ));
