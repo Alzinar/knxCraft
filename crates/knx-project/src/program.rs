@@ -945,7 +945,9 @@ impl<'a> Run<'_, 'a> {
         let mut inner = place.clone();
         match element.attribute("Access") {
             Some("None") => inner.hidden = true,
-            Some("Read") => inner.read_only = true,
+            // On a page, this is only about its title: ETS still lets the user
+            // change the settings on it.
+            Some("Read") if element.name != "ParameterBlock" => inner.read_only = true,
             _ => {}
         }
         if element.name == "ParameterBlock" {

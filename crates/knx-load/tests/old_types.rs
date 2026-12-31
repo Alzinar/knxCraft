@@ -1,4 +1,5 @@
-//! Loads the push button as a device of the system types 0x0701 and 0x0021. The
+//! Loads the push button as a device of the system types 0x0701, 0x0020, 0x0021 and
+//! 0x0025. The
 //! expected order of the telegrams comes from recordings of ETS 6.4.1 with other
 //! products, which are not part of this repository.
 
@@ -206,6 +207,71 @@ fn loads_a_bus_coupling_unit_2() {
         sent[0],
         "PropertyWrite object 0 property 8 start 1 count 1 00 00"
     );
+}
+
+#[test]
+fn loads_what_the_product_has_after_its_tables() {
+    let types = [("MV-0021", "MV-0025")];
+    let longer = [
+        (
+            "Address=\"16401\" Size=\"17\" Access",
+            "Address=\"16401\" Size=\"18\" Access",
+        ),
+        (
+            "Address=\"16401\" Size=\"17\" />",
+            "Address=\"16401\" Size=\"18\"><Data>AAAAAAAAAAAAAAAAAAAAAAD/</Data>MASK</AbsoluteSegment>",
+        ),
+    ];
+    // The program head is loaded before the objects.
+    let order = [
+        ("Address=\"17408\" Size=\"16\" Access", "FIRST"),
+        (
+            "Address=\"256\" Size=\"22\" Access",
+            "Address=\"17408\" Size=\"16\" Access",
+        ),
+        ("FIRST", "Address=\"256\" Size=\"22\" Access"),
+    ];
+    // Only with a mask, the product can say that this byte does not matter.
+    let masks = [("", true), ("<Mask>//////////////////////8A</Mask>", false)];
+    for (mask, is_loaded) in masks {
+        let simulator = empty(0x0025);
+        let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+        let mask = [("MASK", mask)];
+        let changes = [&BCU_2[..], &types, &longer, &mask, &order].concat();
+        let mut project = project(&changes);
+        full(&project).unwrap().program(&mut tunnel).unwrap();
+        let last = "MemoryWrite 0x4022 (1) FF".to_owned();
+        assert_eq!(sent(&tunnel, 0).contains(&last), is_loaded);
+
+        let old = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+        link(&mut project, SWITCH, &["1/2/3"]);
+        let start = tunnel.recording().len();
+        update(&project, &old, &mut tunnel);
+        let sent = sent(&tunnel, start);
+        assert!(!sent.contains(&last));
+        let place = |head: &str| sent.iter().position(|text| text.starts_with(head)).unwrap();
+        assert!(place("MemoryWrite 0x0111") < place("MemoryWrite 0x44"));
+    }
+}
+
+#[test]
+fn only_a_newer_bus_coupling_unit_2_takes_an_older_program() {
+    let accepts = |product: &'static str, device: u16| {
+        let simulator = empty(device);
+        let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+        let changes = [&BCU_2[1..], &[("MV-0705", product)]].concat();
+        let result = full(&project(&changes)).unwrap().check(&mut tunnel);
+        assert!(
+            matches!(result, Ok(_) | Err(Error::WrongDevice { .. })),
+            "{product} {device:04X}"
+        );
+        result.is_ok()
+    };
+    assert!(accepts("MV-0020", 0x0020));
+    assert!(accepts("MV-0020", 0x0021));
+    assert!(!accepts("MV-0021", 0x0020));
+    assert!(!accepts("MV-0021", 0x0025));
+    assert!(!accepts("MV-0025", 0x0021));
 }
 
 #[test]

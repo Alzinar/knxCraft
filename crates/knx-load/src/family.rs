@@ -26,8 +26,8 @@ pub enum Family {
         system_type: u16,
         hardware: u8,
     },
-    /// 0x0021, a bus coupling unit 2.
-    Bcu2,
+    /// 0x0020, 0x0021 and 0x0025, bus coupling units 2.
+    Bcu2(u16),
     System701,
     System705,
 }
@@ -48,7 +48,7 @@ pub fn is_preparation((name, attributes): &(String, Vec<(String, String)>)) -> b
 impl Family {
     pub fn of(system_type: u16) -> Option<Self> {
         match system_type {
-            0x0021 => Some(Self::Bcu2),
+            0x0020 | 0x0021 | 0x0025 => Some(Self::Bcu2(system_type)),
             0x0701 => Some(Self::System701),
             0x0705 => Some(Self::System705),
             _ => None,
@@ -68,9 +68,13 @@ impl Family {
             | "LdCtrlLoadCompleted"
             | "LdCtrlRestart"
             | "LdCtrlDisconnect" => true,
-            "LdCtrlTaskPtr" | "LdCtrlTaskCtrl2" => self == Self::Bcu2,
-            _ => self == Self::Bcu2 && is_preparation(step),
+            "LdCtrlTaskPtr" | "LdCtrlTaskCtrl2" => self.is_bcu_2(),
+            _ => self.is_bcu_2() && is_preparation(step),
         }
+    }
+
+    pub fn is_bcu_2(self) -> bool {
+        matches!(self, Self::Bcu2(_))
     }
 
     /// What every connection starts with.
@@ -79,9 +83,16 @@ impl Family {
             Self::Bcu1 { system_type, .. } => bcu1::check_type(device, system_type),
             Self::System705 => begin(device, 0x0705),
             Self::System701 => begin(device, 0x0701),
-            Self::Bcu2 => {
+            Self::Bcu2(system_type) => {
                 let descriptor = device.descriptor()?;
-                same("the system type", &[0x00, 0x21], &descriptor.to_be_bytes())?;
+                // The newer version also runs what is made for the first one.
+                if (system_type, descriptor) != (0x0020, 0x0021) {
+                    same(
+                        "the system type",
+                        &system_type.to_be_bytes(),
+                        &descriptor.to_be_bytes(),
+                    )?;
+                }
                 // These devices take the usual 15 bytes, and may not have this.
                 optional(device.read_property(0, PID_MAX_APDU, 1))?;
                 device.authorize(DEFAULT_KEY)?;
@@ -122,7 +133,7 @@ impl Family {
             Self::Bcu1 { .. } => return bcu1::state(device),
             Self::System701 => true,
             Self::System705 => machine >= APPLICATION,
-            Self::Bcu2 => false,
+            Self::Bcu2(_) => false,
         };
         let state = if is_in_memory {
             device.read_memory(LOAD_STATES + u16::from(machine) - 1, 1)?

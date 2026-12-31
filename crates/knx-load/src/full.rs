@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel};
-use knx_project::{DeviceImage, Form, Segment, SegmentKind};
+use knx_project::{DeviceImage, Form, Segment, SegmentKind, Tables};
 
 use crate::{
     ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Family, Job,
@@ -41,6 +41,42 @@ enum Action {
         value: [u8; 10],
     },
     Memory(Area),
+}
+
+/// What the product has after the most entries of its two tables for the links.
+/// ETS loads that with the second table, which ends at `end` in the device.
+fn after_tables(image: &DeviceImage, tables: &Tables, end: u32) -> Vec<Area> {
+    let Form::Fixed {
+        addresses_size,
+        associations_size,
+        shared_end: Some(tables_end),
+        ..
+    } = tables.form
+    else {
+        return Vec::new();
+    };
+    let areas = image.segments.iter().filter_map(|segment| {
+        let start = segment.kind.start();
+        let size = match start {
+            _ if start == tables.addresses_at => addresses_size,
+            _ if (tables.addresses_at..tables_end).contains(&start) => associations_size,
+            _ => return None,
+        };
+        let size = size.max(end.saturating_sub(start) as usize);
+        let is_written: Vec<_> = segment
+            .defined
+            .get(size..)?
+            .iter()
+            .map(|m| *m != 0)
+            .collect();
+        let block = Block {
+            address: start + size as u32,
+            data: segment.data.get(size..)?.to_vec(),
+        };
+        let has_data = is_written.contains(&true);
+        has_data.then(|| Area::new(ASSOCIATIONS, block, is_written))
+    });
+    areas.collect()
 }
 
 impl FullDownload {
@@ -123,11 +159,11 @@ impl FullDownload {
                 "LdCtrlTaskSegment" if let Some((_, value)) = shared => {
                     steps.push(Action::Control { machine, value });
                 }
-                "LdCtrlTaskPtr" if job.family == Family::Bcu2 => {
+                "LdCtrlTaskPtr" if job.family.is_bcu_2() => {
                     let value = task_pointers(attributes).ok_or_else(invalid)?;
                     steps.push(Action::Control { machine, value });
                 }
-                "LdCtrlTaskCtrl2" if job.family == Family::Bcu2 => {
+                "LdCtrlTaskCtrl2" if job.family.is_bcu_2() => {
                     let value = task_control_2(attributes).ok_or_else(invalid)?;
                     steps.push(Action::Control { machine, value });
                 }
@@ -151,8 +187,13 @@ impl FullDownload {
                         // The address of the device itself.
                         is_written[1..3].fill(false);
                     }
+                    let end = address + data.len() as u32;
                     let block = Block { address, data };
                     steps.push(Action::Memory(Area::new(machine, block, is_written)));
+                    if machine == ASSOCIATIONS {
+                        let rest = after_tables(image, &tables, end);
+                        steps.extend(rest.into_iter().map(Action::Memory));
+                    }
                 }
                 "LdCtrlAbsSegment" => {
                     let value = reserve(attributes).ok_or_else(invalid)?;

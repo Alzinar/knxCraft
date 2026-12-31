@@ -4,7 +4,7 @@
 //! Three tables belong together: the group addresses that the device listens
 //! to, the associations between them and the objects, and the flags and sizes of
 //! the objects. Their form was compared with recordings of ETS 6.4.1 for
-//! devices of the system types 0x0012, 0x0021, 0x0701, 0x0705 and 0x07B0 (System B).
+//! devices of the system types 0x0012, 0x0021, 0x0025, 0x0701, 0x0705 and 0x07B0 (System B).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +34,7 @@ const SIZES: [&str; 15] = [
 const SYSTEM_B: &str = "MV-07B0";
 /// System types with short pointers.
 const BCU_1: [&str; 4] = ["MV-0010", "MV-0011", "MV-0012", "MV-0013"];
-const BCU_2: &str = "MV-0021";
+const BCU_2: [&str; 3] = ["MV-0020", "MV-0021", "MV-0025"];
 /// This is always set for a bus coupling unit 1.
 const BCU_1_FLAG: u8 = 1 << 7;
 /// It leaves one byte free after its addresses.
@@ -104,7 +104,7 @@ pub(crate) fn build(
     let root = program.root();
     let system_type = root.attribute("MaskVersion").unwrap_or_default();
     let is_bcu_1 = BCU_1.contains(&system_type);
-    let is_short = is_bcu_1 || system_type == BCU_2;
+    let is_short = is_bcu_1 || BCU_2.contains(&system_type);
     let place = |name: &str| -> Result<(u16, &Segment, usize), String> {
         let known = || {
             let table = table(root, name)?;
@@ -216,7 +216,7 @@ pub(crate) fn build(
             return Err("the tables for the links are not next to each other".to_owned());
         }
         let end = associations_at + associations_room as u32;
-        let free = if system_type == BCU_2 { BCU_2_FREE } else { 0 };
+        let free = if is_short && !is_bcu_1 { BCU_2_FREE } else { 0 };
         associations_at = u32::from(addresses_at) + 3 + 2 * links.addresses.len() as u32 + free;
         if associations_at + 1 + 2 * associations.len() as u32 > end {
             return Err(NO_ROOM.to_owned());

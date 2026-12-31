@@ -6,8 +6,9 @@
 //! what will change, ask, and be sure that nothing else changes.
 //!
 //! The order of the telegrams was taken from recordings of ETS 6.4.1 with
-//! devices of the system types 0x0010 to 0x0013, 0x0021, 0x0701, 0x0705 and 0x07B0 (System B), and
-//! with an interface of the system type 0x0012. Other system types are refused.
+//! devices of the system types 0x0021, 0x0025, 0x0701, 0x0705 and 0x07B0 (System B), and
+//! devices and an interface of the system type 0x0012. The system types 0x0010, 0x0011,
+//! 0x0013 and 0x0020 are loaded like their relatives. Other system types are refused.
 
 mod bcu1;
 mod family;
@@ -618,6 +619,16 @@ impl Job {
             job.areas.retain(|area| area.machine != ADDRESSES);
             areas.append(&mut job.areas);
         }
+        if job.family != Family::System705 {
+            let place = |area: &Area| {
+                let steps = &image.load_steps;
+                let step = steps
+                    .iter()
+                    .position(|step| loads(step, area.block.address));
+                (area.machine, step, area.block.address)
+            };
+            areas.sort_by_key(place);
+        }
         job.areas = areas;
         job.links = Some(Links {
             tables: own,
@@ -1205,6 +1216,18 @@ fn association_table(tables: &Tables) -> Vec<u8> {
         Form::Fixed { .. } => numbers.map(|number| number as u8).collect(),
         Form::SystemB => numbers.flat_map(u16::to_be_bytes).collect(),
     }
+}
+
+/// Whether the step reserves the memory of the application at this address. ETS
+/// writes each part of the memory in the order of these steps.
+fn loads((name, attributes): &(String, Vec<(String, String)>), address: u32) -> bool {
+    let place = || {
+        let start = u32::from(number(attributes, "Address")?);
+        Some(start..start + u32::from(number(attributes, "Size")?))
+    };
+    name == "LdCtrlAbsSegment"
+        && number(attributes, "LsmIdx") == Some(APPLICATION.into())
+        && place().is_some_and(|place| place.contains(&address))
 }
 
 /// Address and size of both tables if the second one comes right after the first.
