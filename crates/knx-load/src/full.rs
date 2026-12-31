@@ -67,7 +67,8 @@ impl FullDownload {
                 "LdCtrlLoad" => steps.push(event(START_LOADING, LOADING)),
                 "LdCtrlLoadCompleted" => steps.push(event(LOAD_COMPLETED, LOADED)),
                 "LdCtrlTaskSegment" => {
-                    let value = task(attributes, job.application).ok_or_else(invalid)?;
+                    let value =
+                        task(attributes, job.pei_type, job.application).ok_or_else(invalid)?;
                     steps.push(Action::Control { machine, value });
                 }
                 "LdCtrlAbsSegment" => {

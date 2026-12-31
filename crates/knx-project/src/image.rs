@@ -23,6 +23,8 @@ pub struct DeviceImage {
     pub manufacturer: u16,
     pub application_number: u16,
     pub application_version: u8,
+    /// Kind of the physical external interface that the product needs.
+    pub pei_type: u8,
     /// `ProductProcedure`, `MergedProcedure` or `DefaultProcedure`.
     pub load_procedure_style: String,
     /// Steps of the product's load procedures, as XML element names with their
@@ -356,6 +358,11 @@ fn build(
             .ok_or_else(|| invalid(root, name))
     };
     let style = root.attribute("LoadProcedureStyle").unwrap_or_default();
+    let pei_type = root.attribute("PeiType").unwrap_or("0");
+    let pei_type = pei_type.parse().unwrap_or_else(|_| {
+        problems.push(format!("PeiType {pei_type}"));
+        0
+    });
     let tables = tables::build(device, element, program, visible, &segments);
     Ok(DeviceImage {
         address: device.address.clone(),
@@ -364,6 +371,7 @@ fn build(
         manufacturer: hex(manufacturer, "Id")?,
         application_number: number("ApplicationNumber")? as u16,
         application_version: number("ApplicationVersion")? as u8,
+        pei_type,
         load_procedure_style: style.to_owned(),
         load_steps,
         segments,

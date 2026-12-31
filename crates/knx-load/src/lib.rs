@@ -205,6 +205,7 @@ pub struct Job {
     manufacturer: u16,
     /// Manufacturer, number and version of the application.
     application: [u8; 5],
+    pei_type: u8,
     /// Properties that the product wants to have checked: object, property and
     /// value.
     checks: Vec<(u8, u8, Vec<u8>)>,
@@ -387,6 +388,7 @@ impl Job {
             address,
             manufacturer: image.manufacturer,
             application: [m1, m2, n1, n2, image.application_version],
+            pei_type: image.pei_type,
             checks,
             areas,
             links: None,
@@ -499,7 +501,7 @@ impl Job {
         Some((
             machine,
             reserve(segment)?,
-            task(task_step, self.application)?,
+            task(task_step, self.pei_type, self.application)?,
         ))
     }
 
@@ -917,7 +919,7 @@ fn reserve(step: &Attributes) -> Option<[u8; 10]> {
 }
 
 /// The value that names the application, from a step `LdCtrlTaskSegment`.
-fn task(step: &Attributes, application: [u8; 5]) -> Option<[u8; 10]> {
+fn task(step: &Attributes, pei_type: u8, application: [u8; 5]) -> Option<[u8; 10]> {
     let [a1, a2] = number(step, "Address")?.to_be_bytes();
     let [m1, m2, n1, n2, version] = application;
     Some([
@@ -925,7 +927,7 @@ fn task(step: &Attributes, application: [u8; 5]) -> Option<[u8; 10]> {
         TASK_SEGMENT,
         a1,
         a2,
-        0,
+        pei_type,
         m1,
         m2,
         n1,

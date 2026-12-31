@@ -48,6 +48,7 @@ pub struct Tables {
     pub product_objects: u8,
 }
 
+/// The tables for programming, if it is known how ETS does that.
 pub(crate) fn build(
     device: &Device,
     element: &Element,
@@ -56,9 +57,6 @@ pub(crate) fn build(
     segments: &[Segment],
 ) -> Result<Tables, String> {
     let root = program.root();
-    if root.elements().any(|e| e.name == "ModuleDefs") {
-        return Err("the product has modules".to_owned());
-    }
     let place = |name: &str| -> Result<(u16, &Segment, usize), String> {
         let mut found = Vec::new();
         collect(root, name, &mut found);
@@ -127,12 +125,8 @@ pub(crate) fn build(
         return Err("the device has no room for so many links".to_owned());
     }
 
-    let mut defined = Vec::new();
-    collect(root, "ComObject", &mut defined);
-    let numbers = defined.iter().filter_map(|e| e.attribute("Number"));
-    let numbers = numbers.map(|n| n.parse::<u8>().map_err(|_| format!("group object {n}")));
-    let numbers: BTreeSet<u8> = numbers.collect::<Result<_, _>>()?;
-    let count = numbers.last().map_or(0, |last| usize::from(*last) + 1);
+    let last = last_number(program)?;
+    let count = last.map_or(0, |last| usize::from(last) + 1);
     let mut objects = objects_memory.data.clone();
     let product_objects = objects.first().copied().unwrap_or(0);
     if count > usize::from(product_objects) || objects.len() < 3 + 4 * count {
@@ -177,6 +171,63 @@ pub(crate) fn build(
         objects,
         product_objects,
     })
+}
+
+fn module_definitions(root: &Element) -> impl Iterator<Item = &Element> {
+    let lists = root.elements().filter(|e| e.name == "ModuleDefs");
+    lists.flat_map(Element::elements)
+}
+
+/// The highest number of all group objects of the product, visible or not. In a
+/// module, the numbers count from an argument of each use of the module.
+fn last_number(program: &Program) -> Result<Option<u8>, String> {
+    let root = program.root();
+    let mut numbers = Vec::new();
+    let mut add = |object: &Element, base: i64| {
+        let number = object.attribute("Number").unwrap_or_default();
+        let number = number.parse::<i64>().ok().map(|n| n.saturating_add(base));
+        let number = number.and_then(|n| u8::try_from(n).ok());
+        numbers.push(number.ok_or_else(|| {
+            let id = object.attribute("Id").unwrap_or_default();
+            format!("the number of the group object {}", program.short(id))
+        })?);
+        Ok::<_, String>(())
+    };
+    let mut objects = Vec::new();
+    for part in root.elements().filter(|e| e.name != "ModuleDefs") {
+        collect(part, "ComObject", &mut objects);
+    }
+    for object in objects {
+        add(object, 0)?;
+    }
+    let mut uses = Vec::new();
+    collect(root, "Module", &mut uses);
+    for definition in module_definitions(root) {
+        let id = definition.attribute("Id");
+        let mut objects = Vec::new();
+        collect(definition, "ComObject", &mut objects);
+        for module in uses.iter().filter(|e| e.attribute("RefId") == id) {
+            for object in &objects {
+                let Some(base) = object.attribute("BaseNumber") else {
+                    add(object, 0)?;
+                    continue;
+                };
+                let mut arguments = module.elements();
+                let argument = arguments.find(|e| e.attribute("RefId") == Some(base));
+                // Numbers that depend on the modules in use have not been checked.
+                let is_fixed = |e: &&Element| {
+                    e.attribute("AllocatorRefId").is_none() && e.attribute("BaseValue").is_none()
+                };
+                let value = argument.filter(is_fixed).and_then(|e| e.attribute("Value"));
+                let value = value.and_then(|value| value.parse().ok());
+                add(
+                    object,
+                    value.ok_or("the numbers of the group objects are not fixed")?,
+                )?;
+            }
+        }
+    }
+    Ok(numbers.into_iter().max())
 }
 
 fn priority(

@@ -117,8 +117,10 @@ connection, unless the user agrees to `skip_identity_check`.
 - Changed links, and settings that show or hide group objects, are programmed too. In six
   recordings of ETS 6.4.1 with one push button, KnxCraft sends the same telegrams. One
   real push button was programmed this way, and it works. Other products, and an interrupted
-  download of links to a real device, have not been tried. It is refused for products with
-  modules, for objects that read their value after a start or have system priority, and if a
+  download of links to a real device, have not been tried. For one product with modules
+  (MDT BE-GT2Tx.02), the telegrams of a full download and of two changes of links are the same
+  as in a recording too. It is refused if the numbers of the group objects in modules are not
+  fixed, for objects that read their value after a start or have system priority, and if a
   hidden object still has links.
 - A project with new products from a product file was not compared with ETS yet. Pictures and
   signatures in the product file are not copied.

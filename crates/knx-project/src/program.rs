@@ -419,6 +419,7 @@ impl<'a> Program<'a> {
     pub fn evaluate(&self, stored: &Stored) -> Result<Visible<'a>, Error> {
         let mut assigned = HashMap::new();
         let mut before = HashMap::new();
+        let mut targets = HashMap::new();
         let mut titles = HashMap::new();
         for pass in 1.. {
             let mut run = Run {
@@ -427,6 +428,8 @@ impl<'a> Program<'a> {
                 assigned: std::mem::take(&mut assigned),
                 changed: false,
                 before: &before,
+                targets_before: &targets,
+                targets: HashMap::new(),
                 titles: &titles,
                 renamed: HashMap::new(),
                 is_first: pass == 1,
@@ -441,12 +444,21 @@ impl<'a> Program<'a> {
                 run.children(dynamic, &mut Place::default(), &[])?;
             }
             // Conditions that contradict each other never settle.
-            if pass == MAX_PASSES || (!run.changed && run.active == before && run.renamed == titles)
-            {
+            let is_settled = !run.changed
+                && run.active == before
+                && run.targets == targets
+                && run.renamed == titles;
+            if pass == MAX_PASSES || is_settled {
+                // ETS writes the result of an assignment to the device, also if
+                // the setting is not in the visible part of the tree.
+                for (key, (_, value)) in run.targets {
+                    run.visible.values.entry(key).or_insert(value);
+                }
                 run.visible.assigned = run.assigned;
                 return Ok(run.visible);
             }
-            (assigned, before, titles) = (run.assigned, run.active, run.renamed);
+            (assigned, before, targets, titles) =
+                (run.assigned, run.active, run.targets, run.renamed);
         }
         unreachable!("the last pass returns")
     }
@@ -531,6 +543,10 @@ struct Run<'p, 'a> {
     /// Which reference to a parameter is in the visible part of the tree, by
     /// ID of the parameter. `before` is the result of the pass before.
     before: &'p HashMap<String, &'a str>,
+    /// The reference that a visible `Assign` gives a value, and that value, by
+    /// ID of the parameter. `targets_before` is the result of the pass before.
+    targets: HashMap<String, (&'a str, String)>,
+    targets_before: &'p HashMap<String, (&'a str, String)>,
     is_first: bool,
     /// Titles that replace the usual ones, by ID of the page. `titles` is the
     /// result of the pass before.
@@ -630,9 +646,12 @@ impl<'a> Run<'_, 'a> {
         self.own_value(active.unwrap_or(reference_id))
     }
 
-    /// The reference to the parameter that is in the visible part of the tree.
+    /// The reference to the parameter that is in the visible part of the tree, or
+    /// else the one that gets a value there.
     fn active_reference(&self, parameter_id: &str) -> Option<&'a str> {
-        self.before.get(&self.key(parameter_id)).copied()
+        let key = self.key(parameter_id);
+        let target = || self.targets_before.get(&key).map(|(id, _)| *id);
+        self.before.get(&key).copied().or_else(target)
     }
 
     fn own_value(&self, reference_id: &str) -> Option<String> {
@@ -845,7 +864,7 @@ impl<'a> Run<'_, 'a> {
         self.visible.objects.push(object);
     }
 
-    fn assign(&mut self, element: &Element) {
+    fn assign(&mut self, element: &'a Element) {
         let Some(target) = element.attribute("TargetParamRefRef") else {
             return;
         };
@@ -858,6 +877,13 @@ impl<'a> Run<'_, 'a> {
             return;
         };
         self.visible.assignments.push((key.clone(), value.clone()));
+        let reference = self.program.get(target);
+        if let Some(parameter) = reference.and_then(|e| e.attribute("RefId")) {
+            // As for the setting itself, a stored value counts first.
+            let own = self.stored.values.get(&key).unwrap_or(&value).clone();
+            let parameter = self.key(parameter);
+            self.targets.entry(parameter).or_insert((target, own));
+        }
         // ETS has stored the result of the assignments it carried out.
         if !self.stored.values.contains_key(&key) && self.own_value(target).as_ref() != Some(&value)
         {
@@ -868,6 +894,8 @@ impl<'a> Run<'_, 'a> {
 
     /// ETS ignores conditions on a parameter whose places in the tree are all
     /// hidden. This follows from the group objects that ETS lists in projects.
+    /// A place where the parameter gets a value counts too: the memory of a real
+    /// push button that ETS had programmed shows this.
     /// A parameter counts with its value if it has no place at all, or only
     /// below a condition on itself. One without access counts as visible.
     fn choose(

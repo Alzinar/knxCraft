@@ -121,11 +121,21 @@ fn conditions_on_hidden_parameters_are_ignored() {
         let devices = open(program, DEVICES).devices("en").unwrap();
         devices[1].objects.iter().any(|o| o.name == "Both channels")
     };
+    // A visible assignment to the hidden parameter counts like a place of it.
     assert!(has_object(PROGRAM));
-    assert!(!has_object(&replace(PROGRAM, entry, &below("P-1"))));
+    assert!(has_object(&replace(PROGRAM, entry, &below("P-1"))));
+
+    let assign = r#"<Assign TargetParamRefRef="M-00FA_A-AF01-10-0000_P-2_R-1" Value="1" />"#;
+    let program = replace(PROGRAM, assign, "");
+    let default =
+        r#"Text="Internal" Access="None" ParameterType="M-00FA_A-AF01-10-0000_PT-OnOff" Value="#;
+    let old = format!(r#"{default}"0""#);
+    let program = replace(&program, &old, &format!(r#"{default}"1""#));
+    assert!(has_object(&program));
+    assert!(!has_object(&replace(&program, entry, &below("P-1"))));
     // Without a place of its own, the value counts.
-    assert!(has_object(&replace(PROGRAM, entry, "")));
-    assert!(has_object(&replace(PROGRAM, entry, &below("P-2"))));
+    assert!(has_object(&replace(&program, entry, "")));
+    assert!(has_object(&replace(&program, entry, &below("P-2"))));
 }
 
 #[test]
