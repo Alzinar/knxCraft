@@ -1,12 +1,13 @@
 //! The connection to a KNXnet/IP interface.
 
 use std::collections::VecDeque;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
 use crate::cemi::{Direction, Telegram};
 use crate::secure::{SecureUser, Session, frame, service};
+use crate::wait::read_until;
 use crate::{Error, format_address};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -305,28 +306,15 @@ impl Socket {
             {
                 return Ok(Some(frame));
             }
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
-            let left = left.max(Duration::from_millis(1));
             let mut bytes = [0; 2048];
-            let result = match self {
-                Self::Udp(socket) => {
-                    socket.set_read_timeout(Some(left))?;
-                    socket.recv(&mut bytes)
-                }
+            let length = match self {
+                Self::Udp(socket) => read_until(socket, end, |socket| socket.recv(&mut bytes)),
                 Self::Tcp { stream, .. } => {
-                    stream.set_read_timeout(Some(left))?;
-                    stream.read(&mut bytes)
+                    read_until(stream, end, |mut stream| stream.read(&mut bytes))
                 }
-            };
-            let length = match result {
-                Ok(length) => length,
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    return Ok(None);
-                }
-                Err(e) => return Err(e.into()),
+            }?;
+            let Some(length) = length else {
+                return Ok(None);
             };
             match self {
                 Self::Udp(_) => return Ok(Some(bytes[..length].to_vec())),

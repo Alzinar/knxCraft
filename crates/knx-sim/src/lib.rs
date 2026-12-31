@@ -8,9 +8,9 @@ mod device;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use knx_ip::crypto;
+use knx_ip::{crypto, read_until};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 pub use device::{LOADED, LOADING, SimulatedDevice, UNLOADED};
@@ -292,7 +292,6 @@ pub fn serve_udp(simulator: &Shared, socket: &UdpSocket) -> io::Result<()> {
     let local = socket.local_addr()?;
     let mut buffer = [0; 2048];
     let mut client = None;
-    socket.set_read_timeout(Some(Duration::from_millis(20)))?;
     loop {
         if let Some(client) = client {
             let waiting = std::mem::take(&mut lock(simulator).waiting);
@@ -300,16 +299,11 @@ pub fn serve_udp(simulator: &Shared, socket: &UdpSocket) -> io::Result<()> {
                 socket.send_to(&frame, client)?;
             }
         }
-        let (length, sender) = match socket.recv_from(&mut buffer) {
-            Ok(received) => received,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                continue;
-            }
+        let end = Instant::now() + Duration::from_millis(20);
+        let received = read_until(socket, end, |socket| socket.recv_from(&mut buffer));
+        let (length, sender) = match received {
+            Ok(Some(received)) => received,
+            Ok(None) => continue,
             // Windows reports here that an earlier answer found no receiver.
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
             Err(e) => return Err(e),
