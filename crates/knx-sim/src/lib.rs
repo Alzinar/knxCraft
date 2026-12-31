@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use knx_ip::{crypto, read_until};
 use x25519_dalek::{PublicKey, StaticSecret};
 
-pub use device::{LOADED, LOADING, SimulatedDevice, UNLOADED};
+pub use device::{LOAD_ERROR, LOADED, LOADING, SimulatedDevice, UNLOADED};
 
 /// Individual address of the interface, 15.15.250.
 const INTERFACE: u16 = 0xFFFA;

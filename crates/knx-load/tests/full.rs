@@ -95,7 +95,7 @@ fn commissions_a_new_device() {
         ]
     );
     let device = &lock(&simulator).device;
-    assert_eq!(device.load_states, [LOADED, LOADED, LOADED, UNLOADED]);
+    assert_eq!(device.load_states[..4], [LOADED, LOADED, LOADED, UNLOADED]);
     assert_eq!(device.memory[START..START + 16], LOADED_MEMORY);
     for (address, table) in &LOADED_TABLES[1..] {
         assert_eq!(device.memory[*address..address + table.len()], **table);
@@ -121,7 +121,7 @@ fn finishes_an_interrupted_full_download() {
     {
         let device = &mut lock(&simulator).device;
         device.address = DEVICE;
-        device.load_states = [LOADED, LOADING, UNLOADED, UNLOADED];
+        device.load_states = [LOADED, LOADING, UNLOADED, UNLOADED, UNLOADED];
     }
     let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
     download().program(&mut tunnel).unwrap();
@@ -142,7 +142,7 @@ fn a_hardware_that_does_not_fit_stays_empty() {
         matches!(result, Err(Error::WrongDevice { .. })),
         "{result:?}"
     );
-    assert_eq!(lock(&simulator).device.load_states, [UNLOADED; 4]);
+    assert_eq!(lock(&simulator).device.load_states, [UNLOADED; 5]);
 }
 
 #[test]

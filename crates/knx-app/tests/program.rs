@@ -563,7 +563,7 @@ fn a_new_device_that_was_interrupted_can_be_loaded_later() {
     let file = File::with("half", &project_archive());
     let simulator = new_device();
     lock(&simulator).device.address = 0x1101;
-    lock(&simulator).device.load_states = [LOADED, LOADING, 0, 0];
+    lock(&simulator).device.load_states = [LOADED, LOADING, 0, 0, 0];
     let mut app = with_new_device(&file);
     // It has its address, so nobody has to press the button.
     check(&mut app, NEW, "Program…", serve(&simulator));

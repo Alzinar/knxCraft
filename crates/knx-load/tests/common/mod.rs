@@ -118,7 +118,7 @@ pub struct Cut {
     pub states: Arc<Mutex<Vec<State>>>,
 }
 
-pub type State = ([u8; 4], u8, usize);
+pub type State = ([u8; 5], u8, usize);
 
 /// Passes on this many datagrams, counted in both directions, and loses all
 /// that follow.

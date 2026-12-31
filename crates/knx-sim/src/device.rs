@@ -3,24 +3,43 @@
 //! It behaves like the system types 0x0701 and 0x0705 in the parts that are
 //! needed for programming. What it does was derived from the KNX master data
 //! and from recordings of ETS, not from a real device.
+//!
+//! It also behaves like the system type 0x07B0 (System B), where the device
+//! decides where each table and the settings are stored. That part was derived
+//! from the master data only, and not compared with ETS yet.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// States of a load state machine.
 pub const UNLOADED: u8 = 0;
 pub const LOADED: u8 = 1;
 pub const LOADING: u8 = 2;
+pub const LOAD_ERROR: u8 = 3;
+
+const SYSTEM_B: u16 = 0x07B0;
 
 const PID_OBJECT_TYPE: u8 = 1;
 const PID_LOAD_STATE: u8 = 5;
+const PID_TABLE_REFERENCE: u8 = 7;
 const PID_PROGRAM_VERSION: u8 = 13;
 const PID_DEVICE_CONTROL: u8 = 14;
+const PID_STAMP: u8 = 27;
 /// Bit of the device control: answer memory writes with the new content.
 const VERIFY_MODE: u8 = 4;
 /// Individual address of a device that never got one, 15.15.255.
 const NO_ADDRESS: u16 = 0xFFFF;
 /// The load states of the objects 1 to 4 can also be read here.
 const LOAD_STATE_MEMORY: usize = 0xB6EA;
+/// Where System B has room for the content of the objects 1 to 5. A real device
+/// may choose other places.
+const AREAS: [Range<usize>; 5] = [
+    0x4000..0x5000,
+    0x5000..0x6000,
+    0x6000..0x8000,
+    0x8000..0xF000,
+    0xF000..0x1_0000,
+];
 
 pub struct SimulatedDevice {
     pub address: u16,
@@ -28,9 +47,12 @@ pub struct SimulatedDevice {
     pub memory: Vec<u8>,
     /// Values by object index and property ID.
     pub properties: HashMap<(u8, u8), Vec<u8>>,
-    /// Load states of the objects 1 to 4: group addresses, associations,
-    /// application, second application.
-    pub load_states: [u8; 4],
+    /// Load states of the objects from 1 on: group addresses, associations,
+    /// application, second application. In System B, the group objects come
+    /// before the application. Other system types do not use the last one.
+    pub load_states: [u8; 5],
+    /// Bytes that System B has reserved for the objects 1 to 5.
+    pub reserved: [usize; 5],
     pub restarts: usize,
     /// As after pressing the programming button. Ends with a restart.
     pub programming_mode: bool,
@@ -43,18 +65,33 @@ impl SimulatedDevice {
     /// A device that has been programmed completely.
     pub fn new(address: u16, mask_version: u16) -> Self {
         let mut properties = HashMap::new();
-        for (object, object_type) in [0_u8, 1, 2, 3, 4].into_iter().enumerate() {
+        let is_system_b = mask_version == SYSTEM_B;
+        let object_types: &[u8] = if is_system_b {
+            &[0, 1, 2, 9, 3, 4]
+        } else {
+            &[0, 1, 2, 3, 4]
+        };
+        for (object, &object_type) in object_types.iter().enumerate() {
             properties.insert((object as u8, PID_OBJECT_TYPE), vec![0, object_type]);
         }
         properties.insert((0, 11), vec![0, 0xFA, 0, 0, 0, 2]);
         properties.insert((0, PID_DEVICE_CONTROL), vec![0]);
         properties.insert((0, 56), vec![0, 15]);
+        if is_system_b {
+            properties.insert((4, PID_PROGRAM_VERSION), vec![0; 5]);
+            properties.insert((5, PID_PROGRAM_VERSION), vec![0; 5]);
+        }
         Self {
             address,
             mask_version,
             memory: vec![0; 0x1_0000],
             properties,
-            load_states: [LOADED, LOADED, LOADED, UNLOADED],
+            load_states: if is_system_b {
+                [LOADED, LOADED, LOADED, LOADED, UNLOADED]
+            } else {
+                [LOADED, LOADED, LOADED, UNLOADED, UNLOADED]
+            },
+            reserved: if is_system_b { [2, 2, 2, 2, 0] } else { [0; 5] },
             restarts: 0,
             programming_mode: false,
             connected_to: None,
@@ -67,7 +104,8 @@ impl SimulatedDevice {
     /// pressed.
     pub fn empty(mask_version: u16) -> Self {
         Self {
-            load_states: [UNLOADED; 4],
+            load_states: [UNLOADED; 5],
+            reserved: [0; 5],
             programming_mode: true,
             ..Self::new(NO_ADDRESS, mask_version)
         }
@@ -145,7 +183,9 @@ impl SimulatedDevice {
             (0x300..=0x33F, _) => Some((0x340, self.mask_version.to_be_bytes().to_vec())),
             (0x200..=0x23F, [high, low]) => {
                 let start = usize::from(u16::from_be_bytes([*high, *low]));
-                self.memory[LOAD_STATE_MEMORY..][..4].copy_from_slice(&self.load_states);
+                if !self.is_system_b() {
+                    self.memory[LOAD_STATE_MEMORY..][..4].copy_from_slice(&self.load_states[..4]);
+                }
                 match self.memory.get(start..start + count) {
                     Some(data) => Some((0x240 | count as u16, [body, data].concat())),
                     None => Some((0x240, body.to_vec())),
@@ -153,8 +193,7 @@ impl SimulatedDevice {
             }
             (0x280..=0x2BF, [high, low, data @ ..]) if data.len() == count => {
                 let start = usize::from(u16::from_be_bytes([*high, *low]));
-                // Tables and settings are protected unless they are being loaded.
-                let allowed = start < 0x4000 || self.load_states.contains(&LOADING);
+                let allowed = self.may_write(start..start + count);
                 if let (true, Some(target)) = (allowed, self.memory.get_mut(start..start + count)) {
                     target.copy_from_slice(data);
                 }
@@ -177,23 +216,73 @@ impl SimulatedDevice {
         }
     }
 
+    fn is_system_b(&self) -> bool {
+        self.mask_version == SYSTEM_B
+    }
+
+    /// Position in `load_states`, if the object can be loaded.
+    fn loadable(&self, object: u8) -> Option<usize> {
+        let last = if self.is_system_b() { 5 } else { 4 };
+        (1..=last)
+            .contains(&object)
+            .then(|| usize::from(object) - 1)
+    }
+
+    /// Tables and settings are protected unless they are being loaded.
+    fn may_write(&self, range: Range<usize>) -> bool {
+        if range.start < 0x4000 {
+            return true;
+        }
+        if !self.is_system_b() {
+            return self.load_states.contains(&LOADING);
+        }
+        (0..AREAS.len()).any(|index| {
+            let area = self.area(index);
+            self.load_states[index] == LOADING && area.start <= range.start && range.end <= area.end
+        })
+    }
+
+    /// The memory that System B has reserved for an object.
+    fn area(&self, index: usize) -> Range<usize> {
+        let start = AREAS[index].start;
+        start..start + self.reserved[index]
+    }
+
     fn property(&self, object: u8, id: u8) -> Option<Vec<u8>> {
-        match (object, id) {
-            (1..=4, PID_LOAD_STATE) => Some(vec![self.load_states[usize::from(object) - 1]]),
+        let index = self.loadable(object);
+        match (index, id) {
+            (Some(index), PID_LOAD_STATE) => Some(vec![self.load_states[index]]),
+            (Some(index), PID_TABLE_REFERENCE) if self.is_system_b() => {
+                let area = self.area(index);
+                let start = if area.is_empty() { 0 } else { area.start };
+                Some((start as u32).to_be_bytes().to_vec())
+            }
+            (Some(index), PID_STAMP) if self.is_system_b() => {
+                let data = &self.memory[self.area(index)];
+                let mut stamp = (data.len() as u32).to_be_bytes().to_vec();
+                stamp.extend([0, 0xFF]);
+                stamp.extend(checksum(data).to_be_bytes());
+                Some(stamp)
+            }
             _ => self.properties.get(&(object, id)).cloned(),
         }
     }
 
     fn write_property(&mut self, object: u8, id: u8, value: &[u8]) -> Option<Vec<u8>> {
-        if let (1..=4, PID_LOAD_STATE, Some(event)) = (object, id, value.first()) {
-            let state = &mut self.load_states[usize::from(object) - 1];
+        let index = self.loadable(object);
+        if let (Some(index), PID_LOAD_STATE, Some(event)) = (index, id, value.first()) {
+            let state = &mut self.load_states[index];
             *state = match (*state, event) {
                 (_, 4) => UNLOADED,
                 (_, 1) => LOADING,
                 (LOADING, 2) => LOADED,
                 (state, _) => state,
             };
-            let state = *state;
+            if self.is_system_b() {
+                self.reserve(index, value);
+                return Some(vec![self.load_states[index]]);
+            }
+            let state = self.load_states[index];
             // The task segment names the application the content belongs to.
             if let (LOADING, [3, 2, _, _, _, application @ ..]) = (state, value) {
                 let key = (object, PID_PROGRAM_VERSION);
@@ -206,6 +295,27 @@ impl SimulatedDevice {
         Some(value.to_vec())
     }
 
+    /// Frees the memory of an unloaded object, or reserves some while loading.
+    fn reserve(&mut self, index: usize, value: &[u8]) {
+        match (self.load_states[index], value) {
+            (UNLOADED, _) => self.reserved[index] = 0,
+            (LOADING, [3, 0x0B, a, b, c, d, mode, fill, ..]) => {
+                let size = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+                if size > AREAS[index].len() {
+                    self.load_states[index] = LOAD_ERROR;
+                    return;
+                }
+                self.reserved[index] = size;
+                if *mode == 1 {
+                    let area = self.area(index);
+                    self.memory[area].fill(*fill);
+                }
+            }
+            (LOADING, [3, ..]) => self.load_states[index] = LOAD_ERROR,
+            _ => {}
+        }
+    }
+
     fn description(&self, object: u8, id: u8, index: u8) -> Vec<u8> {
         let mut ids: Vec<u8> = self
             .properties
@@ -213,8 +323,11 @@ impl SimulatedDevice {
             .filter(|k| k.0 == object)
             .map(|k| k.1)
             .collect();
-        if (1..=4).contains(&object) {
+        if self.loadable(object).is_some() {
             ids.push(PID_LOAD_STATE);
+            if self.is_system_b() {
+                ids.extend([PID_TABLE_REFERENCE, PID_STAMP]);
+            }
         }
         ids.sort_unstable();
         let found = if id == 0 {
@@ -227,6 +340,20 @@ impl SimulatedDevice {
             None => vec![object, id, index, 0, 0, 0, 0],
         }
     }
+}
+
+/// CRC-16 with the polynomial 0x1021 that starts with 0xFFFF.
+fn checksum(data: &[u8]) -> u16 {
+    data.iter().fold(0xFFFF, |start, byte| {
+        (0..8).fold(start ^ u16::from(*byte) << 8, |crc, _| {
+            let shifted = crc << 1;
+            if crc & 0x8000 == 0 {
+                shifted
+            } else {
+                shifted ^ 0x1021
+            }
+        })
+    })
 }
 
 fn encode(control: u8, service: u16, body: &[u8]) -> Vec<u8> {

@@ -5,7 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Error, Identity, SecureUser, Tunnel, crypto};
-use knx_sim::{LOADED, LOADING, Passwords, Shared, SimulatedDevice, Simulator, lock};
+use knx_sim::{
+    LOAD_ERROR, LOADED, LOADING, Passwords, Shared, SimulatedDevice, Simulator, UNLOADED, lock,
+};
 
 const DEVICE: u16 = 0x1105;
 
@@ -176,4 +178,45 @@ fn a_new_device_takes_an_address_until_it_restarts() {
     assert_eq!(broadcast(&mut tunnel, &READ), None);
     assert_eq!(broadcast(&mut tunnel, &[0x00, 0xC0, 0x11, 0x06]), None);
     assert_eq!(lock(&simulator).device.address, DEVICE);
+}
+
+#[test]
+fn a_system_b_device_decides_where_the_content_is_stored() {
+    let simulator = Simulator::new(SimulatedDevice::new(DEVICE, 0x07B0));
+    let mut tunnel = Tunnel::connect(udp(&simulator)).unwrap();
+    let mut device = Device::connect(&mut tunnel, DEVICE, Access::ReadWrite).unwrap();
+    assert_eq!(device.descriptor().unwrap(), 0x07B0);
+    // The group objects come before the application.
+    assert_eq!(device.read_property(3, 1, 1).unwrap(), [0, 9]);
+    assert_eq!(device.read_property(4, 1, 1).unwrap(), [0, 3]);
+
+    let control =
+        |device: &mut Device<'_>, value: [u8; 10]| device.write_property(1, 5, 1, &value).unwrap();
+    let unload = [4, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let start = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let complete = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let reserve = |high: u8, low: u8| [3, 0x0B, 0, 0, high, low, 1, 0xEE, 0, 0];
+
+    assert_eq!(control(&mut device, unload), [UNLOADED]);
+    assert_eq!(device.read_property(1, 7, 1).unwrap(), [0; 4]);
+    assert_eq!(control(&mut device, start), [LOADING]);
+    assert_eq!(control(&mut device, reserve(0, 4)), [LOADING]);
+    let place = device.read_property(1, 7, 1).unwrap();
+    let place = u16::from_be_bytes([place[2], place[3]]);
+    assert_eq!(device.read_memory(place, 4).unwrap(), [0xEE; 4]);
+    device.write_memory(place, &[0, 1, 0x0A, 3]).unwrap();
+    // Nothing was reserved after it.
+    assert!(matches!(
+        device.write_memory(place + 4, &[9]),
+        Err(Error::DeviceRefused(_))
+    ));
+    assert_eq!(control(&mut device, complete), [LOADED]);
+    assert!(matches!(
+        device.write_memory(place, &[9]),
+        Err(Error::DeviceRefused(_))
+    ));
+    assert_eq!(device.read_property(1, 27, 1).unwrap()[..4], [0, 0, 0, 4]);
+
+    control(&mut device, start);
+    assert_eq!(control(&mut device, reserve(0xFF, 0xFF)), [LOAD_ERROR]);
 }
