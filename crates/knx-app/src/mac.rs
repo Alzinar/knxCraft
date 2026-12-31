@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui;
-use egui::{Context, Event, Key, KeyboardShortcut, ViewportCommand};
+use egui::{Context, Event, Key, KeyboardShortcut, ViewportCommand, ViewportId};
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{
     AboutMetadata, CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem,
@@ -36,6 +36,7 @@ pub struct State {
 /// What the user has chosen in the menu, unless it was a shortcut.
 pub enum Choice {
     View(DeviceView),
+    Monitor,
     Language(Language),
 }
 
@@ -43,8 +44,17 @@ pub struct NativeMenu {
     menu: Menu,
     state: Option<State>,
     chosen: Receiver<String>,
-    /// For the next frame.
-    pub keys: Vec<Event>,
+    /// For the next frame of a window.
+    keys: Vec<(ViewportId, Event)>,
+}
+
+/// The window that the user is working in.
+pub fn focused_window(ctx: &Context) -> ViewportId {
+    ctx.input(|input| {
+        let mut windows = input.raw.viewports.iter();
+        let focused = windows.find(|(_, window)| window.focused == Some(true));
+        focused.map_or(ViewportId::ROOT, |(id, _)| *id)
+    })
 }
 
 impl NativeMenu {
@@ -81,8 +91,17 @@ impl NativeMenu {
         }
     }
 
+    /// The keys that this window gets.
+    pub fn take_keys(&mut self, window: ViewportId) -> impl Iterator<Item = Event> {
+        let keys = self
+            .keys
+            .extract_if(.., move |(target, _)| *target == window);
+        keys.map(|(_, key)| key)
+    }
+
     pub fn choices(&mut self, ctx: &Context) -> Vec<Choice> {
         let mut choices = Vec::new();
+        let focused = focused_window(ctx);
         while let Ok(id) = self.chosen.try_recv() {
             let is_choosing_file = self.state.is_some_and(|state| state.is_choosing_file);
             let shortcut = match id.as_str() {
@@ -96,15 +115,15 @@ impl NativeMenu {
                 "redo" => REDO,
                 "select all" => SELECT_ALL,
                 "cut" => {
-                    ctx.send_viewport_cmd(ViewportCommand::RequestCut);
+                    ctx.send_viewport_cmd_to(focused, ViewportCommand::RequestCut);
                     continue;
                 }
                 "copy" => {
-                    ctx.send_viewport_cmd(ViewportCommand::RequestCopy);
+                    ctx.send_viewport_cmd_to(focused, ViewportCommand::RequestCopy);
                     continue;
                 }
                 "paste" => {
-                    ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                    ctx.send_viewport_cmd_to(focused, ViewportCommand::RequestPaste);
                     continue;
                 }
                 "buildings" => {
@@ -115,6 +134,10 @@ impl NativeMenu {
                     choices.push(Choice::View(DeviceView::Topology));
                     continue;
                 }
+                "monitor" => {
+                    choices.push(Choice::Monitor);
+                    continue;
+                }
                 code => {
                     let mut all = Language::ALL.into_iter();
                     let language = all.find(|language| language.code() == code);
@@ -122,16 +145,22 @@ impl NativeMenu {
                     continue;
                 }
             };
+            // Everything else is about the project, which has the main window.
+            let target = match id.as_str() {
+                "undo" | "redo" | "select all" => focused,
+                _ => ViewportId::ROOT,
+            };
             for pressed in [true, false] {
-                self.keys.push(Event::Key {
+                let key = Event::Key {
                     key: shortcut.logical_key,
                     physical_key: None,
                     pressed,
                     repeat: false,
                     modifiers: shortcut.modifiers | egui::Modifiers::MAC_CMD,
-                });
+                };
+                self.keys.push((target, key));
             }
-            ctx.request_repaint();
+            ctx.request_repaint_of(target);
         }
         choices
     }
@@ -225,6 +254,8 @@ fn build(state: State) -> Result<(Menu, Submenu)> {
         &[
             &choice("buildings", t.buildings, !is_topology),
             &choice("topology", t.topology, is_topology),
+            &line(),
+            &entry("monitor", t.monitor, true, command, None),
             &line(),
             &Submenu::with_items(t.language, true, &languages)?,
         ],

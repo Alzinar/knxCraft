@@ -294,13 +294,13 @@ impl Server {
 }
 
 /// What a user calls a group: a group address, or a range of them.
-enum Target {
+pub(crate) enum Target {
     Address(GroupAddress),
     Range { start: u16, end: u16 },
 }
 
 impl Target {
-    fn parse(written: &str, style: GroupAddressStyle) -> Result<Self, String> {
+    pub(crate) fn parse(written: &str, style: GroupAddressStyle) -> Result<Self, String> {
         let invalid = || format!("{written} is not a group address or group of this project");
         let parts: Vec<&str> = written.split(['/', '-']).collect();
         let number = |index: usize, max: u16| -> Result<u16, String> {

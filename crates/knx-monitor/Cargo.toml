@@ -1,0 +1,16 @@
+[package]
+name = "knx-monitor"
+description = "Records the telegrams on a KNX bus and shows them with the names of a project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+knx-ip = { path = "../knx-ip" }
+knx-project = { path = "../knx-project" }
+
+[dev-dependencies]
+knx-sim = { path = "../knx-sim" }
+zip = { version = "8", default-features = false, features = ["aes-crypto"] }

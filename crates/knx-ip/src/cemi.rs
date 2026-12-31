@@ -61,6 +61,32 @@ impl Data {
     }
 }
 
+/// A telegram that somebody else has sent on the bus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusTelegram {
+    pub source: u16,
+    /// A group address if `to_group`, where 0 means all devices, or else an
+    /// individual address.
+    pub destination: u16,
+    pub to_group: bool,
+    /// Transport and application layer, without the length.
+    pub tpdu: Vec<u8>,
+}
+
+impl BusTelegram {
+    /// `None` for confirmations of own telegrams, and for anything else that did
+    /// not come from the bus.
+    pub fn parse(cemi: &[u8]) -> Option<Self> {
+        let data = Data::parse(cemi)?;
+        (data.message == INDICATION).then_some(Self {
+            source: data.source,
+            destination: data.destination,
+            to_group: data.to_group,
+            tpdu: data.tpdu,
+        })
+    }
+}
+
 /// A telegram with system priority to one device. The interface fills in the
 /// source address.
 pub(crate) fn to_device(device: u16, tpdu: &[u8]) -> Vec<u8> {
@@ -100,7 +126,8 @@ pub fn describe(cemi: &[u8]) -> String {
     format!("{target} {}", describe_tpdu(&data.tpdu))
 }
 
-fn describe_tpdu(tpdu: &[u8]) -> String {
+/// The service in words, with its data after a space.
+pub fn describe_tpdu(tpdu: &[u8]) -> String {
     match tpdu {
         [0x80] => return "Connect".into(),
         [0x81] => return "Disconnect".into(),

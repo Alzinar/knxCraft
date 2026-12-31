@@ -14,7 +14,7 @@ mod tunnel;
 
 use std::fmt;
 
-pub use cemi::{Direction, Telegram, describe};
+pub use cemi::{BusTelegram, Direction, Telegram, describe, describe_tpdu};
 pub use device::{Access, Device};
 pub use discovery::{FoundInterface, search, search_at};
 pub use interface::{Interface, PORT};

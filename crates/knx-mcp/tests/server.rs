@@ -3,6 +3,9 @@
 
 #[path = "../../knx-load/tests/common/mod.rs"]
 mod common;
+#[path = "../../knx-app/tests/common/mod.rs"]
+#[allow(dead_code)]
+mod house;
 
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::TcpListener;
@@ -16,7 +19,8 @@ use serde_json::{Value, json};
 
 struct Client {
     server: Child,
-    input: ChildStdin,
+    /// `None` after the client has hung up.
+    input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     id: u32,
 }
@@ -29,7 +33,7 @@ impl Client {
             .spawn()
             .unwrap();
         Self {
-            input: server.stdin.take().unwrap(),
+            input: server.stdin.take(),
             output: BufReader::new(server.stdout.take().unwrap()),
             server,
             id: 0,
@@ -40,7 +44,7 @@ impl Client {
         self.id += 1;
         let request =
             json!({ "jsonrpc": "2.0", "id": self.id, "method": method, "params": params });
-        writeln!(self.input, "{request}").unwrap();
+        writeln!(self.input.as_mut().unwrap(), "{request}").unwrap();
         let mut line = String::new();
         self.output.read_line(&mut line).unwrap();
         let answer: Value = serde_json::from_str(&line).unwrap();
@@ -104,12 +108,12 @@ fn speaks_both_forms_of_the_protocol() {
     assert_eq!(old["result"]["protocolVersion"], "2025-06-18");
     // Notifications get no answer, so the next line answers the next request.
     writeln!(
-        client.input,
+        client.input.as_mut().unwrap(),
         r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
     )
     .unwrap();
     let tools = client.request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 23);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 26);
     let unknown = client.request("tools/call", json!({ "name": "nothing" }));
     assert_eq!(unknown["error"]["code"], -32602);
     assert_eq!(
@@ -767,4 +771,100 @@ fn asks_an_interface_who_it_is() {
             .call("find_interfaces", json!({ "port": 0, "host": "127.0.0.1" }))
             .is_err()
     );
+}
+
+#[test]
+fn records_the_telegrams_on_the_bus() {
+    let simulator = button();
+    let interface = json!({ "host": "127.0.0.1", "port": serve(&simulator).port() });
+    let mut client = Client::start();
+    let path = file("house.knxproj");
+    std::fs::write(&path, house::project(false)).unwrap();
+    let opened = client.call("open_project", json!({ "path": path }));
+    let project = opened.unwrap()["project"].clone();
+    let started = client.call(
+        "start_recording",
+        json!({ "interface": interface, "project": project }),
+    );
+    let started = started.unwrap();
+    assert_eq!(started["state"], "recording");
+    let recording = started["recording"].clone();
+
+    // From a device in the kitchen, to 1/1/1, and from the living room to 1/1/11
+    let send = |source, group, value: u8| {
+        lock(&simulator).send_to_group(source, group, &[0, 0x80 | value]);
+    };
+    send(0x110A, 0x0901, 1);
+    let read = |client: &mut Client, more: Value| {
+        let mut arguments = json!({ "recording": recording });
+        for (name, value) in more.as_object().unwrap() {
+            arguments[name] = value.clone();
+        }
+        client.call("read_recording", arguments)
+    };
+    let first = read(&mut client, json!({ "wait_seconds": 20, "language": "de" })).unwrap();
+    let telegram = &first["telegrams"][0];
+    for (name, value) in [
+        ("destination", "1/1/1"),
+        ("destination_name", "Küche Deckenlicht"),
+        ("source", "1.1.10"),
+        ("source_name", "Aktor Küche"),
+        ("type", "Write"),
+        ("value", "Ein"),
+        ("bytes", "01"),
+    ] {
+        assert_eq!(telegram[name], value);
+    }
+    send(0x1114, 0x090B, 0);
+    let second = json!({ "after": first["next_after"], "wait_seconds": 20 });
+    let second = read(&mut client, second).unwrap();
+    assert_eq!(second["telegrams"][0]["value"], "Off");
+    assert_eq!(second["next_after"], 2);
+
+    let locations = client.call("list_locations", json!({ "project": project }));
+    let floor = &locations.unwrap()["locations"][0]["locations"][0];
+    let kitchen = &floor["locations"][0];
+    assert_eq!(kitchen["name"], "Küche");
+    for (filter, expected) in [
+        (json!({}), json!([1, 2])),
+        (json!({ "groups": ["1/1/11"] }), json!([2])),
+        (json!({ "groups": ["1/1"], "value": "on" }), json!([1])),
+        (json!({ "locations": [kitchen["id"]] }), json!([1])),
+        (json!({ "locations": [floor["id"]] }), json!([1, 2])),
+        (json!({ "source_name": "=Aktor Wohnzimmer" }), json!([2])),
+        (json!({ "type": "Read" }), json!([])),
+        (json!({ "count": 1 }), json!([1])),
+    ] {
+        let found = read(&mut client, filter.clone()).unwrap();
+        let telegrams = found["telegrams"].as_array().unwrap().iter();
+        let numbers: Value = telegrams.map(|t| t["number"].clone()).collect();
+        assert_eq!(numbers, expected, "{filter}");
+        assert_eq!(found["has_more"], filter.get("count").is_some());
+    }
+    assert!(read(&mut client, json!({ "groups": ["1/99"] })).is_err());
+    assert!(read(&mut client, json!({ "locations": ["nowhere"] })).is_err());
+
+    let mut control = |action: &str| {
+        let arguments = json!({ "recording": recording, "action": action });
+        client.call("control_recording", arguments)
+    };
+    assert_eq!(control("pause").unwrap()["state"], "paused");
+    assert_eq!(control("resume").unwrap()["state"], "recording");
+    assert_eq!(control("clear").unwrap()["recorded"], 0);
+    assert_eq!(control("stop").unwrap()["state"], "stopped");
+    assert!(control("resume").is_err());
+    assert!(!lock(&simulator).has_tunnel());
+
+    // A recording also works without a project, and ends with the server.
+    let started = client.call("start_recording", json!({ "interface": interface }));
+    let recording = started.unwrap()["recording"].clone();
+    send(0x110A, 0x0901, 1);
+    let arguments = json!({ "recording": recording, "wait_seconds": 20 });
+    let found = client.call("read_recording", arguments).unwrap();
+    assert_eq!(found["telegrams"][0]["destination"], "1/1/1");
+    assert_eq!(found["telegrams"][0]["destination_name"], "");
+    assert!(lock(&simulator).has_tunnel());
+    client.input = None;
+    client.server.wait().unwrap();
+    assert!(!lock(&simulator).has_tunnel());
 }

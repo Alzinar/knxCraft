@@ -2,7 +2,8 @@
 //! symbols on some systems.
 
 use eframe::egui;
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Atom, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use knx_project::PlaceKind;
 
 use crate::program::{Mark, Status};
 
@@ -25,7 +26,7 @@ pub enum Icon {
 
 impl Icon {
     /// For the type of a place in the project.
-    pub fn of_space(kind: &str) -> Self {
+    fn of_space(kind: &str) -> Self {
         match kind {
             "Building" => Self::Building,
             "BuildingPart" => Self::BuildingPart,
@@ -36,6 +37,13 @@ impl Icon {
             "Area" => Self::Area,
             "Ground" => Self::Ground,
             _ => Self::Room,
+        }
+    }
+
+    pub fn of_place(kind: &PlaceKind) -> Self {
+        match kind {
+            PlaceKind::Space(kind) => Self::of_space(kind),
+            PlaceKind::Area | PlaceKind::Line => Self::Line,
         }
     }
 
@@ -167,6 +175,73 @@ pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, plain: Option<Color32>) {
             circle((0.23, 0.5), 0.14);
             circle((0.78, 0.22), 0.14);
             circle((0.78, 0.78), 0.14);
+        }
+    }
+}
+
+/// To put before the text of a widget.
+pub fn icon_atom(icon: Icon) -> Atom<'static> {
+    Atom::paint(vec2(14.0, 14.0), move |ui, args| {
+        paint_icon(ui, args.rect, icon, None);
+    })
+}
+
+/// What a button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Start,
+    Pause,
+    Clear,
+    ResetFilter,
+}
+
+/// To put before the text of a button. It has the color of the text, or `color`.
+pub fn action_atom(action: Action, color: Option<Color32>) -> Atom<'static> {
+    Atom::paint(vec2(12.0, 12.0), move |ui, args| {
+        let color = color.unwrap_or(args.fallback_text_color);
+        paint_action(ui.painter(), args.rect, action, color);
+    })
+}
+
+fn paint_action(painter: &Painter, rect: Rect, action: Action, color: Color32) {
+    let at = |x: f32, y: f32| rect.min + vec2(x, y) * rect.width();
+    let line = Stroke::new(1.3, color);
+    let open = |points: &[(f32, f32)]| {
+        let points = points.iter().map(|(x, y)| at(*x, *y)).collect();
+        painter.add(Shape::line(points, line));
+    };
+    let fill = |from: Pos2, to: Pos2| {
+        painter.rect_filled(Rect::from_min_max(from, to), 1.0, color);
+    };
+    match action {
+        Action::Start => {
+            let points = vec![at(0.2, 0.06), at(0.92, 0.5), at(0.2, 0.94)];
+            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+        Action::Pause => {
+            fill(at(0.16, 0.1), at(0.4, 0.9));
+            fill(at(0.6, 0.1), at(0.84, 0.9));
+        }
+        // A waste bin.
+        Action::Clear => {
+            open(&[(0.06, 0.24), (0.94, 0.24)]);
+            open(&[(0.35, 0.24), (0.35, 0.06), (0.65, 0.06), (0.65, 0.24)]);
+            open(&[(0.17, 0.24), (0.23, 0.96), (0.77, 0.96), (0.83, 0.24)]);
+            open(&[(0.41, 0.42), (0.41, 0.78)]);
+            open(&[(0.59, 0.42), (0.59, 0.78)]);
+        }
+        // A funnel with a cross.
+        Action::ResetFilter => {
+            open(&[
+                (0.56, 0.62),
+                (0.56, 0.52),
+                (0.9, 0.08),
+                (0.02, 0.08),
+                (0.36, 0.52),
+                (0.36, 0.94),
+            ]);
+            open(&[(0.62, 0.68), (0.94, 1.0)]);
+            open(&[(0.94, 0.68), (0.62, 1.0)]);
         }
     }
 }

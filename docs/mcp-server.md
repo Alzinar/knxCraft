@@ -37,6 +37,9 @@ It supports the protocol version 2026-07-28 and the older ones with `initialize`
 | `plan_commissioning` | Checks that a new device in programming mode can get its address | nothing |
 | `commission_device` | Gives a new device its address and loads everything into it | **the real device** |
 | `find_interfaces` | Searches the local network for KNX IP interfaces | nothing |
+| `start_recording` | Begins to record the telegrams on the bus, in the background | nothing |
+| `read_recording` | Shows recorded telegrams, filtered by any column, by groups and by locations | nothing |
+| `control_recording` | Pauses, resumes, stops or clears a recording | the recording |
 
 There is no undo for edits. To get back, open the file again. `delete_device` refuses a
 device with links until the user has agreed to lose them. Devices without an address may look
@@ -47,6 +50,24 @@ if the memory of the device has changed since the plan was made. There is no pla
 the device does not have the settings of the project file.
 
 To undo a change, set the old values and program again, or program the device from ETS.
+
+## Recording the bus
+
+A recording only listens. It works without a project, but only the project gives names,
+and datapoint types for the values. `read_recording` can wait for the next telegram, so
+the assistant can ask the user to press a button and see what happens.
+
+- A recording needs a free tunnel of the interface until it is stopped.
+- It sees telegrams to group addresses and to all devices. Telegrams from one device to
+  another, for example while ETS programs a device, stay hidden, because an interface does
+  not pass them on to a tunnel.
+- The values of telegrams with KNX Data Secure are encrypted and shown as bytes.
+- It keeps the latest 100,000 telegrams, in memory only.
+- If the connection is lost, it is tried again. The answers say how often that happened,
+  because telegrams may be missing.
+
+The app shows the same in **View > Diagnostics view**. To try it without a real bus, run
+`cargo run -p knx-app --example simulated_bus -- <new.knxproj>`.
 
 ## Passwords
 

@@ -23,7 +23,8 @@ takes the path of a password file or the name of a keychain entry, which the use
 creates. Never read the password yourself. plan_programming only reads from the device. \
 Show its changes to the user and call program_device only after the user has \
 agreed to exactly these changes, because it writes to a real device and \
-restarts it.";
+restarts it. start_recording listens to the telegrams on the bus in the background \
+and sends nothing. Stop it when it is not needed any more.";
 
 /// Handles one message. `None` for messages that get no answer.
 pub fn handle(server: &mut Server, line: &[u8]) -> Option<Value> {
