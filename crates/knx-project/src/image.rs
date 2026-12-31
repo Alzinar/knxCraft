@@ -21,6 +21,8 @@ pub struct DeviceImage {
     /// System type of the device, for example `0x0701`.
     pub mask_version: u16,
     pub manufacturer: u16,
+    /// The one that has developed the application, if another one sells it.
+    pub original_manufacturer: Option<u16>,
     pub application_number: u16,
     pub application_version: u8,
     /// Kind of the physical external interface that the product needs.
@@ -28,11 +30,14 @@ pub struct DeviceImage {
     /// `ProductProcedure`, `MergedProcedure` or `DefaultProcedure`.
     pub load_procedure_style: String,
     /// Steps of the product's load procedures, as XML element names with their
-    /// attributes.
+    /// attributes. For products whose steps are merged with those of the system
+    /// type, a `LoadProcedure` comes before the steps of each place.
     pub load_steps: Vec<(String, Vec<(String, String)>)>,
     pub segments: Vec<Segment>,
     /// Settings that could not be placed, with the reason.
     pub problems: Vec<String>,
+    /// Settings that are a property of the device instead of memory.
+    pub properties: Vec<PropertySetting>,
     /// The group objects and their links, or the reason why their form in the
     /// memory is unknown.
     pub tables: Result<Tables, String>,
@@ -45,6 +50,29 @@ pub enum SegmentKind {
     /// The device decides about the address. The number is the load state
     /// machine that the memory belongs to.
     Relative(u8),
+}
+
+impl SegmentKind {
+    /// Where the memory starts. If the device decides about that, the number of
+    /// its object is in the highest 8 bits, and the rest counts from the start of
+    /// what belongs to that object.
+    pub fn start(self) -> u32 {
+        match self {
+            Self::Absolute(start) => start,
+            Self::Relative(object) => u32::from(object) << 24,
+        }
+    }
+}
+
+/// A setting that the device has as a property.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropertySetting {
+    /// ID of the parameter in the device, for example `P-212`.
+    pub id: String,
+    /// Index of the object and ID of the property, if both are fixed.
+    pub place: Option<(u8, u8)>,
+    /// `None` if the stored form of the value is unknown.
+    pub value: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -148,8 +176,9 @@ impl ProjectFile {
                 return;
             };
             let segment = segments.iter().find(|s| s.id == segment);
-            if let Some(SegmentKind::Absolute(start)) = segment.map(|segment| segment.kind) {
-                places.insert(place.key, (start as usize * 8 + offset, place.bits));
+            if let Some(segment) = segment {
+                let start = segment.kind.start() as usize;
+                places.insert(place.key, (start * 8 + offset, place.bits));
             }
         });
         let found = device.parameters.iter().filter_map(|parameter| {
@@ -240,6 +269,8 @@ struct Place<'a> {
     element: &'a Element,
     /// Segment and offset in bits. `None` if it is not stored in memory.
     memory: Option<(&'a str, usize)>,
+    /// The element that names a property of the device instead.
+    property: Option<&'a Element>,
     bits: usize,
 }
 
@@ -278,8 +309,10 @@ fn build(
         .filter_map(|parameter| Some(parameter.id.rsplit_once('_')?.0))
         .collect();
 
+    let mut properties = Vec::new();
     for_each_place(program, visible, &mut |place| {
         let Some((segment_id, offset)) = place.memory else {
+            properties.extend(property_setting(program, visible, &place));
             return;
         };
         let segment = segments.iter_mut().find(|s| s.id == segment_id);
@@ -348,6 +381,10 @@ fn build(
     let mut procedures = Vec::new();
     crate::program::collect(root, "LoadProcedure", &mut procedures);
     for procedure in procedures {
+        if let Some(place) = procedure.attribute("MergeId") {
+            let place = vec![("MergeId".to_owned(), place.to_owned())];
+            load_steps.push((procedure.name.clone(), place));
+        }
         steps(procedure, &mut load_steps);
     }
     let mask = root.attribute("MaskVersion").unwrap_or_default();
@@ -366,9 +403,13 @@ fn build(
     let tables = tables::build(device, element, program, visible, &segments);
     Ok(DeviceImage {
         address: device.address.clone(),
+        properties,
         tables,
         mask_version: hex(mask, "MaskVersion")?,
         manufacturer: hex(manufacturer, "Id")?,
+        original_manufacturer: root
+            .attribute("OriginalManufacturer")
+            .and_then(|m| u16::from_str_radix(m.strip_prefix("M-")?, 16).ok()),
         application_number: number("ApplicationNumber")? as u16,
         application_version: number("ApplicationVersion")? as u8,
         pei_type,
@@ -376,6 +417,38 @@ fn build(
         load_steps,
         segments,
         problems,
+    })
+}
+
+fn property_setting(
+    program: &Program,
+    visible: &Visible,
+    place: &Place,
+) -> Option<PropertySetting> {
+    let property = place.property?;
+    let number = |name| property.attribute(name).and_then(|v| v.parse::<u8>().ok());
+    let is_whole = offset(property, "Offset") == 0 && offset(property, "BitOffset") == 0;
+    let default = place.element.attribute("Value");
+    let value = visible.values.get(&place.key).map(String::as_str);
+    let value = value.or(default).unwrap_or_default();
+    let value_type = program.value_type(place.element);
+    let encoded = value_type.and_then(|value_type| value_type.encode(value));
+    // Long values are not numbers: each choice has its own bytes.
+    let binary = || {
+        let value_type = program.get(place.element.attribute("ParameterType")?)?;
+        let mut choices = Vec::new();
+        crate::program::collect(value_type, "Enumeration", &mut choices);
+        let choice = choices
+            .into_iter()
+            .find(|e| e.attribute("Value") == Some(value))?;
+        STANDARD.decode(choice.attribute("BinaryValue")?).ok()
+    };
+    Some(PropertySetting {
+        id: place.key.clone(),
+        place: number("ObjectIndex")
+            .zip(number("PropertyId"))
+            .filter(|_| is_whole),
+        value: encoded.or_else(binary),
     })
 }
 
@@ -499,6 +572,7 @@ fn for_each_place(program: &Program, visible: &Visible, visit: &mut dyn FnMut(Pl
                 .unwrap_or(0_usize)
         };
         for entry in parameters {
+            let property = entry.elements().find(|e| e.name == "Property");
             let memory = entry.elements().find(|e| e.name == "Memory");
             let memory = memory.and_then(|e| {
                 let offset = (base(e) + offset(e, "Offset")) * 8 + offset(e, "BitOffset");
@@ -512,6 +586,7 @@ fn for_each_place(program: &Program, visible: &Visible, visit: &mut dyn FnMut(Pl
                     key: key(id),
                     element,
                     memory: memory.map(|(segment, outer)| (segment, outer + inner)),
+                    property,
                     bits: program.value_type(element).map_or(0, |t| t.bits()),
                 });
             };

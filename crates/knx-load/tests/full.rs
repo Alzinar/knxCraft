@@ -2,6 +2,8 @@
 //! expected order of the telegrams comes from a recording of ETS 6.4.1 with
 //! another product, which is not part of this repository.
 
+// Not every test uses all of it.
+#[allow(dead_code)]
 mod common;
 
 use std::thread;

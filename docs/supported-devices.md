@@ -14,13 +14,13 @@ limits here are only about programming.
 
 | Device | Version | Supported | Tested | Comment |
 |---|---|---|---|---|
-| 2074 00 Wetterstation Plus | 2.7 | no | no | System type 0x07B0 (System B) |
+| 2074 00 Wetterstation Plus | 2.7 | partly | simulator | Not a new device: ETS has to load it for the first time |
 
 ## Hugo Müller
 
 | Device | Version | Supported | Tested | Comment |
 |---|---|---|---|---|
-| AS 36.03 knx | 1.0 | no | no | System type 0x07B0 (System B) |
+| AS 36.03 knx | 1.0 | no | no | System type 0x07B0 (System B): not checked with this product yet |
 
 ## MDT technologies
 
@@ -32,8 +32,8 @@ limits here are only about programming.
 | AKD-0424V.02 LED controller, 4 channels/RGBW | 2.5 | yes | yes | |
 | AKD-0424V.02 LED controller, 4 channels/RGBW | 2.6 | yes | yes | |
 | AKD-0424V.02 LED controller, 4 channels/RGBW | 2.8 | yes | yes | |
-| AKH-0600.03 heating actuator, 6 channels | 3.3 | no | no | System type 0x07B0 (System B) |
-| AKH-0800.03 heating actuator, 8 channels | 3.3 | no | no | System type 0x07B0 (System B) |
+| AKH-0600.03 heating actuator, 6 channels | 3.3 | no | no | System type 0x07B0 (System B): not checked with this product yet |
+| AKH-0800.03 heating actuator, 8 channels | 3.3 | no | no | System type 0x07B0 (System B): not checked with this product yet |
 | AMS-1216.03 switch actuator with current measurement, 12 channels | 3.0 | yes | no | |
 | BE-02001.02 push button interface, 2 channels | 3.2 | yes | no | |
 | BE-GT2Tx.02 glass push button II Smart | 3.1 | yes | simulator | |
@@ -45,8 +45,8 @@ limits here are only about programming.
 | SCN-G360D3.03 glass presence detector | 4.4 | yes | no | |
 | SCN-G360K3.03 glass presence detector | 4.4 | yes | no | |
 | SCN-IP000.03 IP interface | 2.1 | no | no | System type 0x0012 |
-| SCN-IP000.03 IP interface, e-mail part | 2.0 | no | no | System type 0x07B0 (System B) |
-| SCN-P360K3.03 presence detector | 4.4 | yes | no | |
+| SCN-IP000.03 IP interface, e-mail part | 2.0 | no | no | System type 0x07B0 (System B): not checked with this product yet |
+| SCN-P360K3.03 presence detector | 4.4 | yes | simulator | |
 | SCN-P360K4.03 presence detector | 4.4 | yes | no | |
 | STC-0960.01 power supply with diagnosis, 960 mA | 1.1 | yes | no | |
 

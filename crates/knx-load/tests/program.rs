@@ -2,6 +2,8 @@
 //! the telegrams comes from a recording of ETS 6.4.1 with another product,
 //! which is not part of this repository.
 
+// Not every test uses all of it.
+#[allow(dead_code)]
 mod common;
 
 use std::thread;
@@ -139,7 +141,7 @@ fn programs_like_ets() {
     let before = job.read(&mut tunnel).unwrap();
     assert_eq!(before[0].data, LOADED_MEMORY);
     let change = Change {
-        address: START as u16 + 3,
+        address: START as u32 + 3,
         before: 0x09,
         after: 0x29,
     };
@@ -458,7 +460,7 @@ fn keeps_hidden_settings_of_the_device() {
     assert_eq!(old_job.unexpected(&before), []);
     let kept = job.kept(&before);
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].address, hidden as u16);
+    assert_eq!(kept[0].address, hidden as u32);
     assert_eq!((kept[0].device, kept[0].project), (7, 5));
     assert_eq!(kept[0].settings, ["P-5"]);
     assert_eq!(job.changes(&before).len(), 1);
@@ -479,17 +481,17 @@ fn keeps_hidden_settings_of_the_device() {
     let before = job.read(&mut tunnel).unwrap();
     assert!(job.kept(&before).is_empty());
     let unexpected = old_job.unexpected(&before);
-    assert!(unexpected.iter().all(|c| c.address != hidden as u16));
+    assert!(unexpected.iter().all(|c| c.address != hidden as u32));
     let written = |job: &Job| {
         let changes = job.changes(&before);
-        let change = changes.iter().find(|c| c.address == hidden as u16);
+        let change = changes.iter().find(|c| c.address == hidden as u32);
         change.map(|change| change.after)
     };
     assert_eq!(written(&job), Some(77));
     let (job, old_job) = both_jobs(&shown, &open());
     assert_eq!(written(&job), Some(5));
     let unexpected = old_job.unexpected(&before);
-    assert!(unexpected.iter().any(|c| c.address == hidden as u16));
+    assert!(unexpected.iter().any(|c| c.address == hidden as u32));
 }
 
 #[test]
@@ -503,7 +505,7 @@ fn keeps_settings_that_are_never_shown_unless_they_are_calculated_anew() {
     let mut memory = LOADED_MEMORY.to_vec();
     memory[3] = 0x19;
     let memory = [Block {
-        address: START as u16,
+        address: START as u32,
         data: memory,
     }];
 
@@ -533,7 +535,7 @@ fn refuses_unexpected_memory() {
     let before = job.read(&mut tunnel).unwrap();
     // Somebody else programs the device in the meantime.
     lock(&simulator).device.memory[START + 1] = 9;
-    let changed = START as u16 + 1;
+    let changed = START as u32 + 1;
     assert!(matches!(
         job.program(&mut tunnel, &before, &mut false),
         Err(Error::MemoryChanged(address)) if address == changed

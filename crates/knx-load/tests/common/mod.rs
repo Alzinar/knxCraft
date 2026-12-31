@@ -43,13 +43,11 @@ pub fn archive_with_code(code: Option<&str>) -> Vec<u8> {
 }
 
 /// The project with a change in the product data.
-#[allow(dead_code)]
 pub fn archive_with_program(from: &str, to: &str) -> Vec<u8> {
     archive_with_changes(&[(from, to)])
 }
 
 /// The project with several changes in the product data.
-#[allow(dead_code)]
 pub fn archive_with_changes(changes: &[(&str, &str)]) -> Vec<u8> {
     let mut program = include_str!("../fixtures/program.xml").to_owned();
     for (from, to) in changes {
@@ -110,7 +108,6 @@ pub fn serve(simulator: &Shared) -> SocketAddr {
 }
 
 /// A connection to the simulator that breaks down.
-#[allow(dead_code)]
 pub struct Cut {
     pub address: SocketAddr,
     /// The device after each datagram: load states, first byte of the address
@@ -122,7 +119,6 @@ pub type State = ([u8; 5], u8, usize);
 
 /// Passes on this many datagrams, counted in both directions, and loses all
 /// that follow.
-#[allow(dead_code)]
 pub fn serve_cut(simulator: &Shared, limit: usize) -> Cut {
     let front = UdpSocket::bind("127.0.0.1:0").unwrap();
     let back = UdpSocket::bind("127.0.0.1:0").unwrap();

@@ -146,6 +146,15 @@ pub fn describe_tpdu(tpdu: &[u8]) -> String {
         }
         _ => format!("{name} {}", hex(data)),
     };
+    let user_memory = |name: &str| match data {
+        [head, high, low, bytes @ ..] => format!(
+            "{name} 0x{:X}{high:02X}{low:02X} ({}) {}",
+            head >> 4,
+            head & 15,
+            hex(bytes)
+        ),
+        _ => format!("{name} {}", hex(data)),
+    };
     let property = |name: &str| match data {
         [object, id, count, start, bytes @ ..] => format!(
             "{name} object {object} property {id} start {} count {} {}",
@@ -173,6 +182,9 @@ pub fn describe_tpdu(tpdu: &[u8]) -> String {
         0x200..=0x23F => memory("MemoryRead"),
         0x240..=0x27F => memory("MemoryResponse"),
         0x280..=0x2BF => memory("MemoryWrite"),
+        0x2C0 => user_memory("UserMemoryRead"),
+        0x2C1 => user_memory("UserMemoryResponse"),
+        0x2C2 => user_memory("UserMemoryWrite"),
         0x300..=0x33F => "DescriptorRead".into(),
         0x340..=0x37F => format!("DescriptorResponse {}", hex(data)),
         0x380 => "Restart".into(),
@@ -181,6 +193,8 @@ pub fn describe_tpdu(tpdu: &[u8]) -> String {
         0x3D5 => property("PropertyRead"),
         0x3D6 => property("PropertyResponse"),
         0x3D7 => property("PropertyWrite"),
+        0x3D8 => format!("PropertyDescriptionRead {}", hex(data)),
+        0x3D9 => format!("PropertyDescriptionResponse {}", hex(data)),
         _ => format!("0x{service:03X} {}", hex(data)),
     };
     text.trim_end().to_owned()

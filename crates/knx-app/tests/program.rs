@@ -1,6 +1,7 @@
 //! Programs a made-up push button on the simulated bus from the app.
 
 #[path = "../../knx-load/tests/common/mod.rs"]
+#[allow(dead_code)]
 mod common;
 mod window;
 

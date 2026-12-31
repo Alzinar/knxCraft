@@ -1,5 +1,5 @@
 use knx_ip::Error as BusError;
-use knx_load::Error as LoadError;
+use knx_load::{Error as LoadError, format_place};
 use knx_project::{Error, GroupAddress, GroupAddressStyle, PlaceKind};
 
 use crate::program::{Button, Mark, Problem, Status};
@@ -506,8 +506,12 @@ impl Texts {
             }
             LoadError::AlreadyLoaded => "Das Gerät hat schon eine Applikation.".to_owned(),
             LoadError::NotStored(address) => format!(
-                "Das Gerät wurde programmiert, hat aber bei 0x{address:04X} nicht den geschriebenen                 Inhalt."
+                "Das Gerät wurde programmiert, hat aber bei {} nicht den geschriebenen                 Inhalt.",
+                format_place(*address)
             ),
+            LoadError::Moved => "Das Gerät hat seine Applikation verschoben. Lade es mit der ETS \
+                vollständig."
+                .to_owned(),
             LoadError::Incomplete(error) => format!(
                 "Das Programmieren wurde unterbrochen. Das Gerät arbeitet nicht, bis es wieder                 programmiert ist. {}",
                 self.load_error(error)

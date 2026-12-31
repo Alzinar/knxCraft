@@ -3,8 +3,8 @@
 //!
 //! Three tables belong together: the group addresses that the device listens
 //! to, the associations between them and the objects, and the flags and sizes of
-//! the objects. Their form was compared with recordings of ETS 6.4.1 for a
-//! device of system type 0x0705.
+//! the objects. Their form was compared with recordings of ETS 6.4.1 for
+//! devices of the system types 0x0705 and 0x07B0 (System B).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,26 +30,43 @@ const SIZES: [&str; 15] = [
     "4 Bytes", "6 Bytes", "8 Bytes", "10 Bytes", "14 Bytes",
 ];
 
+/// System type whose devices decide where their tables are.
+const SYSTEM_B: &str = "MV-07B0";
+/// System B also has this flag. For other devices, the application knows it.
+const READ_ON_INIT: u8 = 1 << 5;
+
+/// Addresses are as in [`SegmentKind::start`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tables {
+    pub form: Form,
     /// Where the table of group addresses starts.
-    pub addresses_at: u16,
-    /// In ascending order. The table also holds the address of the device
-    /// itself in front of them.
+    pub addresses_at: u32,
+    /// In ascending order.
     pub addresses: Vec<u16>,
-    /// Bytes that the table takes with the most addresses that it can hold. The
-    /// memory after it belongs to the product.
-    pub addresses_size: usize,
-    pub associations_at: u16,
-    pub associations_size: usize,
+    pub associations_at: u32,
     /// Position of the group address, which starts at 1, and number of the
     /// object. The first one of an object is the address that it sends to.
-    pub associations: Vec<(u8, u8)>,
-    pub objects_at: u16,
-    /// Number of objects, a pointer of the product, and 4 bytes per object.
+    pub associations: Vec<(u16, u16)>,
+    pub objects_at: u32,
+    /// The whole table of the objects.
     pub objects: Vec<u8>,
-    /// The number of objects that a full download by ETS leaves in the table.
-    pub product_objects: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Form {
+    /// All counts and numbers have one byte. The table of the group addresses
+    /// also holds the address of the device itself in front of them. In front of
+    /// the objects is a pointer of the product, and each has 4 bytes.
+    Fixed {
+        /// Bytes that the table takes with the most addresses that it can hold.
+        /// The memory after it belongs to the product.
+        addresses_size: usize,
+        associations_size: usize,
+        /// The number of objects that a full download by ETS leaves in the table.
+        product_objects: u8,
+    },
+    /// All counts and numbers have two bytes, and so has each object.
+    SystemB,
 }
 
 /// The tables for programming, if it is known how ETS does that.
@@ -60,12 +77,14 @@ pub(crate) fn build(
     visible: &Visible,
     segments: &[Segment],
 ) -> Result<Tables, String> {
+    let links = Links::new(device)?;
+    if program.root().attribute("MaskVersion") == Some(SYSTEM_B) {
+        return system_b(&links, element, program, visible);
+    }
     let root = program.root();
     let place = |name: &str| -> Result<(u16, &Segment, usize), String> {
-        let mut found = Vec::new();
-        collect(root, name, &mut found);
         let known = || {
-            let table = found.first()?;
+            let table = table(root, name)?;
             let id = table.attribute("CodeSegment")?;
             if !matches!(table.attribute("Offset"), None | Some("0")) {
                 return None;
@@ -74,8 +93,7 @@ pub(crate) fn build(
             let SegmentKind::Absolute(start) = segment.kind else {
                 return None;
             };
-            let entries = table.attribute("MaxEntries").and_then(|n| n.parse().ok());
-            Some((start.try_into().ok()?, segment, entries.unwrap_or(0)))
+            Some((start.try_into().ok()?, segment, max_entries(table)))
         };
         known().ok_or_else(|| format!("the place of the {name} is unknown"))
     };
@@ -83,53 +101,26 @@ pub(crate) fn build(
     let (associations_at, associations_memory, max_associations) = place("AssociationTable")?;
     let (objects_at, objects_memory, _) = place("ComObjectTable")?;
 
-    let mut by_number: BTreeMap<u8, &GroupObject> = BTreeMap::new();
-    for object in &device.objects {
-        let number = object.number.ok_or_else(|| {
-            format!(
-                "a hidden group object has links: {} {}",
-                object.id, object.name
-            )
-        })?;
-        let number = u8::try_from(number).map_err(|_| format!("group object {number}"))?;
-        if by_number.insert(number, object).is_some() {
-            return Err(format!("the group object {number} is there twice"));
-        }
-    }
-
-    let addresses: BTreeSet<u16> = device
-        .objects
-        .iter()
-        .flat_map(|object| &object.links)
-        .map(|link| link.address.raw())
-        .collect();
-    let addresses: Vec<u16> = addresses.into_iter().collect();
-    // First the address that each object sends to, then all others.
-    let position = |raw: u16| addresses.iter().position(|a| *a == raw).unwrap_or(0) as u8 + 1;
-    let mut associations = Vec::new();
-    let mut others = Vec::new();
-    for (number, object) in &by_number {
-        for (index, link) in object.links.iter().enumerate() {
-            let list = if index == 0 {
-                &mut associations
-            } else {
-                &mut others
-            };
-            list.push((position(link.address.raw()), *number));
-        }
-    }
-    associations.append(&mut others);
     let fits = |count: usize, max: usize, segment: &Segment| {
         count <= max.min(255) && 2 * count < segment.data.len()
     };
     // The address of the device itself counts too.
-    if !fits(addresses.len() + 1, max_addresses, addresses_memory)
-        || !fits(associations.len(), max_associations, associations_memory)
+    if !fits(links.addresses.len() + 1, max_addresses, addresses_memory)
+        || !fits(
+            links.associations.len(),
+            max_associations,
+            associations_memory,
+        )
     {
-        return Err("the device has no room for so many links".to_owned());
+        return Err(NO_ROOM.to_owned());
     }
 
     let last = last_number(program)?;
+    let too_high = |number: &u16| u8::try_from(*number).is_err();
+    let numbers = links.by_number.keys().copied().chain(last);
+    if let Some(number) = numbers.into_iter().find(too_high) {
+        return Err(format!("group object {number}"));
+    }
     let count = last.map_or(0, |last| usize::from(last) + 1);
     let mut objects = objects_memory.data.clone();
     let product_objects = objects.first().copied().unwrap_or(0);
@@ -139,7 +130,7 @@ pub(crate) fn build(
     objects.truncate(3 + 4 * count);
     objects[0] = count as u8;
     for (number, entry) in objects[3..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let Some(object) = by_number.get(&(number as u8)) else {
+        let Some(object) = links.by_number.get(&(number as u16)) else {
             entry[2] &= !COMMUNICATION;
             continue;
         };
@@ -151,38 +142,164 @@ pub(crate) fn build(
                 "it was changed whether the object {number} reads its value after a start"
             ));
         }
-        let priority = priority(object, instance, visible)
-            .ok_or_else(|| format!("the priority of the object {number}"))?;
-        let flags = object.flags;
-        // An object without links does not communicate.
-        let communicates = flags.communication && !object.links.is_empty();
-        entry[2] = priority;
-        for (is_set, bit) in [
-            (communicates, COMMUNICATION),
-            (flags.read, READ),
-            (flags.write, WRITE),
-            (flags.transmit, TRANSMIT),
-            (flags.update, UPDATE),
-        ] {
-            if is_set {
-                entry[2] |= bit;
-            }
-        }
-        let size = SIZES.iter().position(|size| *size == object.size);
-        entry[3] = size.ok_or_else(|| format!("the size {} is unknown", object.size))? as u8;
+        let known = entry_of(object, instance, visible)?;
+        entry[2..].copy_from_slice(&known);
     }
     Ok(Tables {
+        form: Form::Fixed {
+            // The address of the device itself comes on top.
+            addresses_size: 1 + 2 * (max_addresses + 1),
+            associations_size: 1 + 2 * max_associations,
+            product_objects,
+        },
+        addresses_at: addresses_at.into(),
+        addresses: links.addresses,
+        associations_at: associations_at.into(),
+        associations: links.associations,
+        objects_at: objects_at.into(),
+        objects,
+    })
+}
+
+const NO_ROOM: &str = "the device has no room for so many links";
+
+/// The first two tables in a form that does not depend on the system type, and
+/// the objects that ETS shows.
+struct Links<'a> {
+    by_number: BTreeMap<u16, &'a GroupObject>,
+    addresses: Vec<u16>,
+    associations: Vec<(u16, u16)>,
+}
+
+impl<'a> Links<'a> {
+    fn new(device: &'a Device) -> Result<Self, String> {
+        let mut by_number: BTreeMap<u16, &GroupObject> = BTreeMap::new();
+        for object in &device.objects {
+            let number = object.number.ok_or_else(|| {
+                format!(
+                    "a hidden group object has links: {} {}",
+                    object.id, object.name
+                )
+            })?;
+            let number = u16::try_from(number).map_err(|_| format!("group object {number}"))?;
+            if by_number.insert(number, object).is_some() {
+                return Err(format!("the group object {number} is there twice"));
+            }
+        }
+        let addresses: BTreeSet<u16> = device
+            .objects
+            .iter()
+            .flat_map(|object| &object.links)
+            .map(|link| link.address.raw())
+            .collect();
+        let addresses: Vec<u16> = addresses.into_iter().collect();
+        // First the address that each object sends to, then all others.
+        let position = |raw: u16| addresses.iter().position(|a| *a == raw).unwrap_or(0) as u16 + 1;
+        let mut associations = Vec::new();
+        let mut others = Vec::new();
+        for (number, object) in &by_number {
+            for (index, link) in object.links.iter().enumerate() {
+                let list = if index == 0 {
+                    &mut associations
+                } else {
+                    &mut others
+                };
+                list.push((position(link.address.raw()), *number));
+            }
+        }
+        associations.append(&mut others);
+        Ok(Self {
+            by_number,
+            addresses,
+            associations,
+        })
+    }
+}
+
+/// Here the device decides about the places, and the product data says nothing
+/// about the content.
+fn system_b(
+    links: &Links,
+    element: &Element,
+    program: &Program,
+    visible: &Visible,
+) -> Result<Tables, String> {
+    for (name, count) in [
+        ("AddressTable", links.addresses.len()),
+        ("AssociationTable", links.associations.len()),
+    ] {
+        let table = table(program.root(), name);
+        let table = table.ok_or_else(|| format!("the place of the {name} is unknown"))?;
+        if table.attribute("CodeSegment").is_some() {
+            return Err(format!("the {name} has a fixed place"));
+        }
+        if count > max_entries(table) {
+            return Err(NO_ROOM.to_owned());
+        }
+    }
+    let count = last_number(program)?.unwrap_or(0);
+    let mut objects = count.to_be_bytes().to_vec();
+    objects.resize(2 + 2 * usize::from(count), 0);
+    for (number, object) in &links.by_number {
+        // The objects count from 1 here.
+        let index = usize::from(*number) * 2;
+        let invalid = || format!("group object {number}");
+        if *number == 0 {
+            return Err(invalid());
+        }
+        let entry = objects.get_mut(index..index + 2).ok_or_else(invalid)?;
+        let known = entry_of(object, instance(object, element, program), visible)?;
+        entry.copy_from_slice(&known);
+        if object.flags.read_on_init {
+            entry[0] |= READ_ON_INIT;
+        }
+    }
+    let [addresses_at, associations_at, objects_at] =
+        [1, 2, 3].map(|object| SegmentKind::Relative(object).start());
+    Ok(Tables {
+        form: Form::SystemB,
         addresses_at,
-        // The address of the device itself comes on top.
-        addresses_size: 1 + 2 * (max_addresses + 1),
-        addresses,
+        addresses: links.addresses.clone(),
         associations_at,
-        associations_size: 1 + 2 * max_associations,
-        associations,
+        associations: links.associations.clone(),
         objects_at,
         objects,
-        product_objects,
     })
+}
+
+fn table<'a>(root: &'a Element, name: &str) -> Option<&'a Element> {
+    let mut found = Vec::new();
+    collect(root, name, &mut found);
+    found.into_iter().next()
+}
+
+fn max_entries(table: &Element) -> usize {
+    let entries = table.attribute("MaxEntries").and_then(|n| n.parse().ok());
+    entries.unwrap_or(0)
+}
+
+/// The flags with the priority, and the size.
+fn entry_of(
+    object: &GroupObject,
+    instance: Option<&Element>,
+    visible: &Visible,
+) -> Result<[u8; 2], String> {
+    let priority = priority(object, instance, visible)
+        .ok_or_else(|| format!("the priority of the object {}", object.number.unwrap_or(0)))?;
+    let flags = object.flags;
+    // An object without links does not communicate.
+    let communicates = flags.communication && !object.links.is_empty();
+    let flags = [
+        (communicates, COMMUNICATION),
+        (flags.read, READ),
+        (flags.write, WRITE),
+        (flags.transmit, TRANSMIT),
+        (flags.update, UPDATE),
+    ];
+    let flags = flags.into_iter().filter(|(is_set, _)| *is_set);
+    let size = SIZES.iter().position(|size| *size == object.size);
+    let size = size.ok_or_else(|| format!("the size {} is unknown", object.size))?;
+    Ok([flags.fold(priority, |all, (_, bit)| all | bit), size as u8])
 }
 
 fn module_definitions(root: &Element) -> impl Iterator<Item = &Element> {
@@ -192,13 +309,13 @@ fn module_definitions(root: &Element) -> impl Iterator<Item = &Element> {
 
 /// The highest number of all group objects of the product, visible or not. In a
 /// module, the numbers count from an argument of each use of the module.
-fn last_number(program: &Program) -> Result<Option<u8>, String> {
+fn last_number(program: &Program) -> Result<Option<u16>, String> {
     let root = program.root();
     let mut numbers = Vec::new();
     let mut add = |object: &Element, base: i64| {
         let number = object.attribute("Number").unwrap_or_default();
         let number = number.parse::<i64>().ok().map(|n| n.saturating_add(base));
-        let number = number.and_then(|n| u8::try_from(n).ok());
+        let number = number.and_then(|n| u16::try_from(n).ok());
         numbers.push(number.ok_or_else(|| {
             let id = object.attribute("Id").unwrap_or_default();
             format!("the number of the group object {}", program.short(id))

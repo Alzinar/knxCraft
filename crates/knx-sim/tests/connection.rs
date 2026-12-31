@@ -244,6 +244,20 @@ fn a_system_b_device_has_room_for_large_settings() {
     let answer = ask(&[0x01, 0xFD, 2, a, b, c]);
     assert_eq!(answer, [0x01, 0xFE, 0, a, b, c, 1, 2]);
 
+    // The services that ETS uses: 4 bits of the address are in the first byte.
+    let head = |count: u8| [a << 4 | count, b, c];
+    assert_eq!(
+        ask(&[&[0x02, 0xC0][..], &head(2)].concat()),
+        [&[0x02, 0xC1][..], &head(2), &[1, 2]].concat()
+    );
+    // Answered in verify mode, with what is stored.
+    let write = [&[0x02, 0xC2][..], &head(2), &[3, 4]].concat();
+    ask(&[0x03, 0xD7, 0, 14, 0x10, 1, 4]);
+    let answer = ask(&write);
+    assert_eq!(answer, [&[0x02, 0xC1][..], &head(2), &[3, 4]].concat());
+    // Two bytes for the address and two for the object.
+    assert_eq!(ask(&[0x03, 0xD8, 2, 23, 0])[5], 0x94);
+
     for number in 1..=2 {
         let stamp = [0, 0, 0, number, 0, 0x32, 0, 0, 0, 0];
         ask(&[&[0x03, 0xD7, 4, 27, 0x10, number][..], &stamp].concat());

@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel};
-use knx_project::{DeviceImage, SegmentKind};
+use knx_project::{DeviceImage, Form, SegmentKind};
 
 use crate::{
     ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Job, LOAD_COMPLETED,
@@ -44,6 +44,14 @@ impl FullDownload {
         let unsupported = |what: &str| Error::Unsupported(what.to_owned());
         let job = Job::new(image)?;
         let tables = image.tables.clone().map_err(Error::Unsupported)?;
+        let Form::Fixed {
+            addresses_size,
+            associations_size,
+            ..
+        } = tables.form
+        else {
+            return Err(unsupported("loading a new device of this system type"));
+        };
         let mut steps = Vec::new();
         for (name, attributes) in &image.load_steps {
             let invalid = || unsupported(&format!("the load step {name}"));
@@ -78,19 +86,20 @@ impl FullDownload {
                         continue;
                     }
                     let start = number(attributes, "Address").ok_or_else(invalid)?;
+                    let start = u32::from(start);
                     let size = number(attributes, "Size").ok_or_else(invalid)?;
                     let segment = image.segments.iter().find(|segment| {
-                        segment.kind == SegmentKind::Absolute(start.into())
+                        segment.kind == SegmentKind::Absolute(start)
                             && segment.data.len() == usize::from(size)
                     });
                     let mut rest = usize::from(size);
                     let mut data = match (machine, start) {
                         (ADDRESSES, start) if start == tables.addresses_at => {
-                            rest = tables.addresses_size;
+                            rest = addresses_size;
                             address_table(&tables)
                         }
                         (ASSOCIATIONS, start) if start == tables.associations_at => {
-                            rest = tables.associations_size;
+                            rest = associations_size;
                             association_table(&tables)
                         }
                         (APPLICATION, _) => segment.ok_or_else(invalid)?.data.clone(),
@@ -132,7 +141,7 @@ impl FullDownload {
             }
         }
         // Each table and the settings have to be there.
-        let is_loaded = |start: u16| {
+        let is_loaded = |start: u32| {
             let mut areas = steps.iter().filter_map(|step| match step {
                 Action::Memory(area) => Some(area.block.address),
                 _ => None,
@@ -252,7 +261,7 @@ impl FullDownload {
                         is_verifying = true;
                     }
                     for block in area.writes() {
-                        device.write_memory_verified(block.address, &block.data)?;
+                        device.write_long_memory_verified(block.address, &block.data)?;
                         done += block.data.len();
                         report(Step::Writing { done, total });
                     }
@@ -270,10 +279,10 @@ impl FullDownload {
             return Err(Error::NotLoaded(state));
         }
         for block in self.writes() {
-            let found = device.read_memory(block.address, block.data.len())?;
+            let found = device.read_long_memory(block.address, block.data.len())?;
             let differs = found.iter().zip(&block.data).position(|(a, b)| a != b);
             if let Some(offset) = differs {
-                return Err(Error::NotStored(block.address + offset as u16));
+                return Err(Error::NotStored(block.address + offset as u32));
             }
         }
         Ok(())

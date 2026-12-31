@@ -5,8 +5,8 @@
 //! and from recordings of ETS, not from a real device.
 //!
 //! It also behaves like the system type 0x07B0 (System B), where the device
-//! decides where each table and the settings are stored. That part was derived
-//! from the master data only, and not compared with ETS yet.
+//! decides where each table and the settings are stored. ETS 6.4.1 has loaded a
+//! product of that type into this simulation.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -28,7 +28,12 @@ const PID_LOAD_STATE: u8 = 5;
 const PID_TABLE_REFERENCE: u8 = 7;
 const PID_PROGRAM_VERSION: u8 = 13;
 const PID_DEVICE_CONTROL: u8 = 14;
+const PID_TABLE: u8 = 23;
 const PID_STAMP: u8 = 27;
+/// Object with the associations.
+const ASSOCIATIONS: u8 = 2;
+/// Data type of elements with 4 bytes: two for the address, two for the object.
+const FOUR_BYTES: u8 = 0x14;
 /// Bit of the device control: answer memory writes with the new content.
 const VERIFY_MODE: u8 = 4;
 /// Individual address of a device that never got one, 15.15.255.
@@ -236,6 +241,22 @@ impl SimulatedDevice {
                 };
                 Some((0x1FE, answer))
             }
+            // User memory services: 4 bits of the address come before the count.
+            (0x2C0, [head, a, b]) if self.is_system_b() => {
+                let data = self.memory.get(user_memory(*head, *a, *b))?;
+                Some((0x2C1, [body, data].concat()))
+            }
+            (0x2C2, [head, a, b, data @ ..]) if self.is_system_b() => {
+                let range = user_memory(*head, *a, *b);
+                let is_allowed = data.len() == range.len() && self.may_write(range.clone());
+                if let (true, Some(target)) = (is_allowed, self.memory.get_mut(range.clone())) {
+                    target.copy_from_slice(data);
+                }
+                let control = &self.properties[&(0, PID_DEVICE_CONTROL)];
+                let verify = control[0] & VERIFY_MODE != 0;
+                let stored = self.memory.get(range)?;
+                verify.then(|| (0x2C1, [&body[..3], stored].concat()))
+            }
             (0x3D1, _) => Some((0x3D2, vec![0])),
             (0x3D5, [object, id, range @ ..]) => {
                 let value = match self.stamp(*object, *id, range) {
@@ -406,6 +427,9 @@ impl SimulatedDevice {
             ids.push(PID_LOAD_STATE);
             if self.is_system_b() {
                 ids.extend([PID_TABLE_REFERENCE, PID_STAMP]);
+                if object == ASSOCIATIONS {
+                    ids.push(PID_TABLE);
+                }
             }
         }
         ids.sort_unstable();
@@ -416,12 +440,23 @@ impl SimulatedDevice {
         };
         match found {
             Some(id) => {
-                let count = if *id == PID_STAMP { 255 } else { 1 };
-                vec![object, *id, index, 0x80, 0, count, 0x33]
+                // ETS wants to know the size of the associations.
+                let (kind, count) = match *id {
+                    PID_TABLE => (FOUR_BYTES, 255),
+                    PID_STAMP => (0, 255),
+                    _ => (0, 1),
+                };
+                vec![object, *id, index, 0x80 | kind, 0, count, 0x33]
             }
             None => vec![object, id, index, 0, 0, 0, 0],
         }
     }
+}
+
+/// The bytes that a user memory service is about.
+fn user_memory(head: u8, high: u8, low: u8) -> Range<usize> {
+    let start = u32::from_be_bytes([0, head >> 4, high, low]) as usize;
+    start..start + usize::from(head & 15)
 }
 
 /// Number of elements and the first one, which counts from 1.

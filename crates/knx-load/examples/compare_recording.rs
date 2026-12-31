@@ -6,13 +6,18 @@
 //! Each project was exported after the download in these lines. The first
 //! download loads everything, the others only what has changed. Nothing is sent
 //! to a real device: the other side is a simulated one.
+//!
+//! For system type 0x07B0, the device has the application already before the
+//! first download, so that only its settings and links are loaded. ETS writes
+//! more bytes in one telegram there. So writes that follow each other are
+//! compared as one.
 
 use std::error::Error;
 use std::net::UdpSocket;
 use std::thread;
 
 use knx_ip::{Direction, Telegram, Tunnel, describe, parse_address};
-use knx_load::{FullDownload, jobs};
+use knx_load::{FullDownload, Job, jobs};
 use knx_project::{Device, DeviceImage, ProjectFile};
 use knx_sim::{SimulatedDevice, Simulator};
 
@@ -26,8 +31,7 @@ fn main() -> Result<()> {
     let log: Vec<&str> = log.lines().collect();
     let address = arguments.next().ok_or(USAGE)?;
     let number = parse_address(&address).ok_or(USAGE)?;
-    let mut simulated = SimulatedDevice::new(number, 0x0705);
-    simulated.load_states = [0; 5];
+    let mut properties = Vec::new();
     let mut steps = Vec::new();
     for argument in arguments {
         if let Some((path, lines)) = argument.rsplit_once('@') {
@@ -40,10 +44,17 @@ fn main() -> Result<()> {
             let value = (0..value.len() / 2).map(|i| u8::from_str_radix(&value[2 * i..][..2], 16));
             let value = value.collect::<std::result::Result<Vec<_>, _>>()?;
             let key = (object.parse()?, id.parse()?);
-            simulated.properties.insert(key, value);
+            properties.push((key, value));
         }
     }
 
+    let mask_version = steps.first().ok_or(USAGE)?.0.1.mask_version;
+    let is_system_b = mask_version == 0x07B0;
+    let mut simulated = SimulatedDevice::new(number, mask_version);
+    if !is_system_b {
+        simulated.load_states = [0; 5];
+    }
+    simulated.properties.extend(properties);
     let simulator = Simulator::new(simulated);
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     let interface = socket.local_addr()?;
@@ -52,7 +63,11 @@ fn main() -> Result<()> {
     let mut is_same = true;
     for (index, ((device, image), lines)) in steps.iter().enumerate() {
         let start = tunnel.recording().len();
-        if index == 0 {
+        if index == 0 && is_system_b {
+            let job = Job::with_links(image, image, true)?;
+            let before = job.read(&mut tunnel)?;
+            job.program(&mut tunnel, &before, &mut false)?;
+        } else if index == 0 {
             FullDownload::new(image)?.program(&mut tunnel)?;
         } else {
             let (old_device, old_image) = &steps[index - 1].0;
@@ -107,7 +122,29 @@ fn sent(recording: &[Telegram]) -> impl Iterator<Item = String> {
 
 /// Everything that is written, and the restart.
 fn changes(texts: impl Iterator<Item = String>) -> Vec<String> {
-    texts
-        .filter(|text| text.contains("Write") || text.ends_with(" Restart"))
-        .collect()
+    let mut found: Vec<String> = Vec::new();
+    let mut end = None;
+    for text in texts.filter(|text| text.contains("Write") || text.ends_with(" Restart")) {
+        let Some((start, bytes)) = memory_write(&text) else {
+            end = None;
+            found.push(text);
+            continue;
+        };
+        match found.last_mut().filter(|_| end == Some(start)) {
+            Some(last) => {
+                last.push(' ');
+                last.push_str(bytes);
+            }
+            None => found.push(format!("memory 0x{start:04X}: {bytes}")),
+        }
+        end = Some(start + bytes.split(' ').count());
+    }
+    found
+}
+
+fn memory_write(text: &str) -> Option<(usize, &str)> {
+    let (_, write) = text.split_once("MemoryWrite 0x")?;
+    let (start, rest) = write.split_once(' ')?;
+    let (_, bytes) = rest.split_once(") ")?;
+    Some((usize::from_str_radix(start, 16).ok()?, bytes))
 }
