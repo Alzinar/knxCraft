@@ -155,6 +155,13 @@ pub fn describe_tpdu(tpdu: &[u8]) -> String {
         ),
         _ => format!("{name} {}", hex(data)),
     };
+    // Two of these start with a return code instead of a number of bytes.
+    let extended_memory = |name: &str| match data {
+        [head, a, b, c, bytes @ ..] => {
+            format!("{name} 0x{a:02X}{b:02X}{c:02X} ({head}) {}", hex(bytes))
+        }
+        _ => format!("{name} {}", hex(data)),
+    };
     let property = |name: &str| match data {
         [object, id, count, start, bytes @ ..] => format!(
             "{name} object {object} property {id} start {} count {} {}",
@@ -175,10 +182,10 @@ pub fn describe_tpdu(tpdu: &[u8]) -> String {
         0x0C0 => format!("AddressWrite {}", address(data)),
         0x100 => "AddressRead".into(),
         0x140 => "AddressResponse".into(),
-        0x1FB => format!("MemoryExtendedWrite {}", hex(data)),
-        0x1FC => format!("MemoryExtendedWriteResponse {}", hex(data)),
-        0x1FD => format!("MemoryExtendedRead {}", hex(data)),
-        0x1FE => format!("MemoryExtendedResponse {}", hex(data)),
+        0x1FB => extended_memory("ExtendedMemoryWrite"),
+        0x1FC => extended_memory("ExtendedMemoryWriteResponse"),
+        0x1FD => extended_memory("ExtendedMemoryRead"),
+        0x1FE => extended_memory("ExtendedMemoryResponse"),
         0x200..=0x23F => memory("MemoryRead"),
         0x240..=0x27F => memory("MemoryResponse"),
         0x280..=0x2BF => memory("MemoryWrite"),

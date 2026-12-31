@@ -1,5 +1,7 @@
 //! How the value of a setting is checked and written to device memory.
 
+use std::net::Ipv4Addr;
+
 use crate::program::{ValueKind, same_value};
 use crate::xml::Element;
 
@@ -31,6 +33,10 @@ pub(crate) enum ValueType {
     },
     Text {
         bits: usize,
+    },
+    /// An IPv4 address, or the mask of a subnet.
+    IpAddress {
+        is_mask: bool,
     },
     /// A label or picture without a value.
     None,
@@ -107,6 +113,11 @@ impl ValueType {
                     bits: 24,
                 }
             }
+            "TypeIPAddress" if matches!(element.attribute("Version"), None | Some("IPv4")) => {
+                Self::IpAddress {
+                    is_mask: element.attribute("AddressType") == Some("SubnetMask"),
+                }
+            }
             "TypeText" => bits.map_or_else(unknown, |bits| Self::Text { bits }),
             _ => unknown(),
         }
@@ -122,6 +133,10 @@ impl ValueType {
             Self::Float16 { min, max } | Self::Float { min, max, .. } => value
                 .parse::<f64>()
                 .is_ok_and(|v| v.is_finite() && (*min..=*max).contains(&v)),
+            Self::IpAddress { is_mask } => value.parse::<Ipv4Addr>().is_ok_and(|address| {
+                let bits = u32::from(address);
+                !is_mask || bits.leading_ones() + bits.trailing_zeros() >= 32
+            }),
             Self::Text { .. } => self.encode(value).is_some(),
             Self::None | Self::Unknown { .. } => false,
         }
@@ -135,8 +150,13 @@ impl ValueType {
             | Self::Text { bits }
             | Self::Unknown { bits, .. } => *bits,
             Self::Float16 { .. } => 16,
+            Self::IpAddress { .. } => 32,
             Self::None => 0,
         }
+    }
+
+    pub fn has_no_value(&self) -> bool {
+        matches!(self, Self::None)
     }
 
     /// The value as it stands in memory, highest byte first. Sizes that are not
@@ -153,6 +173,7 @@ impl ValueType {
             Self::Float16 { .. } => encode_float16(value.parse().ok()?).map(|v| v.to_vec()),
             Self::Float { bits: 32, .. } => Some(value.parse::<f32>().ok()?.to_be_bytes().to_vec()),
             Self::Float { .. } => Some(value.parse::<f64>().ok()?.to_be_bytes().to_vec()),
+            Self::IpAddress { .. } => Some(value.parse::<Ipv4Addr>().ok()?.octets().to_vec()),
             Self::Text { .. } => {
                 // ETS writes texts in Latin-1 and fills the rest with zeros.
                 let mut text: Vec<u8> = value
@@ -200,6 +221,7 @@ impl ValueType {
             }
             Self::Float { bits: 32, .. } => f32::from_be_bytes(raw.try_into().ok()?).to_string(),
             Self::Float { .. } => f64::from_be_bytes(raw.try_into().ok()?).to_string(),
+            Self::IpAddress { .. } => Ipv4Addr::from(<[u8; 4]>::try_from(raw).ok()?).to_string(),
             Self::Text { .. } => {
                 let text = raw.iter().map(|byte| char::from(*byte)).collect::<String>();
                 text.trim_end_matches('\0').to_owned()
@@ -249,6 +271,7 @@ impl ValueType {
             (Self::Float16 { min, max } | Self::Float { min, max, .. }, _) => {
                 format!("{min}..{max}")
             }
+            (Self::IpAddress { .. }, _) => "0.0.0.0..255.255.255.255".to_owned(),
             (Self::Text { bits }, _) => format!("text up to {} characters", bits / 8),
             _ => String::new(),
         }
@@ -320,6 +343,23 @@ mod tests {
         let signed = value_type(r#"<TypeNumber SizeInBit="4" Type="signedInt"/>"#);
         assert!(signed.allows("-8") && !signed.allows("8"));
         assert_eq!(signed.encode("-1"), Some(vec![0x0F]));
+    }
+
+    #[test]
+    fn ip_addresses() {
+        let address = value_type(r#"<TypeIPAddress AddressType="HostAddress"/>"#);
+        assert_eq!(address.encode("192.0.2.7"), Some(vec![192, 0, 2, 7]));
+        assert_eq!(
+            address.decode(&[192, 0, 2, 7]).as_deref(),
+            Some("192.0.2.7")
+        );
+        assert!(address.allows("192.0.2.7"));
+        assert!(!address.allows("192.0.2") && !address.allows("192.0.2.256"));
+        let mask = value_type(r#"<TypeIPAddress AddressType="SubnetMask"/>"#);
+        assert!(mask.allows("255.255.255.0") && mask.allows("0.0.0.0"));
+        assert!(!mask.allows("255.0.255.0"));
+        let other = value_type(r#"<TypeIPAddress AddressType="HostAddress" Version="IPv6"/>"#);
+        assert_eq!(other.encode("192.0.2.7"), None);
     }
 
     #[test]

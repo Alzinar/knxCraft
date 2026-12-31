@@ -412,6 +412,32 @@ fn loads_a_new_device_completely() {
     ));
 }
 
+#[test]
+fn newer_products_use_the_extended_memory_services() {
+    let project = changed(&[(
+        r#"<Options DownloadInvisibleParameters="Background" />"#,
+        r#"<Options DownloadInvisibleParameters="Background" SupportsExtendedMemoryServices="true" />"#,
+    )]);
+    let simulator = button();
+    lock(&simulator).device.load_states = [UNLOADED; 5];
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let download = FullDownload::new(&project.device_image(BUTTON).unwrap()).unwrap();
+    download.program(&mut tunnel).unwrap();
+    download.check(&mut tunnel).unwrap();
+    let sent = written(tunnel.recording());
+    let writes: Vec<_> = sent.iter().filter(|t| t.contains("MemoryWrite")).collect();
+    assert_eq!(
+        writes[..2],
+        [
+            "ExtendedMemoryWrite 0x010000 (6) 00 14 02 09 00 05",
+            "ExtendedMemoryWrite 0x010008 (6) 08 09 0A 0B 0C 0D",
+        ]
+    );
+    assert!(writes.iter().all(|t| t.starts_with("ExtendedMemoryWrite")));
+    // No verify mode.
+    assert!(!sent.iter().any(|t| t.contains("object 0 property 14")));
+}
+
 /// Loses the connection after so many datagrams, and repeats the job with a new
 /// connection. Returns whether the first attempt has failed.
 fn repeat_after_cut(limit: usize) -> bool {

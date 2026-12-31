@@ -20,7 +20,7 @@ limits here are only about programming.
 
 | Device | Version | Supported | Tested | Comment |
 |---|---|---|---|---|
-| AS 36.03 knx | 1.0 | no | no | It is not known yet how ETS writes settings that are not in use |
+| AS 36.03 knx | 1.0 | yes | no | |
 
 ## MDT technologies
 
@@ -46,7 +46,7 @@ limits here are only about programming.
 | SCN-G360D3.03 glass presence detector | 4.4 | yes | no | |
 | SCN-G360K3.03 glass presence detector | 4.4 | yes | no | |
 | SCN-IP000.03 IP interface | 2.1 | no | no | System type 0x0012 |
-| SCN-IP000.03 IP interface, e-mail part | 2.0 | no | no | It is not known yet how ETS writes settings that are not in use |
+| SCN-IP000.03 IP interface, e-mail part | 2.0 | yes | simulator | |
 | SCN-P360K3.03 presence detector | 4.4 | yes | simulator | |
 | SCN-P360K4.03 presence detector | 4.4 | yes | no | |
 | STC-0960.01 power supply with diagnosis, 960 mA | 1.1 | yes | no | |

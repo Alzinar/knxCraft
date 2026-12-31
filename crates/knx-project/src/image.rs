@@ -29,6 +29,8 @@ pub struct DeviceImage {
     pub pei_type: u8,
     /// `ProductProcedure`, `MergedProcedure` or `DefaultProcedure`.
     pub load_procedure_style: String,
+    /// ETS uses the extended memory services for the product.
+    pub has_extended_memory: bool,
     /// Steps of the product's load procedures, as XML element names with their
     /// attributes. For products whose steps are merged with those of the system
     /// type, a `LoadProcedure` comes before the steps of each place.
@@ -100,8 +102,8 @@ pub struct HiddenSetting {
     /// In bits from the start of the segment.
     pub bit_offset: usize,
     pub bits: usize,
-    /// The product still gives it a value. Otherwise, the memory keeps the fixed
-    /// data of the product.
+    /// The product still gives it a value. Otherwise, the memory has the fixed
+    /// data of the product or the default of the setting.
     pub is_in_use: bool,
 }
 
@@ -275,6 +277,50 @@ struct Place<'a> {
     /// The element that names a property of the device instead.
     property: Option<&'a Element>,
     bits: usize,
+    /// False for a part of a union that is not its default, or if another part
+    /// is in use.
+    can_get_default: bool,
+}
+
+/// What the memory gets for settings that are not in use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unused {
+    KeepsProductData,
+    GetsDefault,
+    Unknown,
+}
+
+/// Writes the defaults of all settings that are not in use. Those in use come
+/// later, because they can share their place with others.
+fn write_defaults(
+    program: &Program,
+    visible: &Visible,
+    segments: &mut [Segment],
+    problems: &mut Vec<String>,
+) {
+    for_each_place(program, visible, &mut |place| {
+        let Some((segment_id, offset)) = place.memory else {
+            return;
+        };
+        if !place.can_get_default || visible.values.contains_key(&place.key) {
+            return;
+        }
+        let segment = segments.iter_mut().find(|s| s.id == segment_id);
+        let Some(segment) = segment.filter(|s| s.covers(offset, place.bits)) else {
+            return;
+        };
+        let default = place.element.attribute("Value").unwrap_or_default();
+        let value_type = program.value_type(place.element);
+        let encoded = value_type.and_then(|value_type| value_type.encode(default));
+        match encoded.filter(|encoded| encoded.len() * 8 >= place.bits) {
+            Some(encoded) => segment.write(offset, place.bits, &encoded),
+            None if value_type.is_some_and(|value_type| value_type.has_no_value()) => {}
+            None => {
+                let name = place.element.attribute("Name").unwrap_or(&place.key);
+                problems.push(format!("{name}: the stored form of the default is unknown"));
+            }
+        }
+    });
 }
 
 fn build(
@@ -291,7 +337,6 @@ fn build(
     };
     let mut segments = segments(root)?;
     let mut problems = Vec::new();
-    // Only this way of treating settings that are not in use was checked.
     let mut options = Vec::new();
     crate::program::collect(root, "Options", &mut options);
     let option = options
@@ -299,11 +344,13 @@ fn build(
         .find_map(|e| e.attribute("DownloadInvisibleParameters"));
     let min_ets = root.attribute("MinEtsVersion");
     let min_ets = min_ets.and_then(|v| v.split('.').next()?.parse::<u32>().ok());
-    let is_background = match option {
-        Some(option) => option == "Background",
+    let unused = match (option, min_ets) {
+        (Some("Background"), _) => Unused::KeepsProductData,
         // The option came with ETS 5. For older products, recordings of ETS 6
         // that others have published show the same treatment.
-        None => min_ets.is_some_and(|version| version < 5),
+        (None, Some(version)) if version < 5 => Unused::KeepsProductData,
+        (None, Some(_)) => Unused::GetsDefault,
+        _ => Unused::Unknown,
     };
     let mut has_unused = false;
     // The ID of the parameter is that of the reference without `_R-1`.
@@ -312,6 +359,9 @@ fn build(
         .filter_map(|parameter| Some(parameter.id.rsplit_once('_')?.0))
         .collect();
 
+    if unused == Unused::GetsDefault {
+        write_defaults(program, visible, &mut segments, &mut problems);
+    }
     let mut properties = Vec::new();
     for_each_place(program, visible, &mut |place| {
         let Some((segment_id, offset)) = place.memory else {
@@ -336,12 +386,13 @@ fn build(
                 is_in_use: visible.values.contains_key(&place.key),
             });
         }
-        // Settings that are not in use do not count, not even with their
-        // default: the memory keeps the fixed data of the product. ETS does the
-        // same, and still writes those bytes.
+        // For many products, settings that are not in use do not count, not
+        // even with their default: the memory keeps the fixed data of the
+        // product. ETS does the same, and still writes those bytes.
         let Some(value) = visible.values.get(&place.key) else {
             has_unused = true;
-            if place.element.attribute("LegacyPatchAlways") != Some("true") {
+            let is_always = place.element.attribute("LegacyPatchAlways") == Some("true");
+            if unused == Unused::GetsDefault || !is_always {
                 return;
             }
             // These get their default in any case, which matters only if the
@@ -365,7 +416,10 @@ fn build(
             Some(encoded) if encoded.len() * 8 >= place.bits => {
                 segment.write(offset, place.bits, &encoded);
             }
-            _ if place.bits > 0 => {
+            _ if program
+                .value_type(place.element)
+                .is_none_or(|value_type| !value_type.has_no_value()) =>
+            {
                 problems.push(format!("{name}: the stored form of the value is unknown"));
             }
             _ => {}
@@ -376,7 +430,7 @@ fn build(
             *hidden = setting & !*hidden;
         }
     }
-    if has_unused && !is_background {
+    if has_unused && unused == Unused::Unknown {
         problems.push("settings that are not in use have to be written differently".to_owned());
     }
 
@@ -417,6 +471,9 @@ fn build(
         application_version: number("ApplicationVersion")? as u8,
         pei_type,
         load_procedure_style: style.to_owned(),
+        has_extended_memory: options
+            .iter()
+            .any(|e| e.attribute("SupportsExtendedMemoryServices") == Some("true")),
         load_steps,
         segments,
         problems,
@@ -588,7 +645,7 @@ fn for_each_place(program: &Program, visible: &Visible, visit: &mut dyn FnMut(Pl
                 let offset = (base(e) + offset(e, "Offset")) * 8 + offset(e, "BitOffset");
                 Some((e.attribute("CodeSegment")?, offset))
             });
-            let mut place = |element: &Element, inner: usize| {
+            let mut place = |element: &Element, inner: usize, can_get_default: bool| {
                 let Some(id) = element.attribute("Id") else {
                     return;
                 };
@@ -598,15 +655,22 @@ fn for_each_place(program: &Program, visible: &Visible, visit: &mut dyn FnMut(Pl
                     memory: memory.map(|(segment, outer)| (segment, outer + inner)),
                     property,
                     bits: program.value_type(element).map_or(0, |t| t.bits()),
+                    can_get_default,
                 });
             };
             match entry.name.as_str() {
-                "Parameter" => place(entry, 0),
+                "Parameter" => place(entry, 0, true),
                 "Union" => {
-                    for parameter in entry.elements().filter(|e| e.name == "Parameter") {
+                    let parts = || entry.elements().filter(|e| e.name == "Parameter");
+                    let is_in_use = parts()
+                        .filter_map(|e| e.attribute("Id"))
+                        .any(|id| visible.values.contains_key(&key(id)));
+                    for parameter in parts() {
                         let inner =
                             offset(parameter, "Offset") * 8 + offset(parameter, "BitOffset");
-                        place(parameter, inner);
+                        let is_default =
+                            parameter.attribute("DefaultUnionParameter") == Some("true");
+                        place(parameter, inner, is_default && !is_in_use);
                     }
                 }
                 _ => {}

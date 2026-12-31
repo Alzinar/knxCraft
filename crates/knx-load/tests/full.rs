@@ -251,10 +251,23 @@ fn the_age_of_the_product_decides_about_hidden_settings() {
     let old = r#" MinEtsVersion="4.0""#;
     assert_eq!(load(old, &[]).unwrap().writes(), download().writes());
     // Without a version it is not known what ETS does.
-    for version in ["", r#" MinEtsVersion="5.0""#] {
-        let result = load(version, &[]);
-        assert!(matches!(result, Err(Error::Unsupported(_))), "{version}");
-    }
+    let result = load("", &[]);
+    assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+    // Newer products get the defaults of all settings: the lock value and, in
+    // the union without a setting in use, that of the default part.
+    let new = r#" MinEtsVersion="5.0""#;
+    let settings = |download: FullDownload| {
+        let writes = download.writes().into_iter();
+        let mut memory = writes.filter(|block| block.address == 0x5004);
+        memory.next().unwrap().data
+    };
+    let mut expected = settings(download());
+    expected[5] = 77;
+    expected[8] = 33;
+    assert_eq!(settings(load(new, &[]).unwrap()), expected);
+    let without = [(r#" DefaultUnionParameter="true""#, "")];
+    expected[8] = 8;
+    assert_eq!(settings(load(new, &without).unwrap()), expected);
     // Its value would be written although it is hidden.
     let always = format!(r#"{hidden}LegacyPatchAlways="true" "#);
     let result = load(old, &[(hidden, &always)]);

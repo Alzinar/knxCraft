@@ -46,6 +46,7 @@ pub struct SystemB {
     /// device, if that is known.
     reserve: [u8; 10],
     reserve_new: Option<[u8; 10]>,
+    has_extended_memory: bool,
     /// Load everything, whatever the device has now.
     is_new: bool,
     /// What the product writes to the list of the parts of this memory.
@@ -114,6 +115,7 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
             manufacturers: manufacturers.into_iter().flatten().collect(),
             reserve: steps.reserve,
             reserve_new: steps.reserve_new,
+            has_extended_memory: image.has_extended_memory,
             is_new: false,
             parts: steps.parts,
             writes_all: true,
@@ -319,6 +321,9 @@ impl SystemB {
     /// Fails unless it is the right device with the application of the project.
     fn identify(&self, job: &Job, device: &mut Device) -> Result<Found, Error> {
         begin(device, SYSTEM_TYPE)?;
+        if self.has_extended_memory {
+            device.use_extended_memory();
+        }
         if job.links.is_some() && device.property_type(ASSOCIATIONS, PID_TABLE)? != Some(FOUR_BYTES)
         {
             return Err(Error::Unsupported(
@@ -527,7 +532,8 @@ impl SystemB {
             let size = own.map(|area| area.used).sum();
             load_control(device, machine, &reserving(size, 0, 0), LOADING)?;
         }
-        let mut is_verifying = false;
+        // The extended memory services always say whether they have worked.
+        let mut is_verifying = self.has_extended_memory;
         for (machine, blocks) in &machines {
             let place = pointer(device, *machine)?;
             if *machine == APPLICATION && before.is_some_and(|before| before != place) {

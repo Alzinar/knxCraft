@@ -215,6 +215,12 @@ fn a_system_b_device_decides_where_the_content_is_stored() {
         device.write_memory(place, &[9]),
         Err(Error::DeviceRefused(_))
     ));
+    device.use_extended_memory();
+    let begin = u32::from(place);
+    assert_eq!(device.read_long_memory(begin, 4).unwrap(), [0, 1, 0x0A, 3]);
+    assert_eq!(device.read_long_memory(begin, 25).unwrap().len(), 25);
+    let refused = device.write_long_memory_verified(begin, &[9]);
+    assert!(matches!(refused, Err(Error::DeviceRefused(text)) if text.ends_with("code FC")));
     assert_eq!(device.read_property(1, 27, 1).unwrap()[..4], [0, 0, 0, 4]);
 
     control(&mut device, start);
