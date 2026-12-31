@@ -377,7 +377,7 @@ impl<'a> Program<'a> {
         Some((reference, self.base(reference)?))
     }
 
-    fn text(&self, element: &'a Element, attribute: &'static str) -> Option<&'a str> {
+    pub fn text(&self, element: &'a Element, attribute: &'static str) -> Option<&'a str> {
         let id = element.attribute("Id").map(|id| self.short(id));
         id.and_then(|id| self.translations.get(&(id, attribute)).copied())
             .or_else(|| element.attribute(attribute))

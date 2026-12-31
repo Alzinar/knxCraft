@@ -274,8 +274,10 @@ impl App {
         let is_cancelled = Arc::clone(&form.is_cancelled);
         let (file, original) = (Arc::clone(&open.file), Arc::clone(&open.original_file));
         form.connecting();
+        let language = self.language.code();
         self.run_on_bus(ctx, move |send| {
-            check(items, &file, &original, &interface, &is_cancelled, send);
+            let files = (&*file, &*original);
+            check(items, files, language, &interface, &is_cancelled, send);
         });
     }
 
@@ -501,7 +503,7 @@ impl Running {
 impl Open {
     fn note_up_to_date(&mut self, found: &[Checked]) {
         for checked in found {
-            if let Ok(Check::UpToDate(state)) = &checked.result {
+            if let Ok(Check::UpToDate(state, _)) = &checked.result {
                 let devices = &mut self.devices;
                 devices.programmed.insert(checked.id.clone(), state.clone());
                 devices.is_unsaved = true;

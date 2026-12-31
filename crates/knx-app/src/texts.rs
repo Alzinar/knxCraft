@@ -284,6 +284,8 @@ texts! {
     foreign: "Außerdem im Gerät anders", "Also different in the device";
     foreign_note: "Das hast du seit dem Öffnen des Projekts nicht geändert. Programmieren überschreibt es mit dem Stand des Projekts.", "You have not changed this since you opened the project. Programming overwrites it with what the project has.";
     other_foreign: "Es gibt weitere Unterschiede bei Einstellungen oder Verknüpfungen.", "There are more differences in settings or links.";
+    kept: "Ausgeblendete Einstellungen, im Gerät anders", "Hidden settings that differ in the device";
+    kept_note: "Diese Einstellungen sind zurzeit ausgeblendet. KnxCraft lässt sie im Gerät, wie sie sind.", "These settings are hidden at the moment. KnxCraft leaves them in the device as they are.";
     step_connect: "Verbinden", "Connect";
     step_check: "Prüfen, ob das Gerät noch unverändert ist", "Check that the device is still the same";
     step_write: "Schreiben", "Write";
@@ -373,6 +375,15 @@ impl Texts {
             ),
         };
         text.to_owned()
+    }
+
+    /// `name` is a hidden setting, with its values in the device and the project.
+    pub fn kept_setting(&self, name: &str, device: &str, project: &str) -> String {
+        if self.is_german {
+            format!("{name}: im Gerät {device}, im Projekt {project}")
+        } else {
+            format!("{name}: {device} in the device, {project} in the project")
+        }
     }
 
     pub fn program_count(&self, count: usize) -> String {

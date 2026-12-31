@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel, parse_address};
-use knx_project::{Device as ProjectDevice, DeviceImage, SegmentKind, Tables};
+use knx_project::{Device as ProjectDevice, DeviceImage, HiddenSetting, SegmentKind, Tables};
 
 pub use full::FullDownload;
 
@@ -162,6 +162,18 @@ pub struct Change {
     pub after: u8,
 }
 
+/// A byte of hidden settings that the device has with another value than the
+/// project. Programming leaves it as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kept {
+    pub address: u16,
+    pub device: u8,
+    pub project: u8,
+    /// IDs of the settings, see [`HiddenSetting::id`]. Several settings can
+    /// share a place in the memory.
+    pub settings: Vec<String>,
+}
+
 /// A part of the memory that a job is about.
 #[derive(Debug, Clone)]
 struct Area {
@@ -170,6 +182,11 @@ struct Area {
     block: Block,
     /// Which bytes the job writes.
     is_written: Vec<bool>,
+    /// Bits of settings that are hidden in the state of this job.
+    hidden: Vec<u8>,
+    hidden_settings: Vec<HiddenSetting>,
+    /// Bits that are written as the device has them.
+    kept: Vec<u8>,
 }
 
 /// What a job for links needs besides the memory.
@@ -202,19 +219,76 @@ pub type State<'a> = (&'a ProjectDevice, &'a DeviceImage);
 /// A job for the new state, and one for the old state about the same memory.
 /// Like ETS, they are only about the settings or only about the links if that is
 /// enough.
+///
+/// Unlike ETS, the job for the new state keeps what the device has for settings
+/// that are hidden in both states. Some devices change them on their own.
 pub fn jobs(new: State, old: State) -> Result<(Job, Job), Error> {
-    let (job, old_job) = (Job::new(new.1)?, Job::new(old.1)?);
-    if new.0.has_same_objects(old.0) {
-        return Ok((job, old_job));
+    let (mut job, mut old_job) = (Job::new(new.1)?, Job::new(old.1)?);
+    if !new.0.has_same_objects(old.0) {
+        let with_settings = job.writes() != old_job.writes();
+        job = Job::with_links(new.1, old.1, with_settings)?;
+        old_job = Job::with_links(old.1, new.1, with_settings)?;
     }
-    let with_settings = job.writes() != old_job.writes();
-    Ok((
-        Job::with_links(new.1, old.1, with_settings)?,
-        Job::with_links(old.1, new.1, with_settings)?,
-    ))
+    for (area, old) in job.areas.iter_mut().zip(&old_job.areas) {
+        area.keep_hidden(old);
+    }
+    Ok((job, old_job))
+}
+
+fn mask_of(setting: &HiddenSetting) -> impl Iterator<Item = (usize, u8)> {
+    let bits = setting.bit_offset..setting.bit_offset + setting.bits;
+    bits.map(|bit| (bit / 8, 0x80 >> (bit % 8)))
 }
 
 impl Area {
+    fn new(machine: u8, block: Block, is_written: Vec<bool>) -> Self {
+        let none = vec![0; block.data.len()];
+        Self {
+            machine,
+            block,
+            is_written,
+            hidden: none.clone(),
+            hidden_settings: Vec::new(),
+            kept: none,
+        }
+    }
+
+    /// Keeps the bits that are hidden here and in the `old` state.
+    fn keep_hidden(&mut self, old: &Self) {
+        if (self.block.address, self.block.data.len()) != (old.block.address, old.block.data.len())
+        {
+            return;
+        }
+        let both = self.hidden.iter().zip(&old.hidden);
+        self.kept = both.map(|(new, old)| new & old).collect();
+        // The product may calculate hidden settings from others. If that has a
+        // new result, or if a setting comes into use, it is written as a whole.
+        let settings = self.hidden_settings.iter().chain(&old.hidden_settings);
+        for setting in settings.filter(|setting| setting.is_in_use) {
+            let is_same = self.hidden_settings.contains(setting)
+                && old.hidden_settings.contains(setting)
+                && mask_of(setting).all(|(index, mask)| {
+                    (self.block.data[index] ^ old.block.data[index]) & mask == 0
+                });
+            if !is_same {
+                mask_of(setting).for_each(|(index, mask)| self.kept[index] &= !mask);
+            }
+        }
+    }
+
+    /// The area with the bits of `mask` as they are in `memory`.
+    fn with_bits_of(&self, memory: &[Block], mask: &[u8]) -> Self {
+        let mut area = self.clone();
+        for (index, (byte, mask)) in area.block.data.iter_mut().zip(mask).enumerate() {
+            if *mask != 0
+                && let Some(found) = byte_at(memory, usize::from(self.block.address) + index)
+            {
+                *byte = *byte & !mask | found & mask;
+            }
+        }
+        area
+    }
+
     fn writes(&self) -> Vec<Block> {
         let mut found = Vec::new();
         let mut index = 0;
@@ -292,13 +366,15 @@ impl Job {
             if end > 0x1_0000 || !image.load_steps.iter().any(is_loaded) {
                 return unsupported(segment.id.clone());
             }
+            let block = Block {
+                address: start as u16,
+                data: segment.data.clone(),
+            };
+            let is_written = segment.settings.iter().map(|mask| *mask != 0).collect();
             areas.push(Area {
-                machine: APPLICATION,
-                block: Block {
-                    address: start as u16,
-                    data: segment.data.clone(),
-                },
-                is_written: segment.settings.iter().map(|mask| *mask != 0).collect(),
+                hidden: segment.hidden.clone(),
+                hidden_settings: segment.hidden_settings.clone(),
+                ..Area::new(APPLICATION, block, is_written)
             });
         }
         if areas.is_empty() {
@@ -359,11 +435,7 @@ impl Job {
             let length = data.len().max(other.len());
             data.resize(length, 0);
             is_written.resize(length, false);
-            Area {
-                machine,
-                block: Block { address, data },
-                is_written,
-            }
+            Area::new(machine, Block { address, data }, is_written)
         };
         let mut areas = vec![
             area(
@@ -436,7 +508,47 @@ impl Job {
         self.links.is_some()
     }
 
-    /// The memory that this job writes, in the order of the telegrams.
+    /// Writes hidden settings too if the product gives them a value, and keeps
+    /// only those that are not in use. This is for a device that has other
+    /// visible settings than expected: the hidden ones may depend on them.
+    pub fn keep_only_unused(&mut self) {
+        for area in &mut self.areas {
+            for setting in area.hidden_settings.iter().filter(|s| s.is_in_use) {
+                mask_of(setting).for_each(|(index, mask)| area.kept[index] &= !mask);
+            }
+        }
+    }
+
+    /// The hidden settings that differ in the device and that stay so.
+    pub fn kept(&self, memory: &[Block]) -> Vec<Kept> {
+        let mut found = Vec::new();
+        for area in &self.areas {
+            for (index, (project, kept)) in area.block.data.iter().zip(&area.kept).enumerate() {
+                let address = usize::from(area.block.address) + index;
+                let Some(device) = byte_at(memory, address) else {
+                    continue;
+                };
+                let different = (device ^ project) & kept;
+                if different == 0 {
+                    continue;
+                }
+                let is_here = |setting: &&HiddenSetting| {
+                    mask_of(setting).any(|(i, mask)| i == index && mask & different != 0)
+                };
+                let settings = area.hidden_settings.iter().filter(is_here);
+                found.push(Kept {
+                    address: address as u16,
+                    device,
+                    project: device ^ different,
+                    settings: settings.map(|setting| setting.id.clone()).collect(),
+                });
+            }
+        }
+        found
+    }
+
+    /// The memory that this job writes, in the order of the telegrams. Kept
+    /// settings have the value of the project here.
     pub fn writes(&self) -> Vec<Block> {
         self.areas.iter().flat_map(Area::writes).collect()
     }
@@ -444,8 +556,15 @@ impl Job {
     /// What the memory from [`Job::read`] holds after the job, if it is `memory`
     /// now.
     pub fn result(&self, memory: &[Block]) -> Vec<Block> {
+        self.result_with(memory, |area| &area.kept)
+    }
+
+    /// The same, but the bits of `mask` stay as they are.
+    fn result_with(&self, memory: &[Block], mask: fn(&Area) -> &[u8]) -> Vec<Block> {
         let mut result = memory.to_vec();
-        for write in self.writes() {
+        let areas = self.areas.iter();
+        let areas = areas.map(|area| area.with_bits_of(memory, mask(area)));
+        for write in areas.flat_map(|area| area.writes()) {
             for block in &mut result {
                 let Some(start) = write.address.checked_sub(block.address) else {
                     continue;
@@ -466,9 +585,9 @@ impl Job {
 
     /// The bytes that show that the device was not programmed with the state of
     /// this job. Other than in [`Job::changes`], forms of the tables that mean
-    /// the same do not count.
+    /// the same do not count, and neither do hidden settings.
     pub fn unexpected(&self, memory: &[Block]) -> Vec<Change> {
-        let mut found = self.changes(memory);
+        let mut found = differences(memory, &self.result_with(memory, |area| &area.hidden));
         let Some(Links { tables, .. }) = &self.links else {
             return found;
         };
@@ -527,6 +646,7 @@ impl Job {
     ///
     /// `expected` is the result of [`Job::read`] that the changes were
     /// calculated from. If the device has other memory now, nothing is written.
+    /// Settings that are kept do not count: they stay as they are now.
     ///
     /// `started` is false at first. This sets it as soon as the device may have
     /// changed. After [`Error::Incomplete`] and [`Error::NotChecked`], call it
@@ -550,10 +670,14 @@ impl Job {
         report: &mut dyn FnMut(Step),
     ) -> Result<Vec<Block>, Error> {
         report(Step::Checking);
-        self.check_memory(tunnel, expected, *started)?;
+        let memory = self.check_memory(tunnel, expected, *started)?;
+        let areas = self.areas.iter();
+        let areas: Vec<_> = areas
+            .map(|area| area.with_bits_of(&memory, &area.kept))
+            .collect();
         let mut attempt = 1;
         loop {
-            match self.write(tunnel, started, report) {
+            match self.write(tunnel, &areas, started, report) {
                 Ok(()) => break,
                 Err(Error::Bus(_)) if attempt < ATTEMPTS && tunnel.is_alive() => attempt += 1,
                 Err(error) if *started => {
@@ -586,7 +710,7 @@ impl Job {
         tunnel: &mut Tunnel,
         expected: &[Block],
         started: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<Block>, Error> {
         let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
         let state = self.identify(&mut device)?;
         let is_interrupted =
@@ -597,24 +721,29 @@ impl Job {
         }
         // After an interrupted attempt, a part has the new content already.
         let target = self.result(expected);
-        for (index, block) in memory.iter().enumerate() {
+        for (index, (block, area)) in memory.iter().zip(&self.areas).enumerate() {
             let (Some(old), Some(new)) = (expected.get(index), target.get(index)) else {
                 return Err(Error::MemoryChanged(block.address));
             };
             for (offset, byte) in block.data.iter().enumerate() {
-                let is_new = is_interrupted && new.data.get(offset) == Some(byte);
-                if old.address != block.address || old.data.get(offset) != Some(byte) && !is_new {
+                let kept = area.kept.get(offset).copied().unwrap_or(0);
+                let is = |other: &Block| {
+                    let other = other.data.get(offset);
+                    other.is_some_and(|other| (other ^ byte) & !kept == 0)
+                };
+                if old.address != block.address || !is(old) && !(is_interrupted && is(new)) {
                     return Err(Error::MemoryChanged(block.address + offset as u16));
                 }
             }
         }
-        Ok(())
+        Ok(memory)
     }
 
     /// The part that changes the device, telegram by telegram like ETS.
     fn write(
         &self,
         tunnel: &mut Tunnel,
+        areas: &[Area],
         started: &mut bool,
         report: &mut dyn FnMut(Step),
     ) -> Result<(), Error> {
@@ -641,7 +770,7 @@ impl Job {
                 if index == 0 {
                     set_verify_mode(&mut device)?;
                 }
-                self.write_areas(&mut device, *machine, &mut written)?;
+                write_areas(&mut device, areas, *machine, &mut written)?;
                 load_control(&mut device, *machine, name, LOADING)?;
                 load_event(&mut device, *machine, LOAD_COMPLETED, LOADED)?;
             }
@@ -650,24 +779,9 @@ impl Job {
         if self.links.is_none() {
             set_verify_mode(&mut device)?;
         }
-        self.write_areas(&mut device, APPLICATION, &mut written)?;
+        write_areas(&mut device, areas, APPLICATION, &mut written)?;
         load_event(&mut device, APPLICATION, LOAD_COMPLETED, LOADED)?;
         device.restart()?;
-        Ok(())
-    }
-
-    fn write_areas(
-        &self,
-        device: &mut Device,
-        machine: u8,
-        written: &mut dyn FnMut(usize),
-    ) -> Result<(), Error> {
-        for area in self.areas.iter().filter(|area| area.machine == machine) {
-            for block in area.writes() {
-                device.write_memory_verified(block.address, &block.data)?;
-                written(block.data.len());
-            }
-        }
         Ok(())
     }
 
@@ -708,6 +822,28 @@ impl Job {
         }
         Ok(())
     }
+}
+
+fn write_areas(
+    device: &mut Device,
+    areas: &[Area],
+    machine: u8,
+    written: &mut dyn FnMut(usize),
+) -> Result<(), Error> {
+    for area in areas.iter().filter(|area| area.machine == machine) {
+        for block in area.writes() {
+            device.write_memory_verified(block.address, &block.data)?;
+            written(block.data.len());
+        }
+    }
+    Ok(())
+}
+
+fn byte_at(memory: &[Block], address: usize) -> Option<u8> {
+    memory.iter().find_map(|block| {
+        let offset = address.checked_sub(block.address.into())?;
+        block.data.get(offset).copied()
+    })
 }
 
 /// What every connection starts with.
