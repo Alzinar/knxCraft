@@ -210,7 +210,8 @@ texts! {
     start_recording: "Start", "Start";
     pause: "Pause", "Pause";
     resume: "Fortsetzen", "Resume";
-    stop_recording: "Beenden", "Stop";
+    record_title: "Telegramme aufzeichnen", "Record telegrams";
+    step_record: "Aufzeichnen", "Record";
     clear: "Löschen", "Clear";
     clear_note: "Löscht alle empfangenen Telegramme aus der Liste.", "Removes all received telegrams from the list.";
     not_recording: "Keine Aufzeichnung", "Not recording";

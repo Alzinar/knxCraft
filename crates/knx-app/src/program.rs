@@ -666,7 +666,6 @@ impl ProgramForm {
         t: &Texts,
         style: Option<GroupAddressStyle>,
     ) -> Option<Answer> {
-        // The steps before the current one are done.
         let current = match &self.stage {
             Stage::Connect => 0,
             Stage::Connecting | Stage::Checking(_) => 1,
@@ -687,36 +686,23 @@ impl ProgramForm {
             steps.push((t.step_button, String::new()));
         }
         steps.push((t.step_program, String::new()));
-        let steps = steps.into_iter().enumerate().map(|(index, (name, note))| {
-            let mark = match index.cmp(&current) {
-                std::cmp::Ordering::Less => Mark::Done,
-                std::cmp::Ordering::Equal if is_working => Mark::Active,
-                std::cmp::Ordering::Equal => Mark::Current,
-                std::cmp::Ordering::Greater => Mark::Waiting,
-            };
-            // Before that, the interface is not certain.
-            let note = if mark == Mark::Done {
-                note
-            } else {
-                String::new()
-            };
-            StepLine { name, mark, note }
-        });
-        let steps: Vec<_> = steps.collect();
-        show_steps(ui, t, &steps, |ui| match &self.stage {
-            Stage::Connect => match self.connect.show(ui, t, style, t.check)? {
-                Choice::Connect => Some(Answer::Check),
-                Choice::Close => Some(Answer::Close),
-            },
-            Stage::Connecting => {
-                self.show_reading(ui, t, None);
-                ui.button(t.cancel).clicked().then_some(Answer::Close)
+        let steps = step_lines(steps, current, is_working);
+        show_steps(ui, t, t.program_title, 440.0, &steps, |ui| {
+            match &self.stage {
+                Stage::Connect => match self.connect.show(ui, t, style, t.check)? {
+                    Choice::Connect => Some(Answer::Check),
+                    Choice::Close => Some(Answer::Close),
+                },
+                Stage::Connecting => {
+                    self.show_reading(ui, t, None);
+                    ui.button(t.cancel).clicked().then_some(Answer::Close)
+                }
+                Stage::Checking(marks) => {
+                    self.show_reading(ui, t, Some(marks));
+                    ui.button(t.cancel).clicked().then_some(Answer::Close)
+                }
+                Stage::Checked(_) => self.preview(ui, t, style),
             }
-            Stage::Checking(marks) => {
-                self.show_reading(ui, t, Some(marks));
-                ui.button(t.cancel).clicked().then_some(Answer::Close)
-            }
-            Stage::Checked(_) => self.preview(ui, t, style),
         })
     }
 
@@ -897,7 +883,7 @@ pub enum Mark {
 }
 
 /// A step on the left of the dialog.
-struct StepLine<'a> {
+pub struct StepLine<'a> {
     name: &'a str,
     mark: Mark,
     /// What has come out of it.
@@ -916,11 +902,43 @@ fn needs_button(found: &[Checked]) -> bool {
     plans.any(|plan| plan.needs_button())
 }
 
+/// The steps before the current one are done. Each has a name and what has come
+/// out of it.
+pub fn step_lines(
+    steps: Vec<(&str, String)>,
+    current: usize,
+    is_working: bool,
+) -> Vec<StepLine<'_>> {
+    let steps = steps.into_iter().enumerate().map(|(index, (name, note))| {
+        let mark = match index.cmp(&current) {
+            std::cmp::Ordering::Less => Mark::Done,
+            std::cmp::Ordering::Equal if is_working => Mark::Active,
+            std::cmp::Ordering::Equal => Mark::Current,
+            std::cmp::Ordering::Greater => Mark::Waiting,
+        };
+        // Before that, the interface is not certain.
+        let note = if mark == Mark::Done {
+            note
+        } else {
+            String::new()
+        };
+        StepLine { name, mark, note }
+    });
+    steps.collect()
+}
+
 /// All steps stay on the left. `add` shows what belongs to the current one. The
 /// dialog always has the same size, so that nothing jumps.
-fn show_steps<R>(ui: &mut Ui, t: &Texts, steps: &[StepLine], add: impl FnOnce(&mut Ui) -> R) -> R {
-    let height = (ui.ctx().content_rect().height() - 130.0).clamp(200.0, 440.0);
-    ui.heading(t.program_title);
+pub fn show_steps<R>(
+    ui: &mut Ui,
+    t: &Texts,
+    title: &str,
+    highest: f32,
+    steps: &[StepLine],
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let height = (ui.ctx().content_rect().height() - 130.0).clamp(200.0, highest);
+    ui.heading(title);
     ui.add_space(10.0);
     ui.horizontal_top(|ui| {
         let layout = egui::Layout::top_down(egui::Align::Min);
@@ -1147,7 +1165,7 @@ impl Progress {
             let (mark, note) = (mark?, String::new());
             Some(StepLine { name, mark, note })
         }));
-        show_steps(ui, t, &steps, |ui| {
+        show_steps(ui, t, t.program_title, 440.0, &steps, |ui| {
             show_details(ui, "progress", |ui| {
                 if let Some(heading) = heading {
                     ui.strong(heading);

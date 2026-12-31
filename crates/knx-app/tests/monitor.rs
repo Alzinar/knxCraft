@@ -7,6 +7,7 @@ mod window;
 use std::net::UdpSocket;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -38,6 +39,18 @@ fn open_monitor(app: &mut Harness<App>) {
 
 fn send(simulator: &Shared, source: u16, group: u16, value: u8) {
     lock(simulator).send_to_group(source, group, &[0, 0x80 | value]);
+}
+
+/// During a pause, the interface gets its tunnel back.
+fn wait_for_free(app: &mut Harness<App>, simulator: &Shared) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while lock(simulator).has_tunnel() {
+        assert!(Instant::now() < end, "the tunnel is still in use");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Until then, it cannot go on.
+    thread::sleep(Duration::from_millis(100));
+    app.run_ok();
 }
 
 #[test]
@@ -86,9 +99,10 @@ fn records_filters_pauses_and_clears() {
     click(&mut app, "Reset filter");
 
     click(&mut app, "Pause");
+    wait_for_free(&mut app, &simulator);
     send(&simulator, KITCHEN, KITCHEN_LIGHT, 0);
-    thread::sleep(std::time::Duration::from_millis(500));
     click(&mut app, "Resume");
+    wait_for(&mut app, "Recording");
     send(&simulator, KITCHEN, KITCHEN_LIGHT, 1);
     wait_for(&mut app, "3 Telegrams");
     assert_eq!((count(&app, "On"), count(&app, "Off")), (2, 1));
@@ -97,9 +111,9 @@ fn records_filters_pauses_and_clears() {
     assert_eq!(count(&app, "0 Telegrams"), 1);
     send(&simulator, KITCHEN, KITCHEN_LIGHT, 1);
     wait_for(&mut app, "1 Telegrams");
-    click(&mut app, "Stop");
-    wait_for(&mut app, "Not recording");
-    assert!(!lock(&simulator).has_tunnel());
+    click(&mut app, "Pause");
+    wait_for(&mut app, "Paused. Telegrams are not recorded now.");
+    wait_for_free(&mut app, &simulator);
     // What was recorded stays.
     assert_eq!(count(&app, "On"), 1);
 }
@@ -128,12 +142,16 @@ fn uses_the_only_interface_and_works_without_a_project() {
 }
 
 #[test]
-fn asks_every_time_if_there_are_several_interfaces() {
+fn asks_if_there_are_several_interfaces_and_after_a_failure() {
     let (simulator, port) = bus();
     let mut app = start(Language::English);
-    let found = [("127.0.0.1", port, "Cellar"), ("127.0.0.2", 3671, "Attic")];
-    let found = found.map(|(host, port, name)| FoundInterface {
-        address: format!("{host}:{port}").parse().unwrap(),
+    // Nobody listens at the other port any more.
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let closed = socket.local_addr().unwrap().port();
+    drop(socket);
+    let found = [(closed, "Attic"), (port, "Cellar")];
+    let found = found.map(|(port, name)| FoundInterface {
+        address: format!("127.0.0.1:{port}").parse().unwrap(),
         individual_address: "1.1.28".to_owned(),
         name: name.to_owned(),
         needs_secure: Some(false),
@@ -144,16 +162,17 @@ fn asks_every_time_if_there_are_several_interfaces() {
     let question = "Several KNX IP interfaces were found. Which one should KnxCraft use?";
     click(&mut app, "Start");
     wait_for(&mut app, question);
+    assert_eq!(count(&app, "Record telegrams"), 1);
+    click(&mut app, "1.1.28 Attic");
+    app.query_all_by_label("Start").last().unwrap().click();
+    app.step();
+    // The dialog stays and offers both again.
+    wait_for(&mut app, question);
+    assert_eq!(count(&app, "Not recording"), 1, "{}", labels(&app));
     click(&mut app, "1.1.28 Cellar");
-    // The next time, the last one is chosen already.
-    for _ in 0..2 {
-        app.query_all_by_label("Start").last().unwrap().click();
-        wait_for(&mut app, "Recording");
-        assert_eq!(count(&app, "Interface: 1.1.28 Cellar (127.0.0.1)"), 1);
-        click(&mut app, "Stop");
-        wait_for(&mut app, "Not recording");
-        assert!(!lock(&simulator).has_tunnel());
-        click(&mut app, "Start");
-        wait_for(&mut app, question);
-    }
+    app.query_all_by_label("Start").last().unwrap().click();
+    wait_for(&mut app, "Recording");
+    assert_eq!(count(&app, "Record telegrams"), 0);
+    assert_eq!(count(&app, "Interface: 1.1.28 Cellar (127.0.0.1)"), 1);
+    assert!(lock(&simulator).has_tunnel());
 }

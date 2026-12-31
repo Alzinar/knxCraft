@@ -13,13 +13,14 @@ use egui::{
     Margin, Modal, Panel, RichText, ScrollArea, Sense, TextEdit, Ui, ViewportBuilder, ViewportId,
 };
 use egui_extras::{Column as Width, TableBuilder};
+use knx_ip::Interface;
 use knx_monitor::{Column, Filter, MAX_TELEGRAMS, Names, Recorder, Row, State, Telegram};
 use knx_project::{Device, GroupRange, Place, ProjectFile};
 
 use crate::connect::{Choice, ConnectForm, Connection, Finder};
 use crate::icons::{Action, Icon, action_atom, icon_atom};
 use crate::model::{Model, join, place_label};
-use crate::program::Problem;
+use crate::program::{Problem, show_details, show_steps, step_lines};
 use crate::style;
 use crate::texts::{Language, Texts};
 
@@ -47,6 +48,12 @@ pub struct Monitor {
     /// Asks for the interface.
     form: Option<ConnectForm>,
     recorder: Option<Recorder>,
+    /// In use, or to be used again after a pause.
+    interface: Option<Interface>,
+    /// The interface gets its tunnel back during a pause, so that it is free for
+    /// something else.
+    is_paused: bool,
+    connections_lost: usize,
     telegrams: Vec<Telegram>,
     /// The telegrams in words.
     rows: Vec<Row>,
@@ -72,6 +79,9 @@ impl Monitor {
             finder: None,
             form: None,
             recorder: None,
+            interface: None,
+            is_paused: false,
+            connections_lost: 0,
             telegrams: Vec::new(),
             rows: Vec::new(),
             visible: Vec::new(),
@@ -183,11 +193,25 @@ impl Monitor {
     /// Shows the reason if the recording could not begin.
     fn check_end(&mut self, ctx: &Context) {
         let state = self.recorder.as_ref().map(Recorder::state);
-        if let Some(State::Ended(reason)) = state {
-            self.recorder = None;
-            if let Some(error) = reason {
-                self.ask_for_interface(ctx, Some(Problem::Monitor(error)));
+        match state {
+            Some(State::Ended(reason)) => {
+                // What has arrived in the last moment
+                self.receive();
+                let recorder = self.recorder.take();
+                self.connections_lost += recorder.map_or(0, |r| r.connections_lost());
+                // After a pause or a cancellation, nobody waits for it any more.
+                let is_wanted = self.interface.is_some() && !self.is_paused;
+                if let Some(error) = reason.filter(|_| is_wanted) {
+                    self.interface = None;
+                    let problem = Problem::Monitor(error);
+                    match &mut self.form {
+                        Some(form) => form.ask_again(problem),
+                        None => self.ask_for_interface(ctx, Some(problem)),
+                    }
+                }
             }
+            Some(State::Connected | State::Reconnecting(_)) => self.form = None,
+            Some(State::Connecting) | None => {}
         }
     }
 
@@ -205,7 +229,7 @@ impl Monitor {
         self.form = Some(form);
     }
 
-    /// Starts with the interface from the dialog.
+    /// Connects to the interface from the dialog, which stays until that is done.
     fn start(&mut self, ctx: &Context) {
         let Some(form) = &mut self.form else { return };
         let file = self.project.as_ref().map(|(file, _)| &**file);
@@ -216,8 +240,17 @@ impl Monitor {
         self.connection = form.connection.clone();
         self.interface_name = form.interface_name();
         self.has_new_connection = true;
-        self.form = None;
+        self.connections_lost = 0;
+        self.interface = Some(interface);
         ctx.request_repaint_of(ViewportId::ROOT);
+        self.record(ctx);
+    }
+
+    fn record(&mut self, ctx: &Context) {
+        let Some(interface) = self.interface.clone() else {
+            return;
+        };
+        self.is_paused = false;
         let window = if ctx.embed_viewports() {
             ViewportId::ROOT
         } else {
@@ -226,6 +259,16 @@ impl Monitor {
         let ctx = ctx.clone();
         let notify = move || ctx.request_repaint_of(window);
         self.recorder = Some(Recorder::start(interface, notify));
+    }
+
+    /// Ends the recording. The next one starts with the choice of an interface.
+    fn stop(&mut self) {
+        if let Some(recorder) = &self.recorder {
+            recorder.stop();
+        }
+        self.form = None;
+        self.interface = None;
+        self.is_paused = false;
     }
 
     fn show(&mut self, ui: &mut Ui) {
@@ -264,29 +307,25 @@ impl Monitor {
 
     fn tools(&mut self, ui: &mut Ui, t: &Texts) {
         ui.horizontal(|ui| {
-            match &self.recorder {
-                None => {
-                    let start = style::main_action(ui, Action::Start, t.start_recording);
-                    if ui.add(start).clicked() {
-                        self.ask_for_interface(&ui.ctx().clone(), None);
-                    }
+            // A pause has to close the connection first.
+            let is_free = self.recorder.is_none();
+            if self.is_paused {
+                let resume = Button::new((action_atom(Action::Start, None), t.resume));
+                if ui.add_enabled(is_free, resume).clicked() {
+                    self.record(&ui.ctx().clone());
                 }
-                Some(recorder) => {
-                    let is_paused = recorder.is_paused();
-                    let (icon, name) = if is_paused {
-                        (Action::Start, t.resume)
-                    } else {
-                        (Action::Pause, t.pause)
-                    };
-                    if ui.button((action_atom(icon, None), name)).clicked() {
-                        recorder.set_paused(!is_paused);
-                    }
-                    if ui
-                        .button((action_atom(Action::Stop, None), t.stop_recording))
-                        .clicked()
-                    {
-                        recorder.stop();
-                    }
+            } else if self.interface.is_some() {
+                let pause = ui.button((action_atom(Action::Pause, None), t.pause));
+                if pause.clicked()
+                    && let Some(recorder) = &self.recorder
+                {
+                    recorder.stop();
+                    self.is_paused = true;
+                }
+            } else {
+                let start = style::main_action(ui, Action::Start, t.start_recording);
+                if ui.add_enabled(is_free, start).clicked() {
+                    self.ask_for_interface(&ui.ctx().clone(), None);
                 }
             }
             let has_telegrams = !self.telegrams.is_empty();
@@ -316,28 +355,29 @@ impl Monitor {
     fn status(&self, ui: &mut Ui, t: &Texts) {
         ui.horizontal(|ui| {
             let warning = ui.visuals().warn_fg_color;
-            let state = self.recorder.as_ref().map(|r| (r, r.state()));
+            let state = self.recorder.as_ref().map(Recorder::state);
             match &state {
-                None | Some((_, State::Ended(_))) => {
+                _ if self.is_paused => {
+                    ui.colored_label(warning, t.paused);
+                }
+                None | Some(State::Ended(_)) => {
                     ui.weak(t.not_recording);
                 }
-                Some((_, State::Connecting)) => {
+                Some(State::Connecting) => {
                     ui.spinner();
                     ui.label(t.connecting);
                 }
-                Some((recorder, State::Connected)) if recorder.is_paused() => {
-                    ui.colored_label(warning, t.paused);
-                }
-                Some((_, State::Connected)) => {
+                Some(State::Connected) => {
                     ui.label(t.recording);
                 }
-                Some((_, State::Reconnecting(error))) => {
+                Some(State::Reconnecting(error)) => {
                     ui.spinner();
                     let text = format!("{} {}", t.reconnecting, t.bus_error(error));
                     ui.colored_label(warning, text);
                 }
             }
-            let lost = state.map_or(0, |(recorder, _)| recorder.connections_lost());
+            let lost = self.recorder.as_ref().map_or(0, Recorder::connections_lost);
+            let lost = self.connections_lost + lost;
             if lost > 0 {
                 ui.colored_label(warning, format!("{} {lost}", t.connections_lost));
             }
@@ -469,19 +509,32 @@ impl Monitor {
         let frame = Frame::popup(&ctx.global_style())
             .corner_radius(10.0)
             .inner_margin(20.0);
-        let modal = Modal::new(Id::unique("monitor dialog")).frame(frame);
+        let modal = Modal::new(Id::unique("monitor dialog"))
+            .frame(frame)
+            .backdrop_color(egui::Color32::from_black_alpha(70));
+        // The same steps as at the start of programming
+        let is_connecting = self.recorder.is_some();
+        let interface = form.interface_name();
+        let steps = vec![
+            (t.step_interface, interface.clone()),
+            (t.step_connect, String::new()),
+            (t.step_record, String::new()),
+        ];
+        let is_working = is_connecting || form.is_searching();
+        let steps = step_lines(steps, usize::from(is_connecting), is_working);
         let response = modal.show(ctx, |ui| {
-            // Always the same size, so that nothing jumps.
-            let height = (ui.ctx().content_rect().height() - 130.0).clamp(180.0, 260.0);
-            ui.set_width(460.0);
-            ui.heading(t.interface);
-            ui.add_space(8.0);
-            let size = egui::vec2(ui.available_width(), height);
-            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
-                ui.set_min_size(size);
-                form.show(ui, t, style, t.start_recording)
+            ui.set_width((ui.ctx().content_rect().width() - 80.0).min(780.0));
+            show_steps(ui, t, t.record_title, 300.0, &steps, |ui| {
+                if !is_connecting {
+                    return form.show(ui, t, style, t.start_recording);
+                }
+                show_details(ui, "connecting", |ui| {
+                    ui.label(format!("{} {interface}", t.interface_used));
+                    ui.add_space(4.0);
+                    ui.weak(t.connecting);
+                });
+                ui.button(t.cancel).clicked().then_some(Choice::Close)
             })
-            .inner
         });
         let is_closed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
         match response.inner {
@@ -489,8 +542,8 @@ impl Monitor {
                 self.start(ctx);
                 ctx.request_repaint();
             }
-            Some(Choice::Close) => self.form = None,
-            None if is_closed => self.form = None,
+            Some(Choice::Close) => self.stop(),
+            None if is_closed => self.stop(),
             None => {}
         }
     }
@@ -510,10 +563,7 @@ pub fn show(ctx: &Context, monitor: &Arc<Mutex<Monitor>>, t: &Texts) {
         let is_own_window = ui.ctx().viewport_id() == window_id();
         if is_own_window && ui.input(|input| input.viewport().close_requested()) {
             monitor.is_open = false;
-            monitor.form = None;
-            if let Some(recorder) = &monitor.recorder {
-                recorder.stop();
-            }
+            monitor.stop();
             ui.ctx().request_repaint_of(ViewportId::ROOT);
         }
     });

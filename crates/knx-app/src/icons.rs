@@ -191,7 +191,6 @@ pub fn icon_atom(icon: Icon) -> Atom<'static> {
 pub enum Action {
     Start,
     Pause,
-    Stop,
     Clear,
     ResetFilter,
 }
@@ -223,7 +222,6 @@ fn paint_action(painter: &Painter, rect: Rect, action: Action, color: Color32) {
             fill(at(0.16, 0.1), at(0.4, 0.9));
             fill(at(0.6, 0.1), at(0.84, 0.9));
         }
-        Action::Stop => fill(at(0.12, 0.12), at(0.88, 0.88)),
         // A waste bin.
         Action::Clear => {
             open(&[(0.06, 0.24), (0.94, 0.24)]);
