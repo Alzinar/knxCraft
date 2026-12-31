@@ -9,8 +9,14 @@ use crate::program::{Mark, Status};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Building,
+    BuildingPart,
     Floor,
+    Stairway,
+    Corridor,
     Room,
+    DistributionBoard,
+    Area,
+    Ground,
     Line,
     Device,
     Folder,
@@ -21,18 +27,25 @@ impl Icon {
     /// For the type of a place in the project.
     pub fn of_space(kind: &str) -> Self {
         match kind {
-            "Building" | "BuildingPart" => Self::Building,
-            "Floor" | "Stairway" => Self::Floor,
+            "Building" => Self::Building,
+            "BuildingPart" => Self::BuildingPart,
+            "Floor" => Self::Floor,
+            "Stairway" => Self::Stairway,
+            "Corridor" => Self::Corridor,
+            "DistributionBoard" => Self::DistributionBoard,
+            "Area" => Self::Area,
+            "Ground" => Self::Ground,
             _ => Self::Room,
         }
     }
 
     fn color(self) -> Color32 {
         match self {
-            Self::Building => Color32::from_rgb(0xF2, 0x7B, 0x35),
-            Self::Floor => Color32::from_rgb(0xA8, 0x7B, 0x51),
-            Self::Room => Color32::from_rgb(0x14, 0xA3, 0xA8),
-            Self::Line => Color32::from_rgb(0x2F, 0xAD, 0x55),
+            Self::Building | Self::BuildingPart => Color32::from_rgb(0xF2, 0x7B, 0x35),
+            Self::Floor | Self::Stairway => Color32::from_rgb(0xA8, 0x7B, 0x51),
+            Self::Room | Self::Corridor => Color32::from_rgb(0x14, 0xA3, 0xA8),
+            Self::DistributionBoard => Color32::from_rgb(0xD9, 0x4F, 0x5C),
+            Self::Area | Self::Ground | Self::Line => Color32::from_rgb(0x2F, 0xAD, 0x55),
             Self::Device => Color32::from_rgb(0x5B, 0x6B, 0x84),
             Self::Folder => Color32::from_rgb(0x3C, 0x9F, 0xEE),
             Self::Group => Color32::from_rgb(0x8B, 0x5C, 0xD6),
@@ -69,10 +82,58 @@ pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, plain: Option<Color32>) {
             open(&[(0.19, 0.4), (0.19, 0.9), (0.81, 0.9), (0.81, 0.4)]);
             open(&[(0.4, 0.9), (0.4, 0.62), (0.6, 0.62), (0.6, 0.9)]);
         }
+        // A house with an extension.
+        Icon::BuildingPart => {
+            closed(&[
+                (0.08, 0.9),
+                (0.08, 0.36),
+                (0.32, 0.12),
+                (0.56, 0.36),
+                (0.56, 0.9),
+            ]);
+            open(&[(0.56, 0.52), (0.92, 0.52), (0.92, 0.9), (0.56, 0.9)]);
+        }
         // Two storeys, one above the other.
         Icon::Floor => {
             closed(&[(0.5, 0.14), (0.94, 0.37), (0.5, 0.6), (0.06, 0.37)]);
             open(&[(0.06, 0.62), (0.5, 0.85), (0.94, 0.62)]);
+        }
+        Icon::Stairway => open(&[
+            (0.06, 0.88),
+            (0.28, 0.88),
+            (0.28, 0.64),
+            (0.5, 0.64),
+            (0.5, 0.4),
+            (0.72, 0.4),
+            (0.72, 0.16),
+            (0.94, 0.16),
+        ]),
+        // The view along the walls to the other end.
+        Icon::Corridor => {
+            block((0.08, 0.1), (0.92, 0.9), 0.0);
+            block((0.36, 0.34), (0.64, 0.66), 0.0);
+            open(&[(0.08, 0.1), (0.36, 0.34)]);
+            open(&[(0.92, 0.1), (0.64, 0.34)]);
+            open(&[(0.08, 0.9), (0.36, 0.66)]);
+            open(&[(0.92, 0.9), (0.64, 0.66)]);
+        }
+        // A cabinet with a flash.
+        Icon::DistributionBoard => {
+            block((0.14, 0.06), (0.86, 0.94), 0.1);
+            open(&[(0.57, 0.24), (0.38, 0.52), (0.62, 0.52), (0.43, 0.78)]);
+        }
+        // The corners of a marked area.
+        Icon::Area => {
+            open(&[(0.1, 0.34), (0.1, 0.1), (0.34, 0.1)]);
+            open(&[(0.66, 0.1), (0.9, 0.1), (0.9, 0.34)]);
+            open(&[(0.9, 0.66), (0.9, 0.9), (0.66, 0.9)]);
+            open(&[(0.34, 0.9), (0.1, 0.9), (0.1, 0.66)]);
+        }
+        // A tree.
+        Icon::Ground => {
+            circle((0.5, 0.36), 0.28);
+            open(&[(0.5, 0.44), (0.5, 0.9)]);
+            open(&[(0.16, 0.9), (0.84, 0.9)]);
         }
         // A door.
         Icon::Room => {
