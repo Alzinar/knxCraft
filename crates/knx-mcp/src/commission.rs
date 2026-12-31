@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use crate::tools::{Arguments, Outcome, Server, connect, find, interface, text, tool, write_log};
 
 pub(crate) struct Plan {
-    project: String,
-    device_id: String,
+    pub(crate) project: String,
+    pub(crate) device_id: String,
     address: u16,
     download: FullDownload,
     interface: Interface,

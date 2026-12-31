@@ -71,19 +71,24 @@ pub fn list() -> Vec<Value> {
                 "project": project,
                 "group": group,
                 "name": { "type": "string" },
+                "description": { "type": "string" },
                 "datapoint_type": datapoint_type
             }),
             vec!["project", "group", "name"],
         ),
         tool(
             "edit_group_address",
-            "Renames a group address or a main or middle group. For a group address, it can also \
-             change the address or the datapoint type. Links stay.",
+            "Changes the name or description of a group address or of a main or middle group. For \
+             a group address, it can also change the address or the datapoint type. Links stay.",
             [false, false],
             json!({
                 "project": project,
                 "group": group,
                 "name": { "type": "string", "description": "New name" },
+                "description": {
+                    "type": "string",
+                    "description": "New description. An empty text removes it"
+                },
                 "new_address": {
                     "type": "string",
                     "description": "New group address. The groups above it have to exist"
@@ -152,10 +157,13 @@ impl Server {
 
     pub(crate) fn add_group_address(&mut self, arguments: &Arguments) -> Outcome {
         let name = arguments.text("name")?;
+        let description = arguments.optional("description")?;
         let datapoint_type = datapoint_type(arguments)?;
-        let groups = self.project(arguments)?.file.groups_mut();
+        let file = &mut self.project(arguments)?.file;
+        // A copy, so that nothing is added if a part is not possible.
+        let mut groups = file.groups().clone();
         let written = arguments.text("group")?;
-        match Target::parse(written, groups.style())? {
+        let id = match Target::parse(written, groups.style())? {
             Target::Address(address) => groups
                 .add_group(address, name, datapoint_type)
                 .map_err(|error| explain(error, written))?,
@@ -176,12 +184,17 @@ impl Server {
                     .map_err(|error| explain(error, written))?
             }
         };
+        if let Some(description) = description {
+            groups.set_description(&id, description).map_err(text)?;
+        }
+        *file.groups_mut() = groups;
         Ok(json!({ "added": written, "name": name }))
     }
 
     pub(crate) fn edit_group_address(&mut self, arguments: &Arguments) -> Outcome {
         let written = arguments.text("group")?;
         let name = arguments.optional("name")?;
+        let description = arguments.optional("description")?;
         let new_address = arguments.optional("new_address")?;
         let datapoint_type = datapoint_type(arguments)?;
         let file = &mut self.project(arguments)?.file;
@@ -191,13 +204,18 @@ impl Server {
         let style = groups.style();
         let is_range = matches!(Target::parse(written, style)?, Target::Range { .. });
         if is_range && (new_address.is_some() || datapoint_type.is_some()) {
-            return Err(format!("{written} is a group, so only its name can change"));
+            return Err(format!(
+                "{written} is a group, so only its name and description can change"
+            ));
         }
-        if name.is_none() && new_address.is_none() && datapoint_type.is_none() {
-            return Err("name, new_address or datapoint_type is needed".into());
+        if name.or(description).or(new_address).is_none() && datapoint_type.is_none() {
+            return Err("name, description, new_address or datapoint_type is needed".into());
         }
         if let Some(name) = name {
             groups.rename(&id, name).map_err(text)?;
+        }
+        if let Some(description) = description {
+            groups.set_description(&id, description).map_err(text)?;
         }
         if datapoint_type.is_some() {
             groups
@@ -380,7 +398,7 @@ fn collect(
             }
             _ => (range.start >> 11).to_string(),
         };
-        let names = format!("{above}{written} {}\n", range.name);
+        let names = format!("{above}{written} {}\n{}\n", range.name, range.description);
         let groups: Vec<Value> = range
             .groups
             .iter()
@@ -388,6 +406,7 @@ fn collect(
                 json!({
                     "address": group.address.format(style),
                     "name": group.name,
+                    "description": group.description,
                     "datapoint_type": group.datapoint_type,
                     "linked_objects": linked.get(&group.id).map_or(&[][..], Vec::as_slice),
                 })
@@ -404,7 +423,12 @@ fn collect(
         if is_wanted || !groups.is_empty() {
             found.insert(
                 position,
-                json!({ "group": written, "name": range.name, "group_addresses": groups }),
+                json!({
+                    "group": written,
+                    "name": range.name,
+                    "description": range.description,
+                    "group_addresses": groups,
+                }),
             );
         }
     }

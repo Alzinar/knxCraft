@@ -43,6 +43,16 @@ impl ProjectFile {
             .ok_or_else(|| Error::NotFound(address.to_owned()))
     }
 
+    /// The IDs of all devices with this individual address. Devices without an
+    /// address may look the same, for example `1.1.-`.
+    pub fn device_ids(&self, address: &str) -> Vec<String> {
+        let mut devices = Vec::new();
+        find_devices(self.groups().root(), ["-", "-"], &mut devices);
+        let devices = devices.into_iter().filter(|(found, _)| found == address);
+        let ids = devices.filter_map(|(_, element)| element.attribute("Id"));
+        ids.map(str::to_owned).collect()
+    }
+
     /// The secure tunnels of the device with this individual address.
     pub fn secure_tunnels(&self, address: &str) -> Result<Vec<SecureTunnel>, Error> {
         let mut devices = Vec::new();

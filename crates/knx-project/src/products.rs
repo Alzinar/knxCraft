@@ -9,6 +9,8 @@ use crate::program::{collect, translations};
 use crate::xml::Element;
 use crate::{Error, GroupAddresses, Place};
 
+const SPACES: [&str; 2] = ["Space", "BuildingPart"];
+
 /// A product together with an application program that it can use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Product {
@@ -45,20 +47,33 @@ impl ProjectFile {
         self.groups_mut().add_device(address, product, name)
     }
 
-    /// Puts a device into a part of a building. `place_id` is the ID of a
-    /// [`Place`](crate::Place).
+    /// Puts a device into a part of a building, and takes it out of the one where
+    /// it was. `place_id` is the ID of a [`Place`](crate::Place).
     pub fn place_device(&mut self, device_id: &str, place_id: &str) -> Result<(), Error> {
-        const SPACES: [&str; 2] = ["Space", "BuildingPart"];
         self.groups().check_format()?;
         let (root, layout) = self.groups_mut().root_mut();
+        if !root.any(&mut |e| is_device(e, device_id)) {
+            return Err(Error::NotFound(device_id.to_owned()));
+        }
         let is_place =
             |e: &Element| SPACES.contains(&&*e.name) && e.attribute("Id") == Some(place_id);
-        let (place, depth) =
-            find_mut(root, 0, &is_place).ok_or_else(|| Error::NotFound(place_id.to_owned()))?;
+        let not_found = || Error::NotFound(place_id.to_owned());
+        let (place, _) = find_mut(root, 0, &is_place).ok_or_else(not_found)?;
+        if place.elements().any(|e| is_reference(e, device_id)) {
+            return Ok(());
+        }
+        remove_references(root, device_id, &|parent| SPACES.contains(&&*parent.name));
+        let (place, depth) = find_mut(root, 0, &is_place).ok_or_else(not_found)?;
         let reference = Element::new("DeviceInstanceRef", &[("RefId", device_id)]);
         let before = [SPACES[0], SPACES[1], "DeviceInstanceRef"];
         place.insert_after(&before, reference, depth, layout);
         Ok(())
+    }
+
+    /// Removes a device with its settings and links from the project. Its group
+    /// addresses and the product data stay. The real device is not involved.
+    pub fn remove_device(&mut self, device_id: &str) -> Result<(), Error> {
+        self.groups_mut().remove_device(device_id)
     }
 
     /// An individual address for a new device in this part of a building, or
@@ -91,6 +106,40 @@ impl ProjectFile {
     }
 }
 
+fn is_device(element: &Element, id: &str) -> bool {
+    element.name == "DeviceInstance" && element.attribute("Id") == Some(id)
+}
+
+/// Whether the element says that the device is at this place.
+fn is_reference(element: &Element, device_id: &str) -> bool {
+    element.name == "DeviceInstanceRef" && element.attribute("RefId") == Some(device_id)
+}
+
+/// Takes the device out of all elements that pass the test.
+fn remove_references(element: &mut Element, device_id: &str, test: &dyn Fn(&Element) -> bool) {
+    if test(element) {
+        while element.remove(|e| is_reference(e, device_id)).is_some() {}
+    }
+    for child in element.elements_mut() {
+        remove_references(child, device_id, test);
+    }
+}
+
+/// Whether something else than its place refers to the device or to a part of it.
+fn is_used_elsewhere(element: &Element, device_id: &str) -> bool {
+    if is_device(element, device_id) || is_reference(element, device_id) {
+        return false;
+    }
+    let is_part = |token: &str| {
+        let rest = token.strip_prefix(device_id);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+    };
+    let mut attributes = element.attributes();
+    attributes.any(|(name, value)| {
+        !matches!(name, "Name" | "Description" | "Comment") && value.split_whitespace().any(is_part)
+    }) || element.elements().any(|e| is_used_elsewhere(e, device_id))
+}
+
 fn find_place<'a>(places: &'a [Place], id: &str) -> Option<&'a Place> {
     places.iter().find_map(|place| match place.id == id {
         true => Some(place),
@@ -113,6 +162,21 @@ impl GroupAddresses {
             used.insert(address);
         }
         used
+    }
+
+    fn remove_device(&mut self, device_id: &str) -> Result<(), Error> {
+        self.check_format()?;
+        let (root, _) = self.root_mut();
+        if is_used_elsewhere(root, device_id) {
+            return Err(Error::DeviceStillReferenced(device_id.to_owned()));
+        }
+        let is_wanted = |e: &Element| is_device(e, device_id);
+        find_mut(root, 0, &|e| e.elements().any(is_wanted))
+            .and_then(|(parent, _)| parent.remove(is_wanted))
+            .ok_or_else(|| Error::NotFound(device_id.to_owned()))?;
+        remove_references(root, device_id, &|_| true);
+        self.keep_number_used(device_id);
+        Ok(())
     }
 
     fn add_device(

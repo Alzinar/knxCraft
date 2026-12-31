@@ -5,6 +5,7 @@
 mod commission;
 mod devices;
 mod groups;
+mod locations;
 mod protocol;
 mod secret;
 mod tools;

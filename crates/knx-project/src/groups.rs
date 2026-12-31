@@ -32,6 +32,7 @@ const EXPORT: Names = Names {
 pub struct GroupRange {
     pub id: String,
     pub name: String,
+    pub description: String,
     pub start: u16,
     pub end: u16,
     pub ranges: Vec<GroupRange>,
@@ -43,6 +44,7 @@ pub struct GroupRange {
 pub struct Group {
     pub id: String,
     pub name: String,
+    pub description: String,
     pub address: GroupAddress,
     /// As stored. ETS may list several types, separated by spaces.
     pub datapoint_type: Option<String>,
@@ -493,6 +495,14 @@ impl GroupAddresses {
         }
     }
 
+    /// Takes care that no new device gets the ID of a deleted one.
+    pub(crate) fn keep_number_used(&mut self, device_id: &str) {
+        let number = device_id.rsplit_once("_DI-").map(|(_, number)| number);
+        if let Some(number) = number.and_then(|number| number.parse().ok()) {
+            self.last_device = self.last_device.max(number);
+        }
+    }
+
     fn last_number(&mut self, kind: &str) -> &mut u32 {
         match kind {
             "GR" => &mut self.last_range,
@@ -621,6 +631,7 @@ fn read_ranges(parent: &Element, names: Names) -> Result<Vec<GroupRange>, Error>
             Ok(GroupRange {
                 id: text(element, "Id")?,
                 name: text(element, "Name")?,
+                description: description(element),
                 start: number(element, "RangeStart")?,
                 end: number(element, "RangeEnd")?,
                 ranges: read_ranges(element, names)?,
@@ -636,9 +647,15 @@ fn read_group(element: &Element) -> Result<Group, Error> {
     Ok(Group {
         id: text(element, "Id")?,
         name: text(element, "Name")?,
+        description: description(element),
         address,
         datapoint_type: element.attribute("DatapointType").map(str::to_owned),
     })
+}
+
+fn description(element: &Element) -> String {
+    let description = element.attribute("Description");
+    description.unwrap_or_default().to_owned()
 }
 
 fn invalid(element: &Element, attribute: &'static str) -> Error {
