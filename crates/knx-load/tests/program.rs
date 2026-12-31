@@ -52,6 +52,68 @@ fn image_is_what_ets_would_load() {
     assert_eq!(is_setting, expected);
 }
 
+/// Checked with the memory of real devices that ETS had programmed.
+#[test]
+fn an_assigned_value_is_loaded_although_the_setting_is_hidden() {
+    let id = "M-00FA_A-AF02-01-0000";
+    let end = "</when></choose>";
+    let assign = format!(
+        r#"</when><when default="true"><Assign TargetParamRefRef="{id}_P-5_R-5" Value="200" /></when></choose>
+        <choose ParamRefId="{id}_P-5_R-5"><when test="200"><ParameterRefRef RefId="{id}_UP-6_R-6" /></when></choose>"#
+    );
+    let archive = archive_with_program(end, &assign);
+    let project = ProjectFile::from_bytes(archive).unwrap();
+    let device = project.device(BUTTON, "en").unwrap();
+    assert!(device.parameters.iter().all(|p| p.id != "P-5_R-5"));
+    let image = project.device_image(BUTTON).unwrap();
+    let mut expected = LOADED_MEMORY;
+    expected[5] = 200;
+    // The condition on the hidden setting counts too.
+    expected[8] = 33;
+    assert_eq!(image.segments[1].data, expected);
+}
+
+#[test]
+fn objects_in_modules_count_from_an_argument() {
+    let id = "M-00FA_A-AF02-01-0000";
+    let definition = format!(
+        r#"</Static><ModuleDefs><ModuleDef Id="{id}_MD-1" Name="Channel">
+        <Arguments><Argument Id="{id}_MD-1_A-1" Name="First" /></Arguments>
+        <Static><ComObjects><ComObject Id="{id}_MD-1_O-1-0" Number="0" BaseNumber="{id}_MD-1_A-1" Name="In" Text="In" FunctionText="Input" ObjectSize="1 Byte" CommunicationFlag="Enabled" WriteFlag="Enabled" /></ComObjects>
+        <ComObjectRefs><ComObjectRef Id="{id}_MD-1_O-1-0_R-1" RefId="{id}_MD-1_O-1-0" /></ComObjectRefs></Static>
+        <Dynamic><ComObjectRefRef RefId="{id}_MD-1_O-1-0_R-1" /></Dynamic>
+        </ModuleDef></ModuleDefs>"#
+    );
+    let end = "</ParameterBlock></ChannelIndependentBlock>";
+    let open = |argument: &str| {
+        let module = format!(
+            r#"<Module Id="{id}_MD-1_M-1" RefId="{id}_MD-1"><NumericArg RefId="{id}_MD-1_A-1" {argument} /></Module>{end}"#
+        );
+        let changes = [("</Static>", definition.as_str()), (end, &module)];
+        ProjectFile::from_bytes(archive_with_changes(&changes)).unwrap()
+    };
+    let mut project = open(r#"Value="2""#);
+    let groups = project.groups_mut();
+    groups.add_main_group(1, "Lights").unwrap();
+    groups.add_middle_group(1, 2, "Upstairs").unwrap();
+    let address = GroupAddress::parse("1/2/3", groups.style()).unwrap();
+    let group = groups.add_group(address, "Scene", None).unwrap();
+    let object = "MD-1_M-1_MI-1_O-1-0_R-1";
+    project.add_link(BUTTON, object, &group).unwrap();
+    let tables = project.unchecked_tables(BUTTON).unwrap().unwrap();
+    assert_eq!(tables.addresses, [0x0A03]);
+    assert_eq!(tables.associations, [(1, 2)]);
+    let objects = [3, 7, 0, 7, 0x10, 0x43, 0, 7, 0x11, 0xDB, 0, 0, 0, 0x17, 7];
+    assert_eq!(tables.objects, objects);
+    // Nobody has recorded yet how ETS changes links of such a product.
+    let refused = project.device_image(BUTTON).unwrap().tables;
+    assert_eq!(refused.unwrap_err(), "the product has modules");
+
+    let project = open(r#"Value="2" BaseValue="A-9""#);
+    let tables = project.unchecked_tables(BUTTON).unwrap();
+    assert!(tables.unwrap_err().contains("not fixed"));
+}
+
 #[test]
 fn settings_are_checked() {
     let mut project = open();

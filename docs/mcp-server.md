@@ -118,7 +118,8 @@ connection, unless the user agrees to `skip_identity_check`.
   recordings of ETS 6.4.1 with one push button, KnxCraft sends the same telegrams. One
   real push button was programmed this way, and it works. Other products, and an interrupted
   download of links to a real device, have not been tried. It is refused for products with
-  modules, for objects that read their value after a start or have system priority, and if a
+  modules, because no recording of ETS shows yet how it changes links there. It is also refused
+  for objects that read their value after a start or have system priority, and if a
   hidden object still has links.
 - A project with new products from a product file was not compared with ETS yet. Pictures and
   signatures in the product file are not copied.

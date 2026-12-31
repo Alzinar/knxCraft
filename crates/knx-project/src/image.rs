@@ -94,6 +94,23 @@ impl ProjectFile {
         build(&device, &element, &program, &visible)
     }
 
+    /// The tables for the links as they are in the project now, also if
+    /// [`DeviceImage::tables`] refuses them because nobody has compared the
+    /// programming of such a product with ETS. Only for such comparisons.
+    pub fn unchecked_tables(&self, device_id: &str) -> Result<Result<Tables, String>, Error> {
+        let device = self.device(device_id, "en")?;
+        let application = &device.application_id;
+        let document = self.program_document(application)?;
+        let program = Program::new(&document.root, application, "en")
+            .ok_or_else(|| Error::NoProductData(application.clone()))?;
+        let element = self.device_element(device_id)?;
+        let visible = program.evaluate(&stored(&element, Some(&program)))?;
+        let segments = segments(program.root())?;
+        Ok(tables::calculate(
+            &device, &element, &program, &visible, &segments,
+        ))
+    }
+
     /// The place of one setting in the memory of the device. `None` if it is
     /// not stored in memory.
     pub fn parameter_location(
