@@ -37,6 +37,7 @@ pub struct State {
 pub enum Choice {
     View(DeviceView),
     Monitor,
+    Comparison,
     Language(Language),
 }
 
@@ -136,6 +137,10 @@ impl NativeMenu {
                 }
                 "monitor" => {
                     choices.push(Choice::Monitor);
+                    continue;
+                }
+                "comparison" => {
+                    choices.push(Choice::Comparison);
                     continue;
                 }
                 code => {
@@ -256,6 +261,7 @@ fn build(state: State) -> Result<(Menu, Submenu)> {
             &choice("topology", t.topology, is_topology),
             &line(),
             &entry("monitor", t.monitor, true, command, None),
+            &entry("comparison", t.compare_projects, true, command, None),
             &line(),
             &Submenu::with_items(t.language, true, &languages)?,
         ],

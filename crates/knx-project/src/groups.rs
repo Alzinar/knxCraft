@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+
+use crate::rtf::plain_text;
 use crate::xml::{Document, Element, Layout};
 use crate::{DatapointType, Error, GroupAddress, GroupAddressStyle};
 
@@ -48,6 +51,27 @@ pub struct Group {
     pub address: GroupAddress,
     /// As stored. ETS may list several types, separated by spaces.
     pub datapoint_type: Option<String>,
+}
+
+/// A group address, or a main or middle group, with all its properties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupEntry {
+    pub id: String,
+    /// 0 for a main group and so on. `None` for a group address.
+    pub level: Option<usize>,
+    /// The first and last address. Both are the same for a group address.
+    pub start: u16,
+    pub end: u16,
+    pub name: String,
+    pub description: String,
+    pub comment: String,
+    /// As stored. ETS may list several types, separated by spaces.
+    pub datapoint_type: String,
+    pub central: bool,
+    /// Also if a group around it has this setting.
+    pub unfiltered: bool,
+    /// `Auto`, `On` or `Off`. `None` if the project does not say.
+    pub security: Option<String>,
 }
 
 /// The group addresses of one project.
@@ -141,13 +165,23 @@ impl GroupAddresses {
     /// ETS adds groups and replaces those with the same address. It deletes
     /// nothing, and `Central` stays on in ETS if it is missing here.
     pub fn to_ets_import(&self) -> Result<String, Error> {
+        self.export(None)
+    }
+
+    /// Like [`Self::to_ets_import`], but only the group addresses and the main
+    /// and middle groups with these IDs, and the groups around them.
+    pub fn to_ets_import_of(&self, ids: &HashSet<&str>) -> Result<String, Error> {
+        self.export(Some(ids))
+    }
+
+    fn export(&self, only: Option<&HashSet<&str>>) -> Result<String, Error> {
         let root = Element::new(
             "GroupAddress-Export",
             &[("xmlns", "http://knx.org/xml/ga-export/01")],
         );
         let mut doc = Document::new(root);
         let layout = doc.layout.clone();
-        self.export_children(self.list(), &mut doc.root, 0, false, &layout)?;
+        self.export_children(self.list(), &mut doc.root, 0, false, only, &layout)?;
         Ok(doc.to_xml())
     }
 
@@ -157,6 +191,7 @@ impl GroupAddresses {
         target: &mut Element,
         depth: usize,
         unfiltered: bool,
+        only: Option<&HashSet<&str>>,
         layout: &Layout,
     ) -> Result<(), Error> {
         for element in source.elements() {
@@ -209,7 +244,11 @@ impl GroupAddresses {
                 "GroupAddress"
             };
             let mut new = Element::new(name, &attributes);
-            self.export_children(element, &mut new, depth + 1, unfiltered, layout)?;
+            self.export_children(element, &mut new, depth + 1, unfiltered, only, layout)?;
+            let id = element.attribute("Id").unwrap_or_default();
+            if only.is_some_and(|ids| !ids.contains(id)) && new.elements().next().is_none() {
+                continue;
+            }
             target.append(new, depth, layout);
         }
         Ok(())
@@ -227,6 +266,56 @@ impl GroupAddresses {
     /// The main groups with everything below them, in file order.
     pub fn ranges(&self) -> Result<Vec<GroupRange>, Error> {
         read_ranges(self.list(), self.names)
+    }
+
+    /// All main and middle groups and group addresses with their properties.
+    /// Each group is followed by what it contains.
+    pub(crate) fn entries(&self) -> Result<Vec<GroupEntry>, Error> {
+        let mut entries = Vec::new();
+        self.collect_entries(self.list(), 0, false, &mut entries)?;
+        Ok(entries)
+    }
+
+    fn collect_entries(
+        &self,
+        parent: &Element,
+        level: usize,
+        unfiltered: bool,
+        found: &mut Vec<GroupEntry>,
+    ) -> Result<(), Error> {
+        let flag = |e: &Element, name| matches!(e.attribute(name), Some("true" | "1"));
+        for element in parent.elements() {
+            let (level, start, end) = if element.name == self.names.range {
+                let limits = ("RangeStart", "RangeEnd");
+                let (start, end) = (number(element, limits.0)?, number(element, limits.1)?);
+                (Some(level), start, end)
+            } else if element.name == self.names.address {
+                let address = read_group(element)?.address.raw();
+                (None, address, address)
+            } else {
+                continue;
+            };
+            let value = |name| element.attribute(name).unwrap_or_default().to_owned();
+            // A group passes this setting on to everything inside it.
+            let unfiltered = unfiltered || flag(element, "Unfiltered");
+            found.push(GroupEntry {
+                id: text(element, "Id")?,
+                level,
+                start,
+                end,
+                name: text(element, "Name")?,
+                description: value("Description"),
+                comment: plain_text(&value("Comment")),
+                datapoint_type: value("DatapointType"),
+                central: flag(element, "Central"),
+                unfiltered,
+                security: Some(value("Security")).filter(|s| !s.is_empty()),
+            });
+            if let Some(level) = level {
+                self.collect_entries(element, level + 1, unfiltered, found)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn add_main_group(&mut self, main: u16, name: &str) -> Result<String, Error> {

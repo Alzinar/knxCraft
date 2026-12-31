@@ -70,32 +70,52 @@ pub fn compare(
 ) -> Result<Comparison, Error> {
     let same_project = project.is_version_of(reference);
     let devices = project.devices(language)?;
-    let mut old_devices: Vec<Option<Device>> =
-        reference.devices(language)?.into_iter().map(Some).collect();
-
-    let mut take = |test: &dyn Fn(&Device) -> bool| {
-        let mut slots = old_devices.iter_mut();
-        slots.find(|slot| slot.as_ref().is_some_and(test))?.take()
-    };
-    // IDs mean the same device only within one project. An import can assign new
-    // ones, so the address is the second choice.
-    let mut matches: Vec<Option<Device>> = devices
-        .iter()
-        .map(|device| take(&|old| same_project && short_id(old) == short_id(device)))
-        .collect();
-    for (device, found) in devices.iter().zip(&mut matches) {
-        if found.is_none() && !device.address.contains('-') {
-            *found = take(&|old| old.address == device.address);
-        }
-    }
+    let (matches, removed) =
+        match_devices(&devices, reference.devices(language)?, same_project, |d| d);
     Ok(Comparison {
         devices: devices
             .into_iter()
             .zip(matches)
             .map(|(device, old)| compare_device(device, old.as_ref()))
             .collect(),
-        removed: old_devices.into_iter().flatten().collect(),
+        removed,
     })
+}
+
+/// Finds the old device for each of `devices`, and those that are left over.
+pub(crate) fn match_devices<D>(
+    devices: &[D],
+    old_devices: Vec<D>,
+    same_project: bool,
+    get: impl Fn(&D) -> &Device,
+) -> (Vec<Option<D>>, Vec<D>) {
+    let mut old_devices: Vec<Option<D>> = old_devices.into_iter().map(Some).collect();
+    let mut take = |test: &dyn Fn(&Device) -> bool| {
+        let mut slots = old_devices.iter_mut();
+        let slot = slots.find(|slot| slot.as_ref().is_some_and(|old| test(get(old))));
+        slot?.take()
+    };
+    // IDs mean the same device only within one project. An import can assign new
+    // ones, so the address is the second choice.
+    let mut matches: Vec<Option<D>> = devices
+        .iter()
+        .map(|device| take(&|old| same_project && short_id(old) == short_id(get(device))))
+        .collect();
+    for (device, found) in devices.iter().zip(&mut matches) {
+        let address = &get(device).address;
+        if found.is_none() && !address.contains('-') {
+            *found = take(&|old| old.address == *address);
+        }
+    }
+    (matches, old_devices.into_iter().flatten().collect())
+}
+
+/// Whether both have the same product and version of the application program,
+/// so that their settings mean the same.
+pub(crate) fn is_comparable(device: &Device, other: &Device) -> bool {
+    other.application_id == device.application_id
+        && other.order_number == device.order_number
+        && other.product == device.product
 }
 
 /// The ID without the project, `DI-3`.
@@ -109,11 +129,7 @@ fn compare_device(device: Device, old: Option<&Device>) -> DeviceComparison {
     let old_name = differs(old.map(|old| &old.name), &device.name);
     let old_description = differs(old.map(|old| &old.description), &device.description);
 
-    let comparable = old.filter(|old| {
-        old.application_id == device.application_id
-            && old.order_number == device.order_number
-            && old.product == device.product
-    });
+    let comparable = old.filter(|old| is_comparable(&device, old));
     let parameters: Vec<_> = device
         .parameters
         .iter()

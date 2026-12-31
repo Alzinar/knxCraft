@@ -24,6 +24,7 @@ th, td { text-align: left; vertical-align: top; padding: .3rem .6rem .3rem .3rem
 .list { width: 100%; margin-bottom: 1rem; }
 .list tr { border-bottom: 1px solid var(--line); }
 .list thead th { font-size: .85rem; }
+.pair { table-layout: fixed; }
 .page th { padding-top: 1rem; }
 .m { background: var(--mark); color: var(--on-mark); }
 @media (max-width: 40rem) { .list { font-size: .85rem; } #controls { position: static; } }

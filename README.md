@@ -49,6 +49,12 @@ To try programming without a real device, run
 `cargo run -p knx-app --example simulated_button -- button.knxproj`. Open that project, change a
 setting of the button and program it through the interface `127.0.0.1`.
 
+**View > Compare projects** opens a window that compares two projects. The project that is open
+is the first one, and follows your edits. The window lists what differs, by devices and by groups.
+You can save the list as an HTML report, and export the groups that are new or changed in one of
+the projects for **Import group addresses** in ETS. Changed names of buildings, rooms, areas and lines
+appear only in the location of the devices in them.
+
 ## Test builds
 
 The [Release workflow](https://github.com/Alzinar/knxCraft/actions/workflows/release.yml)

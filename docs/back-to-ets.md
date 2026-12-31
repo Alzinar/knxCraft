@@ -37,7 +37,12 @@ the settings page, are not encrypted.
 
 ### 1. Export the group addresses from KnxCraft
 
-KnxCraft has no user interface yet. Run this command in the source code folder. It
+**To export only what you have changed**, open your project in KnxCraft and choose
+**View > Compare projects**. Choose the original file as project 2. Then choose **Export groups for
+ETS > New and changed ones from project 1**. The window also shows the groups that you have
+deleted: they are missing in project 1.
+
+**To export all group addresses**, run this command in the source code folder. It
 needs [Rust](https://www.rust-lang.org/tools/install).
 
 ```
@@ -118,6 +123,8 @@ the group objects. It is saved next to the project as `my-project.knxproj.html`,
 
 ## Still open
 
+- The import of a file that contains only the changed groups was not tried in ETS yet. It has the same
+  format as the complete one.
 - The import was checked with three-level group addresses only.
 - Importing the unchanged original file again was not checked separately.
 - The page for step 5 was compared with projects saved by ETS 4, ETS 5.7 and ETS 6.4.1. It
