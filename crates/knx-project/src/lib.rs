@@ -53,7 +53,7 @@ pub use products::Product;
 pub use program::Parameter;
 pub use properties::Property;
 pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind, location_types};
-pub use tables::{Form, Tables};
+pub use tables::{Form, NO_ADDRESS, Tables};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

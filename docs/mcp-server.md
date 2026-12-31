@@ -150,10 +150,9 @@ connection, unless the user agrees to `skip_identity_check`.
   of ETS 6.4.1 with a weather station and a heating actuator, for a new device, settings and
   links, both have the same effect. ETS repeats some settings that stay as they are. No real
   device of this type was programmed yet. Loading a new one can take many minutes.
-- For the types 0x0701 (Siemens AP 257/22) and 0x0021 (Siemens N 524), a new device, a setting
-  and a link were compared with recordings of ETS 6.4.1: both send the same telegrams. The
-  other side was a simulated device, and no real one was programmed yet. A product of the type
-  0x0021 is refused if a group object has several group addresses, or if one is hidden.
+- For the types 0x0701 (Siemens AP 257/22) and 0x0021 (Siemens N 524 and AP 254/02), a new
+  device, settings and links were compared with recordings of ETS 6.4.1: both send the same
+  telegrams. The other side was a simulated device, and no real one was programmed yet.
 - For an interface of the type 0x0012 (MDT SCN-IP000.03), only its settings are programmed.
   Its IP address, name and tunnel addresses stay as they are, and a new one needs ETS. In a
   recording of ETS 6.4.1, both send the same telegrams when a setting changes. The device

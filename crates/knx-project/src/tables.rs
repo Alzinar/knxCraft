@@ -38,7 +38,7 @@ const BCU_2: &str = "MV-0021";
 const BCU_2_FREE: u32 = 1;
 const BCU_2_POINTER: u32 = 0x0111;
 /// Number of an address for an object without links there.
-const NO_ADDRESS: u16 = 0xFE;
+pub const NO_ADDRESS: u16 = 0xFE;
 /// System B also has this flag. For other devices, the application knows it.
 const READ_ON_INIT: u8 = 1 << 5;
 /// The same bit means something else with short pointers.
@@ -54,7 +54,8 @@ pub struct Tables {
     pub addresses: Vec<u16>,
     pub associations_at: u32,
     /// Position of the group address, which starts at 1, and number of the
-    /// object. The first one of an object is the address that it sends to.
+    /// object. The first one of an object is the address that it sends to. For
+    /// system type 0x0021, it is the one at the position of the object.
     pub associations: Vec<(u16, u16)>,
     pub objects_at: u32,
     /// The whole table of the objects.
@@ -136,12 +137,16 @@ pub(crate) fn build(
     }
     let count = last.map_or(0, |last| usize::from(last) + 1);
     let associations = if is_bcu_2 {
-        short_associations(&links, count as u16)?
+        short_associations(&links, count as u16)
     } else {
         links.associations.clone()
     };
     if !fits(associations.len(), max_associations, associations_memory) {
         return Err(NO_ROOM.to_owned());
+    }
+    let mut product_list = Vec::new();
+    for part in root.elements().filter(|e| e.name != "ModuleDefs") {
+        collect(part, "ComObject", &mut product_list);
     }
     let pointer = if is_bcu_2 { 1 } else { 2 };
     let (head, size) = (1 + pointer, pointer + 2);
@@ -157,7 +162,18 @@ pub(crate) fn build(
     for (number, entry) in objects[head..].chunks_mut(size).enumerate() {
         let entry = &mut entry[pointer..];
         let Some(object) = links.by_number.get(&(number as u16)) else {
-            entry[0] &= !COMMUNICATION;
+            let own = number.to_string();
+            let object = product_list
+                .iter()
+                .find(|object| object.attribute("Number") == Some(own.as_str()));
+            entry[0] = match object.filter(|_| is_bcu_2) {
+                Some(object) => {
+                    let flags = hidden_flags(object);
+                    flags.ok_or_else(|| format!("the priority of the object {number}"))?
+                        | entry[0] & SHORT_PART
+                }
+                None => entry[0] & !COMMUNICATION,
+            };
             continue;
         };
         // The table does not hold whether the object reads its value after a start:
@@ -259,20 +275,45 @@ impl<'a> Links<'a> {
     }
 }
 
-/// Here the association with the number of an object holds the address that it
-/// sends to, so each object needs one.
-fn short_associations(links: &Links, count: u16) -> Result<Vec<(u16, u16)>, String> {
-    let all = (0..count).map(|number| {
-        let object = links.by_number.get(&number);
-        // Both were not part of the recordings.
-        let object = object.ok_or_else(|| format!("the hidden group object {number}"))?;
-        if object.links.len() > 1 {
-            return Err(format!("several addresses for the group object {number}"));
+/// Here the association at the position of an object holds the address that it
+/// sends to, or none. The others are where ETS puts them: the last one at the
+/// first position without an address, and the rest at the end.
+fn short_associations(links: &Links, count: u16) -> Vec<(u16, u16)> {
+    let mut all: Vec<_> = (0..count).map(|number| (NO_ADDRESS, number)).collect();
+    let mut others = Vec::new();
+    for (address, number) in &links.associations {
+        match all.get_mut(usize::from(*number)) {
+            Some(place) if place.0 == NO_ADDRESS => place.0 = *address,
+            _ => others.push((*address, *number)),
         }
-        let mut own = links.associations.iter().filter(|(_, o)| *o == number);
-        Ok(own.next().copied().unwrap_or((NO_ADDRESS, number)))
-    });
-    all.collect()
+    }
+    let free = all.iter_mut().find(|(address, _)| *address == NO_ADDRESS);
+    if let (Some(free), Some(last)) = (free, others.last()) {
+        *free = *last;
+        others.pop();
+    }
+    all.append(&mut others);
+    all
+}
+
+/// The flags of an object that ETS does not show, as the product has them. It
+/// does not communicate.
+fn hidden_flags(object: &Element) -> Option<u8> {
+    let priority = match object.attribute("Priority") {
+        None | Some("Low") => LOW,
+        Some("High") => HIGH,
+        Some("Alert") => ALERT,
+        Some(_) => return None,
+    };
+    let flags = [
+        ("ReadFlag", READ),
+        ("WriteFlag", WRITE),
+        ("TransmitFlag", TRANSMIT),
+        ("UpdateFlag", UPDATE),
+    ];
+    let flags = flags.into_iter();
+    let set = flags.filter(|(name, _)| object.attribute(name) == Some("Enabled"));
+    Some(set.fold(priority, |all, (_, bit)| all | bit))
 }
 
 /// Here the device decides about the places, and the product data says nothing

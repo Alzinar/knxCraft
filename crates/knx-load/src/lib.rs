@@ -19,7 +19,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel, parse_address};
-use knx_project::{Device as ProjectDevice, DeviceImage, Form, HiddenSetting, SegmentKind, Tables};
+use knx_project::{
+    Device as ProjectDevice, DeviceImage, Form, HiddenSetting, NO_ADDRESS, SegmentKind, Tables,
+};
 
 use family::Family;
 pub use full::FullDownload;
@@ -1286,13 +1288,30 @@ fn means_same(table: &[u8], tables: &Tables) -> bool {
         return false;
     };
     let found: Vec<(u16, u16)> = pairs.as_chunks().0.iter().map(|[a, o]| (*a, *o)).collect();
+    // For 0x0021, only the position says what an object sends to.
+    let has_positions = matches!(
+        tables.form,
+        Form::Fixed {
+            associations_pointer: Some(_),
+            ..
+        }
+    );
+    let is_link = |(address, _): &(u16, u16)| !has_positions || *address != NO_ADDRESS;
     let sorted = |list: &[(u16, u16)]| {
-        let mut list = list.to_vec();
+        let mut list: Vec<_> = list.iter().copied().filter(is_link).collect();
         list.sort_unstable();
         list
     };
-    let sends_to =
-        |list: &[(u16, u16)], object: u16| list.iter().find(|(_, o)| *o == object).copied();
+    let sends_to = |list: &[(u16, u16)], object: u16| {
+        let entry = if has_positions {
+            list.get(usize::from(object))
+        } else {
+            list.iter().find(|(_, o)| *o == object)
+        };
+        entry
+            .filter(|entry| entry.1 == object && is_link(entry))
+            .copied()
+    };
     sorted(&found) == sorted(associations)
         && found
             .iter()

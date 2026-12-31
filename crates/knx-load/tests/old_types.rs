@@ -209,14 +209,47 @@ fn loads_a_bus_coupling_unit_2() {
 }
 
 #[test]
-fn unknown_tables_of_a_bus_coupling_unit_2_are_refused() {
-    // Not seen with ETS: a hidden object, and one with two addresses.
-    let result = full(&project(&BCU_2));
-    assert!(matches!(&result, Err(Error::Unsupported(what)) if what.contains("hidden")));
-    let mut two = project(&[&BCU_2[..], &[LOCK]].concat());
-    link(&mut two, SWITCH, &["1/2/3", "1/2/4"]);
-    let result = full(&two);
-    assert!(matches!(&result, Err(Error::Unsupported(what)) if what.contains("several")));
+fn several_addresses_for_objects_of_a_bus_coupling_unit_2() {
+    let simulator = empty(0x0021);
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let associations = |length: usize| {
+        let device = &lock(&simulator).device;
+        let start = 0x4000 + usize::from(device.memory[0x0111]);
+        device.memory[start..start + length].to_vec()
+    };
+    // The lock object is hidden, so it takes the second address of the other one.
+    let mut project = project(&BCU_2);
+    link(&mut project, SWITCH, &["1/2/4", "1/2/3"]);
+    full(&project).unwrap().program(&mut tunnel).unwrap();
+    assert_eq!(associations(5), [2, 2, 0, 1, 0]);
+    // It has the flags of the product, but it does not communicate.
+    assert_eq!(
+        lock(&simulator).device.memory[0x4409..0x440C],
+        [0x11, 0x33, 0]
+    );
+
+    let old = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+    let groups = project.groups_mut();
+    let address = GroupAddress::parse("1/2/5", groups.style()).unwrap();
+    let group = groups.add_group(address, "Light", None).unwrap();
+    project.add_link(BUTTON, SWITCH, &group).unwrap();
+    update(&project, &old, &mut tunnel);
+    assert_eq!(associations(7), [3, 2, 0, 3, 0, 1, 0]);
+
+    // Another order means the same, as long as the first position stays.
+    let image = project.device_image(BUTTON).unwrap();
+    let job = Job::with_links(&image, &image, false).unwrap();
+    let change = |bytes: [u8; 7]| {
+        let device = &mut lock(&simulator).device;
+        let start = 0x4000 + usize::from(device.memory[0x0111]);
+        device.memory[start..start + 7].copy_from_slice(&bytes);
+    };
+    change([3, 2, 0, 1, 0, 3, 0]);
+    let memory = job.read(&mut tunnel).unwrap();
+    assert_eq!(job.unexpected(&memory), []);
+    change([3, 1, 0, 2, 0, 3, 0]);
+    let memory = job.read(&mut tunnel).unwrap();
+    assert_ne!(job.unexpected(&memory), []);
 }
 
 #[test]
