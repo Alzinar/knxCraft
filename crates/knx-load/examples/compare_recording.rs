@@ -12,6 +12,9 @@
 //! more bytes in one telegram there. So writes that follow each other are
 //! compared as one. For settings at addresses above 0xFFFF, bytes that the device
 //! has already are left out: ETS repeats some of them.
+//!
+//! An interface of system type 0x0012 has the first state from the start, and
+//! only the later downloads are compared.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -58,6 +61,17 @@ fn main() -> Result<()> {
         simulated.load_states = [0; 5];
     }
     simulated.properties.extend(properties);
+    let is_interface = mask_version == 0x0012;
+    if is_interface {
+        let image = &steps[0].0.1;
+        let settings = &image.segments[0];
+        let start = settings.kind.start() as usize;
+        simulated.memory[start..][..settings.data.len()].copy_from_slice(&settings.data);
+        let [_, manufacturer] = image.manufacturer.to_be_bytes();
+        let [high, low] = image.application_number.to_be_bytes();
+        let application = [manufacturer, high, low, image.application_version];
+        simulated.memory[0x0104..0x0108].copy_from_slice(&application);
+    }
     let simulator = Simulator::new(simulated);
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     let interface = socket.local_addr()?;
@@ -66,6 +80,9 @@ fn main() -> Result<()> {
     let mut is_same = true;
     let (mut our_memory, mut their_memory) = (Memory::default(), Memory::default());
     for (index, ((device, image), lines)) in steps.iter().enumerate() {
+        if index == 0 && is_interface {
+            continue;
+        }
         let start = tunnel.recording().len();
         if index == 0 && has_application {
             let job = Job::with_links(image, image, true)?;

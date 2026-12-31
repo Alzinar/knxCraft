@@ -10,8 +10,8 @@ use knx_project::{DeviceImage, Form, Segment, SegmentKind};
 use crate::{
     ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Job, LOAD_COMPLETED,
     LOAD_STATES, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, Step, UNLOAD, UNLOADED,
-    address_table, association_table, load_control, load_event, number, reserve, set_verify_mode,
-    system_b, task, task_control_1,
+    address_table, association_table, interface, load_control, load_event, number, reserve,
+    set_verify_mode, system_b, task, task_control_1,
 };
 
 /// Kind of memory that keeps its content without power.
@@ -51,6 +51,11 @@ impl FullDownload {
                 steps: Vec::new(),
                 system_b: Some(areas),
             });
+        }
+        if image.mask_version == interface::SYSTEM_TYPE {
+            return Err(unsupported(
+                "loading a new interface, because that also writes its settings for the network",
+            ));
         }
         let job = Job::new(image)?;
         let tables = image.tables.clone().map_err(Error::Unsupported)?;

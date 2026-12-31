@@ -6,10 +6,11 @@
 //! what will change, ask, and be sure that nothing else changes.
 //!
 //! The order of the telegrams was taken from recordings of ETS 6.4.1 with
-//! devices of the system types 0x0705 and 0x07B0 (System B). Other system types
-//! are refused.
+//! devices of the system types 0x0705 and 0x07B0 (System B), and with an
+//! interface of the system type 0x0012. Other system types are refused.
 
 mod full;
+mod interface;
 mod system_b;
 
 use std::fmt;
@@ -20,6 +21,7 @@ use knx_ip::{Access, Device, Tunnel, parse_address};
 use knx_project::{Device as ProjectDevice, DeviceImage, Form, HiddenSetting, SegmentKind, Tables};
 
 pub use full::FullDownload;
+use interface::Interface;
 use system_b::SystemB;
 
 const SYSTEM_TYPE: u16 = 0x0705;
@@ -239,6 +241,7 @@ pub struct Job {
     areas: Vec<Area>,
     links: Option<Links>,
     system_b: Option<SystemB>,
+    interface: Option<Interface>,
 }
 
 /// A state of a device in the project, with its memory.
@@ -360,6 +363,9 @@ impl Job {
         if image.mask_version == system_b::SYSTEM_TYPE {
             return system_b::for_settings(image, other);
         }
+        if image.mask_version == interface::SYSTEM_TYPE {
+            return interface::for_settings(image, other);
+        }
         if image.mask_version != SYSTEM_TYPE {
             return unsupported(format!("system type 0x{:04X}", image.mask_version));
         }
@@ -448,6 +454,7 @@ impl Job {
             areas,
             links: None,
             system_b: None,
+            interface: None,
         })
     }
 
@@ -465,6 +472,10 @@ impl Job {
         let unsupported = |what: &str| Error::Unsupported(what.to_owned());
         let tables = |image: &DeviceImage| image.tables.clone().map_err(Error::Unsupported);
         let mut job = Self::for_settings(image, other)?;
+        if job.interface.is_some() {
+            // It has no group objects.
+            return Ok(job);
+        }
         let (own, other) = (tables(image)?, tables(other)?);
         let area = |machine: u8, address: u32, mut data: Vec<u8>, other: Vec<u8>| {
             let mut is_written = vec![true; data.len()];
@@ -697,6 +708,9 @@ impl Job {
     /// Checks that it is the right device and reads the memory that the job is
     /// about. Nothing in the device can change.
     pub fn read(&self, tunnel: &mut Tunnel) -> Result<Vec<Block>, Error> {
+        if let Some(interface) = &self.interface {
+            return interface.read(self, tunnel);
+        }
         let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
         if let Some(system_b) = &self.system_b {
             return system_b.read(self, &mut device);
@@ -768,9 +782,12 @@ impl Job {
             .collect();
         let mut attempt = 1;
         loop {
-            let result = match &self.system_b {
-                Some(system_b) => system_b.write(self, tunnel, &areas, &memory, started, report),
-                None => self.write(tunnel, &areas, started, report),
+            let result = match (&self.system_b, &self.interface) {
+                (Some(system_b), _) => {
+                    system_b.write(self, tunnel, &areas, &memory, started, report)
+                }
+                (_, Some(interface)) => interface.write(self, tunnel, &areas, started, report),
+                _ => self.write(tunnel, &areas, started, report),
             };
             match result {
                 Ok(()) => break,
@@ -808,10 +825,13 @@ impl Job {
         expected: &[Block],
         started: bool,
     ) -> Result<Vec<Block>, Error> {
-        let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
-        let (memory, is_interrupted) = if let Some(system_b) = &self.system_b {
+        let (memory, is_interrupted) = if let Some(interface) = &self.interface {
+            (interface.read(self, tunnel)?, started)
+        } else if let Some(system_b) = &self.system_b {
+            let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
             system_b.read_again(self, &mut device, expected, started)?
         } else {
+            let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
             let state = self.identify(&mut device)?;
             let is_interrupted = started
                 || state == LOADING

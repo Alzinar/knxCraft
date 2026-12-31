@@ -18,6 +18,7 @@ pub const LOADING: u8 = 2;
 pub const LOAD_ERROR: u8 = 3;
 
 const SYSTEM_B: u16 = 0x07B0;
+const INTERFACE: u16 = 0x0012;
 /// Return codes of the extended memory services.
 const SUCCESS: u8 = 0;
 const ACCESS_DENIED: u8 = 0xFC;
@@ -220,7 +221,7 @@ impl SimulatedDevice {
                 verify.then(|| (0x240 | count as u16, [&body[..2], stored].concat()))
             }
             // Extended memory services, with addresses of 24 bits.
-            (0x1FB, [count, a, b, c, data @ ..]) if self.is_system_b() => {
+            (0x1FB, [count, a, b, c, data @ ..]) if self.has_extended_memory() => {
                 let start = u32::from_be_bytes([0, *a, *b, *c]) as usize;
                 let range = start..start + data.len();
                 let mut code = SUCCESS;
@@ -233,7 +234,7 @@ impl SimulatedDevice {
                 }
                 Some((0x1FC, vec![code, *a, *b, *c]))
             }
-            (0x1FD, [count, a, b, c]) if self.is_system_b() => {
+            (0x1FD, [count, a, b, c]) if self.has_extended_memory() => {
                 let start = u32::from_be_bytes([0, *a, *b, *c]) as usize;
                 let answer = match self.memory.get(start..start + usize::from(*count)) {
                     Some(data) => [&[SUCCESS, *a, *b, *c], data].concat(),
@@ -277,6 +278,11 @@ impl SimulatedDevice {
             (0x3D8, [object, id, index]) => Some((0x3D9, self.description(*object, *id, *index))),
             _ => None,
         }
+    }
+
+    /// Interfaces of the system type 0x0012 have these services too.
+    fn has_extended_memory(&self) -> bool {
+        self.is_system_b() || self.mask_version == INTERFACE
     }
 
     fn is_system_b(&self) -> bool {

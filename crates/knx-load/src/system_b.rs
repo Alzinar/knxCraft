@@ -120,6 +120,7 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
             parts: steps.parts,
             writes_all: true,
         }),
+        interface: None,
     })
 }
 
@@ -158,7 +159,7 @@ pub fn for_new_device(image: &DeviceImage) -> Result<(Job, Vec<Area>), Error> {
 
 /// Each run of covered bytes, with those of `mask` to be written. The memory
 /// between them can be large.
-fn areas(segment: &Segment, mut is_covered: Vec<bool>, mask: &[u8]) -> Vec<Area> {
+pub fn areas(segment: &Segment, mut is_covered: Vec<bool>, mask: &[u8]) -> Vec<Area> {
     is_covered.resize(segment.data.len(), false);
     let mut found = Vec::new();
     let mut start = 0;

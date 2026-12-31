@@ -45,7 +45,7 @@ limits here are only about programming.
 | SCN-BWM55T.G2 motion detector | 4.4 | yes | simulator | |
 | SCN-G360D3.03 glass presence detector | 4.4 | yes | no | |
 | SCN-G360K3.03 glass presence detector | 4.4 | yes | no | |
-| SCN-IP000.03 IP interface | 2.1 | no | no | System type 0x0012 |
+| SCN-IP000.03 IP interface | 2.1 | partly | simulator | Only settings, and only through another interface. ETS is needed for a new device, for its IP address, name and tunnels, and with KNX Secure |
 | SCN-IP000.03 IP interface, e-mail part | 2.0 | yes | simulator | |
 | SCN-P360K3.03 presence detector | 4.4 | yes | simulator | |
 | SCN-P360K4.03 presence detector | 4.4 | yes | no | |

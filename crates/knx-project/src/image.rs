@@ -31,6 +31,8 @@ pub struct DeviceImage {
     pub load_procedure_style: String,
     /// ETS uses the extended memory services for the product.
     pub has_extended_memory: bool,
+    /// How many group addresses fit into the device, if the product says so.
+    pub max_group_addresses: Option<usize>,
     /// Steps of the product's load procedures, as XML element names with their
     /// attributes. For products whose steps are merged with those of the system
     /// type, a `LoadProcedure` comes before the steps of each place.
@@ -471,6 +473,7 @@ fn build(
         application_version: number("ApplicationVersion")? as u8,
         pei_type,
         load_procedure_style: style.to_owned(),
+        max_group_addresses: tables::max_group_addresses(root),
         has_extended_memory: options
             .iter()
             .any(|e| e.attribute("SupportsExtendedMemoryServices") == Some("true")),

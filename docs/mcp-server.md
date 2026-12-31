@@ -111,7 +111,8 @@ connection, unless the user agrees to `skip_identity_check`.
 
 ## Limits
 
-- Only devices of the system types 0x0705 and 0x07B0 (System B), with the load steps that
+- Only devices of the system types 0x0705 and 0x07B0 (System B), and the settings of
+  interfaces of the type 0x0012, with the load steps that
   KnxCraft knows. For 0x0705, the product has to have its own load procedure. The order of the telegrams was compared with a
   recording of ETS 6.4.1 for one push button: it is the same.
 - Changed links, and settings that show or hide group objects, are programmed too. In six
@@ -127,6 +128,12 @@ connection, unless the user agrees to `skip_identity_check`.
   of ETS 6.4.1 with a weather station and a heating actuator, for a new device, settings and
   links, both have the same effect. ETS repeats some settings that stay as they are. No real
   device of this type was programmed yet. Loading a new one can take many minutes.
+- For an interface of the type 0x0012 (MDT SCN-IP000.03), only its settings are programmed.
+  Its IP address, name and tunnel addresses stay as they are, and a new one needs ETS. In a
+  recording of ETS 6.4.1, both send the same telegrams when a setting changes. The device
+  restarts afterwards and closes all its tunnels. KnxCraft refuses to program the interface
+  that it uses itself, because an interrupted download could cut off the access to the bus.
+  Interfaces with KNX Secure in use were not tried.
 - A project with new products from a product file was not compared with ETS yet. Pictures and
   signatures in the product file are not copied.
 - `find_interfaces` only reaches the network of the computer that runs the server. If a

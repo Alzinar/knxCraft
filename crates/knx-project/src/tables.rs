@@ -273,6 +273,12 @@ fn table<'a>(root: &'a Element, name: &str) -> Option<&'a Element> {
     found.into_iter().next()
 }
 
+/// How many group addresses fit into the device, if the product says so.
+pub(crate) fn max_group_addresses(root: &Element) -> Option<usize> {
+    let table = table(root, "AddressTable")?;
+    table.attribute("MaxEntries")?.parse().ok()
+}
+
 fn max_entries(table: &Element) -> usize {
     let entries = table.attribute("MaxEntries").and_then(|n| n.parse().ok());
     entries.unwrap_or(0)
