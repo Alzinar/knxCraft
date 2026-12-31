@@ -22,7 +22,7 @@ use knx_project::{Error, GroupAddressStyle, Product, ProductFile, ProjectFile};
 use crate::drag::Drop;
 use crate::edit::{Change, Edit, Edited, NewKind, Version, go};
 use crate::editor::{Editor, Output, new_entries};
-use crate::forms::{Answer, DeviceForm, NewForm, Picker};
+use crate::forms::{Answer, DeviceForm, NewForm, Picker, ProjectForm};
 use crate::icons::{Icon, paint_choice, paint_icon};
 use crate::model::{Model, Selection, fingerprint};
 use crate::program::{self, Connection, Finder, ProgramForm, Progress, Status};
@@ -31,6 +31,7 @@ use crate::texts::{Language, Texts};
 use crate::tree::{Actions, Node, Tree};
 use programming::{Devices, Running};
 
+pub const NEW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
 pub const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 pub const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 pub const SAVE_AS: KeyboardShortcut =
@@ -56,7 +57,8 @@ pub enum DeviceView {
 
 struct Open {
     file: Arc<ProjectFile>,
-    path: PathBuf,
+    /// `None` for a new project that was never saved.
+    path: Option<PathBuf>,
     /// Of the file on disk when it was opened or saved.
     fingerprint: u64,
     /// ETS cannot import this file any more, because KnxCraft has changed it.
@@ -137,6 +139,7 @@ enum Dialog {
         title: String,
         text: String,
     },
+    NewProject(ProjectForm),
     New(NewForm),
     NewDevice(Box<DeviceForm>),
     Picker(Picker),
@@ -162,6 +165,7 @@ enum Dialog {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    NewProject,
     Open,
     Save,
     SaveAs,
@@ -563,32 +567,45 @@ impl App {
     fn carry_out(&mut self, ctx: &Context, frame: &eframe::Frame, command: Command) {
         let t = self.language.texts();
         let is_modified = self.open.as_ref().is_some_and(Open::is_modified);
-        if matches!(command, Command::Open | Command::Quit) && self.is_kept_open(&command) {
+        if matches!(command, Command::NewProject | Command::Open | Command::Quit)
+            && self.is_kept_open(&command)
+        {
             return;
         }
         match command {
-            Command::Open | Command::Quit if is_modified => {
+            Command::NewProject | Command::Open | Command::Quit if is_modified => {
                 self.dialog = Some(Dialog::Unsaved(command));
             }
-            Command::Open | Command::Quit => self.leave_project(ctx, frame, &command),
+            Command::NewProject | Command::Open | Command::Quit => {
+                self.leave_project(ctx, frame, &command);
+            }
             Command::Language(language) => self.change_language(ctx, language),
             Command::Undo => self.go(ctx, true),
             Command::Redo => self.go(ctx, false),
             Command::Save => self.save(),
             Command::SaveAs => {
                 let Some(open) = &self.open else { return };
-                let name = if open.is_own || !open.is_modified() {
-                    let name = open.path.file_name().unwrap_or_default();
-                    name.to_string_lossy().into_owned()
-                } else {
-                    let name = open.path.file_stem().unwrap_or_default();
-                    format!("{} (KnxCraft).knxproj", name.to_string_lossy())
+                let name = match &open.path {
+                    None => {
+                        let is_allowed = |c: char| !c.is_control() && !r#"/\:*?"<>|"#.contains(c);
+                        let name = open.file.name().trim();
+                        let name = name.chars().map(|c| if is_allowed(c) { c } else { '-' });
+                        format!("{}.knxproj", name.collect::<String>())
+                    }
+                    Some(path) if open.is_own || !open.is_modified() => {
+                        let name = path.file_name().unwrap_or_default();
+                        name.to_string_lossy().into_owned()
+                    }
+                    Some(path) => {
+                        let name = path.file_stem().unwrap_or_default();
+                        format!("{} (KnxCraft).knxproj", name.to_string_lossy())
+                    }
                 };
                 let mut dialog = rfd::AsyncFileDialog::new()
                     .set_parent(frame)
                     .add_filter(t.ets_project, &["knxproj"])
                     .set_file_name(name);
-                if let Some(folder) = open.path.parent() {
+                if let Some(folder) = open.path.as_deref().and_then(Path::parent) {
                     dialog = dialog.set_directory(folder);
                 }
                 let choice = dialog.save_file();
@@ -615,11 +632,15 @@ impl App {
         }
     }
 
-    /// Quits or opens another project. The changes are saved or not wanted.
+    /// Quits, or opens or creates another project. The changes are saved or not wanted.
     fn leave_project(&mut self, ctx: &Context, frame: &eframe::Frame, command: &Command) {
         if *command == Command::Quit {
             self.may_quit = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        if *command == Command::NewProject {
+            self.dialog = Some(Dialog::NewProject(ProjectForm::new()));
             return;
         }
         // macOS needs the dialog to be created in the main thread.
@@ -636,7 +657,12 @@ impl App {
     /// Saves to the file that was opened, unless another program has changed it.
     fn save(&mut self) {
         let Some(open) = &self.open else { return };
-        let is_changed = match fs::read(&open.path) {
+        let Some(path) = open.path.clone() else {
+            // Asks for the name.
+            self.command = Some(Command::SaveAs);
+            return;
+        };
+        let is_changed = match fs::read(&path) {
             Ok(content) => fingerprint(&content) != open.fingerprint,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return self.not_saved(&Error::Io(error.to_string())),
@@ -648,7 +674,7 @@ impl App {
         } else if open.is_modified() && !open.is_own {
             self.dialog = Some(Dialog::Original);
         } else {
-            self.save_as(open.path.clone());
+            self.save_as(path);
         }
     }
 
@@ -685,7 +711,7 @@ impl App {
                 open.saved_version = open.version;
                 open.devices.is_saved();
                 self.status = format!("{} {}", self.language.texts().saved, path.display());
-                open.path = path;
+                open.path = Some(path);
                 self.command = self.after_saving.take();
             }
             Err(error) => self.not_saved(&error),
@@ -737,33 +763,7 @@ impl App {
                 Ok(content) => {
                     let (file, fingerprint, model) = *content;
                     let is_own = self.own_files.contains(&fingerprint);
-                    let (file, model) = (Arc::new(file), Arc::new(model));
-                    self.editor = Editor::new();
-                    // It belongs to the project before.
-                    self.command = None;
-                    self.may_leave_interrupted = false;
-                    self.open = Some(Open {
-                        devices: Devices::new(&file),
-                        original_file: Arc::clone(&file),
-                        original_model: Arc::clone(&model),
-                        is_own,
-                        original: (!is_own).then_some(fingerprint),
-                        version: 0,
-                        saved_version: 0,
-                        last_version: 0,
-                        undo: Vec::new(),
-                        redo: Vec::new(),
-                        file,
-                        path,
-                        fingerprint,
-                        model,
-                        buildings: Tree::default(),
-                        topology: Tree::default(),
-                        groups: Tree::default(),
-                        selection: Selection::Project,
-                    });
-                    self.fill_trees();
-                    self.open_first_levels();
+                    self.show_project(file, model, Some(path), fingerprint, is_own);
                 }
                 Err(error @ (Error::PasswordProtected | Error::WrongPassword)) => {
                     self.dialog = Some(Dialog::Password {
@@ -787,6 +787,64 @@ impl App {
         }
         // Edits may have come in while something else was going on.
         self.next_edit(ctx);
+    }
+
+    fn create_project(&mut self) {
+        let Some(Dialog::NewProject(form)) = &mut self.dialog else {
+            return;
+        };
+        let created = ProjectFile::new(form.name.trim(), form.style);
+        let created = created.and_then(|file| {
+            let model = Model::read(&file, self.language.code())?;
+            Ok((file, model))
+        });
+        match created {
+            Ok((file, model)) => {
+                self.dialog = None;
+                self.status.clear();
+                self.show_project(file, model, None, 0, true);
+            }
+            Err(error) => {
+                form.error = Some(self.language.texts().error(&error, None));
+            }
+        }
+    }
+
+    fn show_project(
+        &mut self,
+        file: ProjectFile,
+        model: Model,
+        path: Option<PathBuf>,
+        fingerprint: u64,
+        is_own: bool,
+    ) {
+        let (file, model) = (Arc::new(file), Arc::new(model));
+        self.editor = Editor::new();
+        // It belongs to the project before.
+        self.command = None;
+        self.may_leave_interrupted = false;
+        self.open = Some(Open {
+            devices: Devices::new(&file),
+            original_file: Arc::clone(&file),
+            original_model: Arc::clone(&model),
+            is_own,
+            original: (!is_own).then_some(fingerprint),
+            version: 0,
+            saved_version: 0,
+            last_version: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            file,
+            path,
+            fingerprint,
+            model,
+            buildings: Tree::default(),
+            topology: Tree::default(),
+            groups: Tree::default(),
+            selection: Selection::Project,
+        });
+        self.fill_trees();
+        self.open_first_levels();
     }
 
     fn not_opened(&mut self, error: &Error) {
@@ -959,13 +1017,18 @@ impl App {
                 }
                 ui.label(t.welcome);
                 ui.add_space(8.0);
+                if ui.button(t.new_project).clicked() {
+                    out.command = Some(Command::NewProject);
+                }
+                ui.add_space(4.0);
                 if ui.button(t.open).clicked() {
                     out.command = Some(Command::Open);
                 }
             });
             return;
         };
-        let path = open.path.display().to_string();
+        let path = open.path.as_ref().map(|path| path.display().to_string());
+        let path = path.unwrap_or_else(|| t.never_saved.to_owned());
         // Other work replaces the project or its texts.
         ui.add_enabled_ui(matches!(self.busy, None | Some(Busy::Editing)), |ui| {
             let (model, selection) = (&open.model, &open.selection);
@@ -1041,6 +1104,11 @@ impl App {
                     ui.add_space(10.0);
                     is_closed = ui.add(style::main_button(ui, t.ok)).clicked();
                 }
+                Dialog::NewProject(form) => match form.show(ui, t) {
+                    Some(true) => is_confirmed = true,
+                    Some(false) => is_closed = true,
+                    None => {}
+                },
                 Dialog::New(form) => answer = form.show(ui, t),
                 Dialog::NewDevice(form) => {
                     ui.set_width(560.0);
@@ -1172,6 +1240,8 @@ impl App {
             if self.busy.is_none() {
                 self.edit(ctx, edit);
             }
+        } else if is_confirmed && matches!(self.dialog, Some(Dialog::NewProject(_))) {
+            self.create_project();
         } else if is_confirmed || is_refused {
             match self.dialog.take() {
                 Some(Dialog::Password { path, input, .. }) => {
@@ -1193,7 +1263,7 @@ impl App {
                 }
                 Some(Dialog::Original) if is_confirmed => self.command = Some(Command::SaveAs),
                 Some(Dialog::Original) => {
-                    if let Some(path) = self.open.as_ref().map(|open| open.path.clone()) {
+                    if let Some(path) = self.open.as_ref().and_then(|open| open.path.clone()) {
                         self.save_as(path);
                     }
                 }
@@ -1263,6 +1333,7 @@ impl eframe::App for App {
             // The one with more keys has to come first.
             (SAVE_AS, Command::SaveAs),
             (SAVE, Command::Save),
+            (NEW, Command::NewProject),
             (OPEN, Command::Open),
             (QUIT, Command::Quit),
             (REDO, Command::Redo),
@@ -1407,6 +1478,14 @@ fn menu_entry(
 }
 
 fn project_menu(ui: &mut Ui, t: &Texts, is_open: bool, command: &mut Option<Command>) {
+    menu_entry(
+        ui,
+        t.new_project,
+        Some(NEW),
+        true,
+        Command::NewProject,
+        command,
+    );
     menu_entry(ui, t.open, Some(OPEN), true, Command::Open, command);
     menu_entry(ui, t.save, Some(SAVE), is_open, Command::Save, command);
     menu_entry(

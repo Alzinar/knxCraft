@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use egui::{Button, Grid, Key, ScrollArea, TextEdit, Ui};
-use knx_project::{Product, ProductFile};
+use knx_project::{GroupAddressStyle, Product, ProductFile};
 
 use crate::edit::{Edit, LinkId, NewDevice, NewKind};
 use crate::model::{Model, Selection, device_label, join, version_text};
@@ -95,6 +95,63 @@ impl NewForm {
             }
         });
         answer
+    }
+}
+
+/// Asks for the name of a new project and how it shows its group addresses.
+pub struct ProjectForm {
+    pub name: String,
+    pub style: GroupAddressStyle,
+    pub error: Option<String>,
+    has_focus: bool,
+}
+
+impl ProjectForm {
+    pub fn new() -> Self {
+        Self {
+            name: String::new(),
+            style: GroupAddressStyle::ThreeLevel,
+            error: None,
+            has_focus: false,
+        }
+    }
+
+    /// Returns whether to create the project, or `false` to cancel.
+    pub fn show(&mut self, ui: &mut Ui, t: &Texts) -> Option<bool> {
+        ui.heading(t.new_project_title);
+        ui.add_space(6.0);
+        let label = ui.label(t.name);
+        let field = TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY);
+        let field = ui.add(field).labelled_by(label.id);
+        if !self.has_focus {
+            field.request_focus();
+            self.has_focus = true;
+        }
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        ui.add_space(8.0);
+        ui.label(t.groups);
+        for (style, name) in [
+            (GroupAddressStyle::ThreeLevel, t.three_levels),
+            (GroupAddressStyle::TwoLevel, t.two_levels),
+        ] {
+            ui.radio_value(&mut self.style, style, name);
+        }
+        ui.add_space(6.0);
+        ui.weak(t.new_project_note);
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let is_filled = !self.name.trim().is_empty();
+            let create = crate::style::main_button(ui, t.create);
+            let create = ui.add_enabled(is_filled, create).clicked();
+            if is_filled && (create || enter) {
+                return Some(true);
+            }
+            ui.button(t.cancel).clicked().then_some(false)
+        })
+        .inner
     }
 }
 

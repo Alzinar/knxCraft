@@ -14,6 +14,17 @@ pub enum GroupAddressStyle {
     Free,
 }
 
+impl GroupAddressStyle {
+    /// As it is stored in a project.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::ThreeLevel => "ThreeLevel",
+            Self::TwoLevel => "TwoLevel",
+            Self::Free => "Free",
+        }
+    }
+}
+
 impl FromStr for GroupAddressStyle {
     type Err = Error;
 

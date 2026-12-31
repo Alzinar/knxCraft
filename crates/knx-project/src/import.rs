@@ -115,15 +115,19 @@ impl ProjectFile {
         Ok(is_changed.then(|| (path.to_owned(), old.to_xml())))
     }
 
-    /// The master data with the name of the manufacturer, if it is missing.
+    /// The master data with the name of the manufacturer, if it is missing. A
+    /// project without master data gets that of the product file.
     fn with_manufacturer(
         &self,
         file: &ProductFile,
         id: &str,
     ) -> Result<Option<(String, String)>, Error> {
-        let (Some(mut own), Some(other)) =
-            (self.document(MASTER)?, document(&file.archive, MASTER)?)
-        else {
+        let Some(mut own) = self.document(MASTER)? else {
+            // Only a project that KnxCraft has created has none.
+            let master = text_file(&file.archive, MASTER)?;
+            return Ok(master.map(|master| (MASTER.to_owned(), master)));
+        };
+        let Some(other) = document(&file.archive, MASTER)? else {
             return Ok(None);
         };
         let find = |root: &Element| {

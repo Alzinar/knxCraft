@@ -647,3 +647,45 @@ fn adds_a_device_from_a_product_file() {
     let project = saved(&mut app, "device-gone");
     assert_eq!(project.products("en").unwrap().len(), 1);
 }
+
+#[test]
+fn creates_a_project() {
+    let mut app = start(Language::English);
+    click(&mut app, "New…");
+    assert_eq!(count(&app, "New project"), 1);
+    fill(&mut app, "Name", "My house");
+    app.key_press(Key::Enter);
+    app.run_ok();
+    wait_until_idle(&mut app);
+    assert_eq!(count(&app, "New project"), 0);
+    assert!(count(&app, "not saved yet") > 0);
+
+    // Devices come from a product file, and group addresses can be added.
+    app.query_all_by_role_and_label(Role::TreeItem, "My house")
+        .next()
+        .unwrap()
+        .click_secondary();
+    app.run_ok();
+    click(&mut app, "Add device…");
+    wait_until_idle(&mut app);
+    let products = File::with("first-products", &common::products(Some("M-00FB")));
+    let ctx = app.ctx.clone();
+    app.state_mut().load_products(&ctx, products.0.clone());
+    wait_until_idle(&mut app);
+    click(&mut app, "Add");
+    wait_until_idle(&mut app);
+    assert!(count(&app, "1.1.1 Switch actuator") + count(&app, "1.1.1 Schaltaktor") > 0);
+
+    // Another one asks what to do with the changes. Cancelling keeps them.
+    press(&mut app, Modifiers::COMMAND, Key::N);
+    click(&mut app, "Cancel");
+    assert_eq!(count(&app, "New project"), 0);
+    let project = saved(&mut app, "created");
+    assert_eq!(project.name(), "My house");
+    assert_eq!(project.devices("en").unwrap().len(), 1);
+    assert_eq!(count(&app, "not saved yet"), 0);
+
+    // Now everything is saved, so there is no question.
+    press(&mut app, Modifiers::COMMAND, Key::N);
+    assert_eq!(count(&app, "New project"), 1);
+}

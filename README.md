@@ -3,7 +3,8 @@ A knx editor like ETS but running available for free, with MCP and running on th
 
 ## The app
 
-The app opens an ETS project (`.knxproj`), also with a password. On the left it shows the
+The app opens an ETS project (`.knxproj`), also with a password. **New…** in the project menu
+creates an empty project with a building and the line 1.1. On the left it shows the
 devices by building or by topology, next to them the group addresses, and in the rest of the
 window everything about the selected entry. It is in German and
 English.

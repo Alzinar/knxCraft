@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Write};
 
-use knx_project::{Error, Product, ProductFile, ProjectFile};
+use knx_project::{Error, GroupAddressStyle, Product, ProductFile, ProjectFile};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -185,4 +185,36 @@ fn a_device_needs_an_existing_place() {
     let mut project = project(DEVICES);
     let result = project.place_device("P-0001-0_DI-2", "P-0001-0_L-1");
     assert_eq!(result, Err(Error::NotFound("P-0001-0_L-1".to_owned())));
+}
+
+#[test]
+fn starts_with_an_empty_project() {
+    let name = "Haus <Neu> & \"mehr\"";
+    let style = GroupAddressStyle::TwoLevel;
+    let mut project = ProjectFile::new(name, style).unwrap();
+    assert_eq!((project.name(), project.groups().style()), (name, style));
+    assert!(
+        project.devices("de").unwrap().is_empty() && project.products("de").unwrap().is_empty()
+    );
+    assert_ne!(project.id(), "");
+    assert_eq!(project.free_address(None).as_deref(), Some("1.1.1"));
+    let building = project.buildings().remove(0);
+    assert_eq!(building.name, name);
+
+    let file = product_file();
+    for product in &products(&file) {
+        project.import_product(&file, product).unwrap();
+        let address = project.free_address(Some(&building.id)).unwrap();
+        let id = project.add_device(&address, product, "").unwrap();
+        project.place_device(&id, &building.id).unwrap();
+    }
+    project.groups_mut().add_main_group(1, "Licht").unwrap();
+    let project = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+    let devices = project.devices("de").unwrap();
+    let addresses: Vec<_> = devices.iter().map(|d| d.address.as_str()).collect();
+    assert_eq!(addresses, ["1.1.1", "1.1.2"]);
+    assert_eq!(devices[0].manufacturer, "Neu & Söhne");
+    assert_eq!(project.groups().ranges().unwrap().len(), 1);
+
+    assert!(ProjectFile::new("\u{1}", style).is_err());
 }

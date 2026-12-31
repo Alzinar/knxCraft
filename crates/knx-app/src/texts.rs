@@ -110,6 +110,13 @@ texts! {
     allowed: "Erlaubt:", "Allowed:";
     max_length: "Höchstzahl der Zeichen:", "Maximum number of characters:";
     invalid: "Dieser Wert ist nicht erlaubt.", "This value is not allowed.";
+    new_project: "Neu…", "New…";
+    new_project_title: "Neues Projekt", "New project";
+    new_project_note: "Das Projekt beginnt mit einem Gebäude und der Linie 1.1.", "The project starts with a building and the line 1.1.";
+    three_levels: "Dreistufig (1/2/3)", "Three levels (1/2/3)";
+    two_levels: "Zweistufig (1/234)", "Two levels (1/234)";
+    create: "Anlegen", "Create";
+    never_saved: "noch nicht gespeichert", "not saved yet";
     open: "Öffnen…", "Open…";
     save: "Speichern", "Save";
     save_as: "Speichern unter…", "Save as…";
