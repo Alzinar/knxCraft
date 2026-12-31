@@ -56,22 +56,6 @@ pub(crate) fn build(
     visible: &Visible,
     segments: &[Segment],
 ) -> Result<Tables, String> {
-    // The content was compared with one push button that ETS had programmed. How
-    // ETS changes links in such a product was not recorded yet.
-    if program.root().elements().any(|e| e.name == "ModuleDefs") {
-        return Err("the product has modules".to_owned());
-    }
-    calculate(device, element, program, visible, segments)
-}
-
-/// Like [`build`], but also for products that cannot be programmed yet.
-pub(crate) fn calculate(
-    device: &Device,
-    element: &Element,
-    program: &Program,
-    visible: &Visible,
-    segments: &[Segment],
-) -> Result<Tables, String> {
     let root = program.root();
     let place = |name: &str| -> Result<(u16, &Segment, usize), String> {
         let mut found = Vec::new();

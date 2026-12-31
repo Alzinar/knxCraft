@@ -23,6 +23,8 @@ pub struct DeviceImage {
     pub manufacturer: u16,
     pub application_number: u16,
     pub application_version: u8,
+    /// Kind of the physical external interface that the product needs.
+    pub pei_type: u8,
     /// `ProductProcedure`, `MergedProcedure` or `DefaultProcedure`.
     pub load_procedure_style: String,
     /// Steps of the product's load procedures, as XML element names with their
@@ -92,23 +94,6 @@ impl ProjectFile {
         let element = self.device_element(device_id)?;
         let visible = program.evaluate(&stored(&element, Some(&program)))?;
         build(&device, &element, &program, &visible)
-    }
-
-    /// The tables for the links as they are in the project now, also if
-    /// [`DeviceImage::tables`] refuses them because nobody has compared the
-    /// programming of such a product with ETS. Only for such comparisons.
-    pub fn unchecked_tables(&self, device_id: &str) -> Result<Result<Tables, String>, Error> {
-        let device = self.device(device_id, "en")?;
-        let application = &device.application_id;
-        let document = self.program_document(application)?;
-        let program = Program::new(&document.root, application, "en")
-            .ok_or_else(|| Error::NoProductData(application.clone()))?;
-        let element = self.device_element(device_id)?;
-        let visible = program.evaluate(&stored(&element, Some(&program)))?;
-        let segments = segments(program.root())?;
-        Ok(tables::calculate(
-            &device, &element, &program, &visible, &segments,
-        ))
     }
 
     /// The place of one setting in the memory of the device. `None` if it is
@@ -373,6 +358,11 @@ fn build(
             .ok_or_else(|| invalid(root, name))
     };
     let style = root.attribute("LoadProcedureStyle").unwrap_or_default();
+    let pei_type = root.attribute("PeiType").unwrap_or("0");
+    let pei_type = pei_type.parse().unwrap_or_else(|_| {
+        problems.push(format!("PeiType {pei_type}"));
+        0
+    });
     let tables = tables::build(device, element, program, visible, &segments);
     Ok(DeviceImage {
         address: device.address.clone(),
@@ -381,6 +371,7 @@ fn build(
         manufacturer: hex(manufacturer, "Id")?,
         application_number: number("ApplicationNumber")? as u16,
         application_version: number("ApplicationVersion")? as u8,
+        pei_type,
         load_procedure_style: style.to_owned(),
         load_steps,
         segments,

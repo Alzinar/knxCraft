@@ -100,17 +100,14 @@ fn objects_in_modules_count_from_an_argument() {
     let group = groups.add_group(address, "Scene", None).unwrap();
     let object = "MD-1_M-1_MI-1_O-1-0_R-1";
     project.add_link(BUTTON, object, &group).unwrap();
-    let tables = project.unchecked_tables(BUTTON).unwrap().unwrap();
+    let tables = project.device_image(BUTTON).unwrap().tables.unwrap();
     assert_eq!(tables.addresses, [0x0A03]);
     assert_eq!(tables.associations, [(1, 2)]);
     let objects = [3, 7, 0, 7, 0x10, 0x43, 0, 7, 0x11, 0xDB, 0, 0, 0, 0x17, 7];
     assert_eq!(tables.objects, objects);
-    // Nobody has recorded yet how ETS changes links of such a product.
-    let refused = project.device_image(BUTTON).unwrap().tables;
-    assert_eq!(refused.unwrap_err(), "the product has modules");
 
     let project = open(r#"Value="2" BaseValue="A-9""#);
-    let tables = project.unchecked_tables(BUTTON).unwrap();
+    let tables = project.device_image(BUTTON).unwrap().tables;
     assert!(tables.unwrap_err().contains("not fixed"));
 }
 
@@ -402,11 +399,26 @@ fn unknown_forms_of_objects_are_refused() {
         r#"Offset="4" MaxEntries="8""#,
         "AddressTable",
     );
-    refuse(
-        "</ComObjectRefs>",
-        "</ComObjectRefs></Static><ModuleDefs /><Static>",
-        "modules",
-    );
+}
+
+#[test]
+fn links_name_the_interface_type_of_the_product() {
+    let simulator = button();
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let style = r#" LoadProcedureStyle="ProductProcedure""#;
+    let plain = archive_with_program(style, &format!(r#"{style} PeiType="1""#));
+    let plain = ProjectFile::from_bytes(plain).unwrap();
+    let [old, new] = link_jobs(&plain, &plain, false);
+    let before = old.read(&mut tunnel).unwrap();
+    let already_sent = tunnel.recording().len();
+    new.program(&mut tunnel, &before, &mut false).unwrap();
+    let written = written(&tunnel.recording()[already_sent..]);
+    for (object, table) in [(1, "40 00"), (2, "42 01")] {
+        let name = format!(
+            "PropertyWrite object {object} property 5 start 1 count 1 03 02 {table} 01 00 FA AF 02 01"
+        );
+        assert!(written.contains(&name), "{written:?}");
+    }
 }
 
 /// The jobs from `old` to `new`, as the app and the MCP server make them.
