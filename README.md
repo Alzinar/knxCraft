@@ -3,7 +3,8 @@ A knx editor like ETS but running available for free, with MCP and running on th
 
 ## The app
 
-The app opens an ETS project (`.knxproj`), also with a password. On the left it shows the
+The app opens an ETS project (`.knxproj`), also with a password. **New…** in the project menu
+creates an empty project with a building and the line 1.1. On the left it shows the
 devices by building or by topology, next to them the group addresses, and in the rest of the
 window everything about the selected entry. It is in German and
 English.
@@ -14,15 +15,26 @@ group address removes links and sets the address that an object sends to. You ca
 devices, buildings, rooms, lines and group addresses. If a change deletes links, the app asks first. All edits can be undone. ETS does not
 import a project that was changed outside of ETS, so keep the original file.
 
+To add a floor, a room or another location, right-click the place in the building view where it
+belongs and choose **Add location…**. An empty part of the view adds a building.
+
+To add a device, right-click a room or another part of a building and choose **Add device…**.
+Take one of the products that the project has already, or load the product file (`.knxprod`) of
+the manufacturer. The app copies the data of the chosen product into the project.
+
 An icon marks every device that has other settings or links in the project than in its memory,
 and everything above it in the trees. Right-click it and choose **Program…**, or **Program
-all…** on a building, line or group. The app searches your network for KNX IP interfaces. It uses
+all…** on a building, line or group. A dialog lists all steps and shows how far they are.
+The app searches your network for KNX IP interfaces. It uses
 the only one, or asks which one to take. You can also type an address. It then reads the devices
 and shows what will change, and what else differs in them, for example after someone has
 programmed them with another tool. It writes only after you agree, and shows each step and the
 result. Many devices cannot be programmed yet, and the app says why. The
-[limits of the MCP server](docs/mcp-server.md#limits) apply here too. New devices can only be put
-into operation through the MCP server so far.
+[limits of the MCP server](docs/mcp-server.md#limits) apply here too.
+
+**Program…** also puts a new device into operation. The dialog then has one more step: it waits
+until you press the programming button of the device, gives it its address, and loads everything.
+So far this was only tried with simulated devices, not with a real one.
 
 If you program a device, save the project afterwards, so that it matches the device.
 

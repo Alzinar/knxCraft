@@ -212,9 +212,17 @@ fn build(
     // Only this way of treating settings that are not in use was checked.
     let mut options = Vec::new();
     crate::program::collect(root, "Options", &mut options);
-    let is_background =
-        |e: &&Element| e.attribute("DownloadInvisibleParameters") == Some("Background");
-    let is_background = options.iter().any(is_background);
+    let option = options
+        .iter()
+        .find_map(|e| e.attribute("DownloadInvisibleParameters"));
+    let min_ets = root.attribute("MinEtsVersion");
+    let min_ets = min_ets.and_then(|v| v.split('.').next()?.parse::<u32>().ok());
+    let is_background = match option {
+        Some(option) => option == "Background",
+        // The option came with ETS 5. For older products, recordings of ETS 6
+        // that others have published show the same treatment.
+        None => min_ets.is_some_and(|version| version < 5),
+    };
     let mut has_unused = false;
 
     for_each_place(program, visible, &mut |place| {
@@ -233,6 +241,21 @@ fn build(
         // same, and still writes those bytes.
         let Some(value) = visible.values.get(&place.key) else {
             has_unused = true;
+            if place.element.attribute("LegacyPatchAlways") != Some("true") {
+                return;
+            }
+            // These get their default in any case, which matters only if the
+            // fixed data has something else.
+            let default = place.element.attribute("Value").unwrap_or_default();
+            let value_type = program.value_type(place.element);
+            let default = value_type.and_then(|value_type| value_type.encode(default));
+            let mut with_default = segment.clone();
+            if let Some(default) = default.filter(|d| d.len() * 8 >= place.bits) {
+                with_default.write(offset, place.bits, &default);
+            }
+            if with_default.data != segment.data {
+                problems.push(format!("{name}: is written although it is not in use"));
+            }
             return;
         };
         let encoded = program

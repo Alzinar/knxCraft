@@ -579,3 +579,175 @@ fn changes_the_properties_of_devices_and_rooms() {
     assert!(count(&app, "1.1.10 Aktor Küche") > 1);
     assert!(!app.state().is_busy());
 }
+
+#[test]
+fn adds_a_device_to_a_room() {
+    let file = demo("device", false);
+    let mut app = start(Language::German);
+    open(&mut app, &file);
+    wait_until_idle(&mut app);
+    right_click(&mut app, "Küche");
+    click(&mut app, "Gerät hinzufügen…");
+    wait_until_idle(&mut app);
+    assert_eq!(count(&app, "Ort: Küche"), 1);
+    let address = field(&app, "Physikalische Adresse").value();
+    let address = address.unwrap();
+    // Nothing happens without a product.
+    app.get_by_label("Hinzufügen").click();
+    app.run_ok();
+    assert!(!app.state().is_busy());
+    let product = "SW-2 · Schaltaktor · Muster & Söhne · Switching V1.0";
+    fill(&mut app, "Suchen", "schalt muster");
+    click(&mut app, product);
+    // An address that is in use is refused, and the form stays.
+    fill(&mut app, "Physikalische Adresse", "1.1.10");
+    click(&mut app, "Hinzufügen");
+    wait_until_idle(&mut app);
+    let text = "Diese physikalische Adresse gibt es im Projekt schon: 1.1.10";
+    assert_eq!(count(&app, text), 1);
+    fill(&mut app, "Physikalische Adresse", &address);
+    fill(&mut app, "Name", "Neuer Aktor");
+    click(&mut app, "Hinzufügen");
+    wait_until_idle(&mut app);
+
+    // It is selected, and can be changed at once.
+    let label = format!("{address} Neuer Aktor");
+    assert!(count(&app, &label) > 0);
+    assert_eq!(count(&app, "Allgemein"), 1);
+    let id = |file: &ProjectFile| file.device_id(&address).ok();
+    let project = saved(&mut app, "device-added");
+    let device = project.device(&id(&project).unwrap(), "de").unwrap();
+    assert_eq!(device.location.last().map(String::as_str), Some("Küche"));
+
+    press(&mut app, Modifiers::COMMAND, Key::Z);
+    assert_eq!(count(&app, &label), 0);
+    assert!(id(&saved(&mut app, "device-undone")).is_none());
+    press(&mut app, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    assert!(count(&app, &label) > 0);
+}
+
+#[test]
+fn adds_a_device_from_a_product_file() {
+    let file = demo("device-file", false);
+    let mut app = start(Language::English);
+    open(&mut app, &file);
+    wait_until_idle(&mut app);
+    right_click(&mut app, "Küche");
+    click(&mut app, "Add device…");
+    wait_until_idle(&mut app);
+    let ctx = app.ctx.clone();
+    // This one has no products.
+    let wrong = File::with("empty-products", &common::products(None));
+    app.state_mut().load_products(&ctx, wrong.0.clone());
+    wait_until_idle(&mut app);
+    let text = "the file does not contain products";
+    assert_eq!(count(&app, text), 1, "{}", window::labels(&app));
+    let products = File::with("products", &common::products(Some("M-00FB")));
+    app.state_mut().load_products(&ctx, products.0.clone());
+    wait_until_idle(&mut app);
+    assert_eq!(count(&app, text), 0);
+    // The only product is chosen already.
+    click(&mut app, "Add");
+    wait_until_idle(&mut app);
+    let project = saved(&mut app, "device-imported");
+    let products = project.products("en").unwrap();
+    let makers: Vec<_> = products.iter().map(|p| p.manufacturer.as_str()).collect();
+    assert_eq!(makers, ["Muster & Söhne", "Neu & Söhne"]);
+    let devices = project.devices("en").unwrap();
+    let device = devices.iter().find(|d| d.manufacturer == "Neu & Söhne");
+    let device = device.unwrap();
+    assert!(device.has_product_data && !device.parameters.is_empty());
+    assert_eq!(device.location.last().map(String::as_str), Some("Küche"));
+
+    // Undoing removes the product data again.
+    press(&mut app, Modifiers::COMMAND, Key::Z);
+    let project = saved(&mut app, "device-gone");
+    assert_eq!(project.products("en").unwrap().len(), 1);
+}
+
+#[test]
+fn creates_a_project() {
+    let mut app = start(Language::English);
+    click(&mut app, "New…");
+    assert_eq!(count(&app, "New project"), 1);
+    fill(&mut app, "Name", "My house");
+    app.key_press(Key::Enter);
+    app.run_ok();
+    wait_until_idle(&mut app);
+    assert_eq!(count(&app, "New project"), 0);
+    assert!(count(&app, "not saved yet") > 0);
+
+    // Devices come from a product file, and group addresses can be added.
+    app.query_all_by_role_and_label(Role::TreeItem, "My house")
+        .next()
+        .unwrap()
+        .click_secondary();
+    app.run_ok();
+    click(&mut app, "Add device…");
+    wait_until_idle(&mut app);
+    let products = File::with("first-products", &common::products(Some("M-00FB")));
+    let ctx = app.ctx.clone();
+    app.state_mut().load_products(&ctx, products.0.clone());
+    wait_until_idle(&mut app);
+    click(&mut app, "Add");
+    wait_until_idle(&mut app);
+    assert!(count(&app, "1.1.1 Switch actuator") + count(&app, "1.1.1 Schaltaktor") > 0);
+
+    // Another one asks what to do with the changes. Cancelling keeps them.
+    press(&mut app, Modifiers::COMMAND, Key::N);
+    click(&mut app, "Cancel");
+    assert_eq!(count(&app, "New project"), 0);
+    let project = saved(&mut app, "created");
+    assert_eq!(project.name(), "My house");
+    assert_eq!(project.devices("en").unwrap().len(), 1);
+    assert_eq!(count(&app, "not saved yet"), 0);
+
+    // Now everything is saved, so there is no question.
+    press(&mut app, Modifiers::COMMAND, Key::N);
+    assert_eq!(count(&app, "New project"), 1);
+}
+
+#[test]
+fn adds_locations() {
+    let file = demo("locations", false);
+    let mut app = start(Language::English);
+    open(&mut app, &file);
+    wait_until_idle(&mut app);
+    right_click(&mut app, "Erdgeschoss");
+    click(&mut app, "Add location…");
+    assert_eq!(count(&app, "Location: Erdgeschoss"), 1);
+    fill(&mut app, "Name", "Pantry");
+    click(&mut app, "Add");
+    wait_until_idle(&mut app);
+    assert_eq!(count(&app, "Location: Erdgeschoss"), 0);
+    assert!(count(&app, "Pantry") > 0);
+
+    // The type can be chosen.
+    right_click(&mut app, "Küche");
+    click(&mut app, "Add location…");
+    fill(&mut app, "Name", "Fuse box");
+    app.key_press(Key::Enter);
+    app.run_ok();
+    wait_until_idle(&mut app);
+    // Nothing fits into a distribution board, except for devices.
+    app.query_all_by_role_and_label(Role::TreeItem, "Fuse box")
+        .next()
+        .unwrap()
+        .click_secondary();
+    app.run_ok();
+    assert_eq!(count(&app, "Add location…"), 0);
+    click(&mut app, "Add device…");
+    wait_until_idle(&mut app);
+    click(&mut app, "Cancel");
+
+    press(&mut app, Modifiers::COMMAND, Key::Z);
+    wait_until_idle(&mut app);
+    assert_eq!(count(&app, "Fuse box"), 0);
+    let project = saved(&mut app, "locations-saved");
+    let floor = &project.buildings()[0].places[0];
+    let pantry = floor.places.iter().find(|p| p.name == "Pantry").unwrap();
+    assert_eq!(
+        pantry.kind,
+        knx_project::PlaceKind::Space("Room".to_owned())
+    );
+}

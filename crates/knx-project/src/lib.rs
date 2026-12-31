@@ -6,11 +6,13 @@
 mod address;
 mod archive;
 mod compare;
+mod create;
 mod dependents;
 mod devices;
 mod groups;
 mod history;
 mod image;
+mod import;
 mod interfaces;
 mod links;
 mod parameters;
@@ -36,13 +38,14 @@ pub use devices::{Device, Flags, GroupObject, LinkedGroup};
 pub use groups::{Group, GroupAddresses, GroupRange};
 pub use history::Step;
 pub use image::{DeviceImage, Location, Segment, SegmentKind, SettingInMemory};
+pub use import::ProductFile;
 pub use interfaces::SecureTunnel;
 pub use links::Link;
 pub use parameters::{Effects, ParameterEdit};
 pub use products::Product;
 pub use program::Parameter;
 pub use properties::Property;
-pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind};
+pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind, location_types};
 pub use tables::Tables;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +56,8 @@ pub enum Error {
     Archive(String),
     /// The archive does not contain exactly one project.
     NotAProject,
+    /// The archive does not contain products.
+    NotAProductFile,
     /// The project is protected and no password was given.
     PasswordProtected,
     WrongPassword,
@@ -74,6 +79,8 @@ pub enum Error {
     /// XML cannot store this name.
     InvalidName(String),
     NotFound(String),
+    /// This type of location cannot be added there.
+    WrongLocation(String),
     AddressInUse(u16),
     /// The range overlaps the existing range with this ID.
     RangeOverlaps(String),
@@ -126,6 +133,7 @@ impl fmt::Display for Error {
             Self::Io(message) => write!(f, "file access failed: {message}"),
             Self::Archive(message) => write!(f, "cannot read the archive: {message}"),
             Self::NotAProject => write!(f, "the archive does not contain exactly one project"),
+            Self::NotAProductFile => write!(f, "the file does not contain products"),
             Self::PasswordProtected => write!(f, "the project is protected with a password"),
             Self::WrongPassword => write!(f, "the password is wrong"),
             Self::Xml(message) => write!(f, "invalid XML: {message}"),
@@ -143,6 +151,9 @@ impl fmt::Display for Error {
             Self::InvalidDatapointType(text) => write!(f, "invalid datapoint type: {text}"),
             Self::InvalidRange { start, end } => write!(f, "invalid range: {start} to {end}"),
             Self::InvalidName(name) => write!(f, "invalid name: {name:?}"),
+            Self::WrongLocation(kind) => {
+                write!(f, "a location of type {kind} cannot be added here")
+            }
             Self::NotFound(id) => write!(f, "not found: {id}"),
             Self::AddressInUse(raw) => write!(f, "group address already exists: {raw}"),
             Self::RangeOverlaps(id) => write!(f, "the range overlaps {id}"),

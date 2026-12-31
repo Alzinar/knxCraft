@@ -7,7 +7,8 @@ mod common;
 use std::thread;
 
 use common::{
-    DEVICE, LOADED_MEMORY, LOADED_TABLES, START, archive_with_program, button, serve, serve_cut,
+    DEVICE, LOADED_MEMORY, LOADED_TABLES, START, archive_with_changes, archive_with_program,
+    button, serve, serve_cut,
 };
 use knx_ip::{Direction, Error as BusError, NO_ADDRESS, Tunnel, assign_address, describe};
 use knx_load::{Error, FullDownload};
@@ -233,4 +234,30 @@ fn tables_at_the_same_place_are_refused() {
     tables.objects_at = tables.addresses_at;
     let result = FullDownload::new(&image);
     assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+}
+
+#[test]
+fn the_age_of_the_product_decides_about_hidden_settings() {
+    let option = r#" DownloadInvisibleParameters="Background""#;
+    let style = r#" LoadProcedureStyle="ProductProcedure""#;
+    let hidden = r#"<Parameter Id="M-00FA_A-AF02-01-0000_P-5" "#;
+    let load = |version: &str, more: &[(&str, &str)]| {
+        let version = format!("{style}{version}");
+        let changes = [&[(option, ""), (style, &version)], more].concat();
+        full(&archive_with_changes(&changes))
+    };
+    let old = r#" MinEtsVersion="4.0""#;
+    assert_eq!(load(old, &[]).unwrap().writes(), download().writes());
+    // Without a version it is not known what ETS does.
+    for version in ["", r#" MinEtsVersion="5.0""#] {
+        let result = load(version, &[]);
+        assert!(matches!(result, Err(Error::Unsupported(_))), "{version}");
+    }
+    // Its value would be written although it is hidden.
+    let always = format!(r#"{hidden}LegacyPatchAlways="true" "#);
+    let result = load(old, &[(hidden, &always)]);
+    assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+    // With the value of the fixed content there is no difference.
+    let same = [(hidden, always.as_str()), (r#"Value="77""#, r#"Value="5""#)];
+    assert!(load(old, &same).is_ok());
 }

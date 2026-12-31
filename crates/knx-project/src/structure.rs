@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use crate::ProjectFile;
 use crate::devices::find_devices;
+use crate::groups::{check_name, find_mut};
 use crate::rtf::plain_text;
 use crate::xml::Element;
+use crate::{Error, ProjectFile};
 
 /// Something that contains devices: a part of a building or of the topology.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +35,36 @@ pub enum PlaceKind {
     Line,
     /// Part of a building with its type as ETS stores it, for example `Room`.
     Space(String),
+}
+
+/// The types of locations that can be added to one of type `parent`, or to the
+/// project itself. The most likely one is first.
+pub fn location_types(parent: Option<&str>) -> &'static [&'static str] {
+    match parent {
+        None => &["Building", "Area", "Ground"],
+        Some("Area" | "Ground") => &[
+            "Building",
+            "Area",
+            "Floor",
+            "Room",
+            "Corridor",
+            "Stairway",
+            "DistributionBoard",
+        ],
+        Some("Building" | "BuildingPart") => &[
+            "Floor",
+            "BuildingPart",
+            "Room",
+            "Corridor",
+            "Stairway",
+            "DistributionBoard",
+        ],
+        Some("Floor" | "Corridor" | "Stairway") => {
+            &["Room", "Corridor", "Stairway", "DistributionBoard"]
+        }
+        Some("Room") => &["DistributionBoard"],
+        Some(_) => &[],
+    }
 }
 
 /// Properties of a group address, or of a main or middle group.
@@ -85,6 +116,62 @@ impl ProjectFile {
         let mut places = Vec::new();
         find_spaces(self.groups().root(), &mut places);
         places
+    }
+
+    /// Adds a building, floor, room and so on, and returns its ID.
+    ///
+    /// `parent` is the ID of the location around it, if there is one. `kind` is
+    /// one of the [`location_types`] for it.
+    pub fn add_location(
+        &mut self,
+        parent: Option<&str>,
+        kind: &str,
+        name: &str,
+    ) -> Result<String, Error> {
+        const SPACES: [&str; 2] = ["Space", "BuildingPart"];
+        self.groups().check_format()?;
+        check_name(name)?;
+        let groups = self.groups_mut();
+        let (id, puid) = groups.new_ids("BP")?;
+        let puid_text = puid.to_string();
+        let new = |element: &str| {
+            let attributes = [
+                ("Type", kind),
+                ("Id", &id),
+                ("Name", name),
+                ("Puid", &puid_text),
+            ];
+            Element::new(element, &attributes)
+        };
+        let check = |parent: Option<&str>| match location_types(parent).contains(&kind) {
+            true => Ok(()),
+            false => Err(Error::WrongLocation(kind.to_owned())),
+        };
+        let (root, layout) = groups.root_mut();
+        if let Some(parent) = parent {
+            let is_parent =
+                |e: &Element| SPACES.contains(&&*e.name) && e.attribute("Id") == Some(parent);
+            let (parent, depth) =
+                find_mut(root, 0, &is_parent).ok_or_else(|| Error::NotFound(parent.to_owned()))?;
+            check(parent.attribute("Type"))?;
+            let child = new(&parent.name);
+            // In front of the devices.
+            parent.insert_after(&SPACES, child, depth, layout);
+        } else {
+            check(None)?;
+            let is_list = |e: &Element| matches!(e.name.as_str(), "Locations" | "Buildings");
+            if find_mut(root, 0, &is_list).is_none() {
+                let (installation, depth) = find_mut(root, 0, &|e| e.name == "Installation")
+                    .ok_or_else(|| Error::NotFound("Installation".to_owned()))?;
+                let list = Element::new("Locations", &[]);
+                installation.insert_after(&["Topology"], list, depth, layout);
+            }
+            let (list, depth) = find_mut(root, 0, &is_list).expect("it was just added");
+            let is_old = list.name == "Buildings";
+            list.append(new(SPACES[usize::from(is_old)]), depth, layout);
+        }
+        groups.set_last_used_puid(puid);
+        Ok(id)
     }
 
     /// Properties of a group address, or of a main or middle group.

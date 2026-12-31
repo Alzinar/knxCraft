@@ -15,7 +15,7 @@ use muda::{
     Result, Submenu,
 };
 
-use crate::app::{DeviceView, OPEN, QUIT, REDO, SAVE, SAVE_AS, UNDO};
+use crate::app::{DeviceView, NEW, OPEN, QUIT, REDO, SAVE, SAVE_AS, UNDO};
 use crate::texts::Language;
 
 const SELECT_ALL: KeyboardShortcut = KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::A);
@@ -87,6 +87,7 @@ impl NativeMenu {
             let is_choosing_file = self.state.is_some_and(|state| state.is_choosing_file);
             let shortcut = match id.as_str() {
                 _ if is_choosing_file => continue,
+                "new" => NEW,
                 "open" => OPEN,
                 "save" => SAVE,
                 "save as" => SAVE_AS,
@@ -174,6 +175,7 @@ fn build(state: State) -> Result<(Menu, Submenu)> {
         t.project,
         true,
         &[
+            &entry("new", t.new_project, is_free, command, Some(Code::KeyN)),
             &entry("open", t.open, is_free, command, Some(Code::KeyO)),
             &line(),
             &entry("save", t.save, can_save, command, Some(Code::KeyS)),

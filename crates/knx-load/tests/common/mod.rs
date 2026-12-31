@@ -45,9 +45,18 @@ pub fn archive_with_code(code: Option<&str>) -> Vec<u8> {
 /// The project with a change in the product data.
 #[allow(dead_code)]
 pub fn archive_with_program(from: &str, to: &str) -> Vec<u8> {
-    let program = include_str!("../fixtures/program.xml");
-    assert!(program.contains(from), "{from}");
-    archive(None, &program.replace(from, to))
+    archive_with_changes(&[(from, to)])
+}
+
+/// The project with several changes in the product data.
+#[allow(dead_code)]
+pub fn archive_with_changes(changes: &[(&str, &str)]) -> Vec<u8> {
+    let mut program = include_str!("../fixtures/program.xml").to_owned();
+    for (from, to) in changes {
+        assert!(program.contains(from), "{from}");
+        program = program.replace(from, to);
+    }
+    archive(None, &program)
 }
 
 fn archive(code: Option<&str>, program: &str) -> Vec<u8> {

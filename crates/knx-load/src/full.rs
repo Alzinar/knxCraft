@@ -9,8 +9,9 @@ use knx_project::{DeviceImage, SegmentKind};
 
 use crate::{
     ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Job, LOAD_COMPLETED,
-    LOAD_STATES, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, UNLOAD, UNLOADED, address_table,
-    association_table, load_control, load_event, number, reserve, set_verify_mode, task,
+    LOAD_STATES, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, Step, UNLOAD, UNLOADED,
+    address_table, association_table, load_control, load_event, number, reserve, set_verify_mode,
+    task,
 };
 
 /// Kind of memory that keeps its content without power.
@@ -21,11 +22,11 @@ const PERMANENT: u16 = 3;
 pub struct FullDownload {
     /// For the checks of the device. Its areas are not used.
     job: Job,
-    steps: Vec<Step>,
+    steps: Vec<Action>,
 }
 
 #[derive(Debug, Clone)]
-enum Step {
+enum Action {
     Event {
         machine: u8,
         event: u8,
@@ -56,7 +57,7 @@ impl FullDownload {
             let machine = machine
                 .filter(|n| (ADDRESSES..=APPLICATION).contains(n))
                 .ok_or_else(invalid)?;
-            let event = |event, expected| Step::Event {
+            let event = |event, expected| Action::Event {
                 machine,
                 event,
                 expected,
@@ -67,11 +68,11 @@ impl FullDownload {
                 "LdCtrlLoadCompleted" => steps.push(event(LOAD_COMPLETED, LOADED)),
                 "LdCtrlTaskSegment" => {
                     let value = task(attributes, job.application).ok_or_else(invalid)?;
-                    steps.push(Step::Control { machine, value });
+                    steps.push(Action::Control { machine, value });
                 }
                 "LdCtrlAbsSegment" => {
                     let value = reserve(attributes).ok_or_else(invalid)?;
-                    steps.push(Step::Control { machine, value });
+                    steps.push(Action::Control { machine, value });
                     if number(attributes, "MemType") != Some(PERMANENT) {
                         continue;
                     }
@@ -107,7 +108,7 @@ impl FullDownload {
                         // The address of the device itself.
                         is_written[1..3].fill(false);
                     }
-                    steps.push(Step::Memory(Area {
+                    steps.push(Action::Memory(Area {
                         machine,
                         block: Block {
                             address: start,
@@ -122,7 +123,7 @@ impl FullDownload {
         // Each table and the settings have to be there.
         let is_loaded = |start: u16| {
             let mut areas = steps.iter().filter_map(|step| match step {
-                Step::Memory(area) => Some(area.block.address),
+                Action::Memory(area) => Some(area.block.address),
                 _ => None,
             });
             areas.any(|address| address == start)
@@ -142,7 +143,7 @@ impl FullDownload {
     /// All memory that is written, in the order of the telegrams.
     pub fn writes(&self) -> Vec<Block> {
         let areas = self.steps.iter().filter_map(|step| match step {
-            Step::Memory(area) => Some(area),
+            Action::Memory(area) => Some(area),
             _ => None,
         });
         areas.flat_map(Area::writes).collect()
@@ -170,19 +171,31 @@ impl FullDownload {
     ///
     /// After [`Error::Incomplete`] and [`Error::NotChecked`], call it again.
     pub fn program(&self, tunnel: &mut Tunnel) -> Result<(), Error> {
+        self.program_with(tunnel, &mut false, &mut |_| ())
+    }
+
+    /// Like [`Self::program`], and tells `report` about every step. Sets
+    /// `started` as soon as the device may have changed.
+    pub fn program_with(
+        &self,
+        tunnel: &mut Tunnel,
+        started: &mut bool,
+        report: &mut dyn FnMut(Step),
+    ) -> Result<(), Error> {
+        report(Step::Checking);
         self.check(tunnel)?;
         let mut attempt = 1;
         loop {
-            let mut started = false;
-            match self.write(tunnel, &mut started) {
+            match self.write(tunnel, started, report) {
                 Ok(()) => break,
                 Err(Error::Bus(_)) if attempt < ATTEMPTS && tunnel.is_alive() => attempt += 1,
-                Err(error) if started || attempt > 1 => {
+                Err(error) if *started => {
                     return Err(Error::Incomplete(error.into()));
                 }
                 Err(error) => return Err(error),
             }
         }
+        report(Step::Restarting);
         let end = Instant::now() + RESTART_TIMEOUT;
         loop {
             thread::sleep(Duration::from_secs(1));
@@ -190,33 +203,47 @@ impl FullDownload {
                 // The device may still be starting.
                 Err(Error::Bus(_) | Error::NotLoaded(_))
                     if Instant::now() < end && tunnel.is_alive() => {}
-                result => return result.map_err(|error| Error::NotChecked(error.into())),
+                Ok(()) => {
+                    report(Step::Checked);
+                    return Ok(());
+                }
+                Err(error) => return Err(Error::NotChecked(error.into())),
             }
         }
     }
 
-    fn write(&self, tunnel: &mut Tunnel, started: &mut bool) -> Result<(), Error> {
+    fn write(
+        &self,
+        tunnel: &mut Tunnel,
+        started: &mut bool,
+        report: &mut dyn FnMut(Step),
+    ) -> Result<(), Error> {
+        let total = self.writes().iter().map(|block| block.data.len()).sum();
+        let mut done = 0;
+        report(Step::Writing { done, total });
         let mut device = Device::connect(tunnel, self.job.address, Access::ReadWrite)?;
         self.job.identify_hardware(&mut device)?;
         *started = true;
         let mut is_verifying = false;
         for step in &self.steps {
             match step {
-                Step::Event {
+                Action::Event {
                     machine,
                     event,
                     expected,
                 } => load_event(&mut device, *machine, *event, *expected)?,
-                Step::Control { machine, value } => {
+                Action::Control { machine, value } => {
                     load_control(&mut device, *machine, value, LOADING)?;
                 }
-                Step::Memory(area) => {
+                Action::Memory(area) => {
                     if !is_verifying {
                         set_verify_mode(&mut device)?;
                         is_verifying = true;
                     }
                     for block in area.writes() {
                         device.write_memory_verified(block.address, &block.data)?;
+                        done += block.data.len();
+                        report(Step::Writing { done, total });
                     }
                 }
             }

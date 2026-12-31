@@ -51,6 +51,7 @@ impl Model {
     }
 
     /// The model after an edit. Only the devices with these IDs are read again.
+    /// They may be new, or may be gone.
     pub fn updated(
         &self,
         file: &ProjectFile,
@@ -59,8 +60,17 @@ impl Model {
     ) -> Result<Self, Error> {
         let mut devices = self.devices.clone();
         for id in changed {
-            if let Some(index) = self.device_index.get(id) {
-                devices[*index] = Arc::new(file.device(id, language)?);
+            let position = devices.iter().position(|device| device.id == *id);
+            match (file.device(id, language), position) {
+                (Ok(device), Some(index)) => devices[index] = Arc::new(device),
+                (Ok(device), None) => {
+                    devices.push(Arc::new(device));
+                    devices.sort_by_cached_key(|device| address_key(device));
+                }
+                (Err(Error::NotFound(_)), Some(index)) => {
+                    devices.remove(index);
+                }
+                (Err(error), _) => return Err(error),
             }
         }
         // Links show the name and address of the group address.
@@ -316,6 +326,12 @@ impl Model {
     }
 }
 
+/// For the order of the project file.
+fn address_key(device: &Device) -> Vec<u32> {
+    let parts = device.address.split('.');
+    parts.map(|part| part.parse().unwrap_or(u32::MAX)).collect()
+}
+
 fn place_address(place: &Place, parent: &str) -> String {
     match place.kind {
         PlaceKind::Area | PlaceKind::Line => join(&[parent, &place.number], "."),
@@ -464,6 +480,12 @@ pub fn datapoint_types(stored: &str) -> String {
             Err(_) => text.to_owned(),
         });
     types.collect::<Vec<_>>().join(", ")
+}
+
+/// The high half of the version is the main version, as in ETS.
+pub fn version_text(version: Option<u32>) -> String {
+    let text = version.map(|version| format!("V{}.{}", version >> 4, version & 15));
+    text.unwrap_or_default()
 }
 
 /// Joins the parts that are not empty.

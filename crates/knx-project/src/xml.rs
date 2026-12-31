@@ -281,7 +281,7 @@ fn escape_attribute(value: &str, out: &mut String) {
 }
 
 /// How new elements are placed on lines, taken from the source document.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Layout {
     newline: Option<&'static str>,
 }

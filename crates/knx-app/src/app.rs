@@ -17,20 +17,23 @@ use egui::{
     CentralPanel, Context, Frame, Id, Key, KeyboardShortcut, Label, Margin, MenuBar, Modal,
     Modifiers, Panel, ScrollArea, Sense, TextEdit, Ui, ViewportCommand, vec2,
 };
-use knx_project::{Error, GroupAddressStyle, ProjectFile};
+use knx_project::{
+    Error, GroupAddressStyle, Place, PlaceKind, Product, ProductFile, ProjectFile, location_types,
+};
 
 use crate::drag::Drop;
 use crate::edit::{Change, Edit, Edited, NewKind, Version, go};
 use crate::editor::{Editor, Output, new_entries};
-use crate::forms::{Answer, NewForm, Picker};
+use crate::forms::{Answer, DeviceForm, LocationForm, NewForm, Picker, ProjectForm};
 use crate::icons::{Icon, paint_choice, paint_icon};
 use crate::model::{Model, Selection, fingerprint};
-use crate::program::{self, Connection, Finder, ProgramForm, Row, Status};
+use crate::program::{self, Connection, Finder, ProgramForm, Progress, Status};
 use crate::style;
 use crate::texts::{Language, Texts};
 use crate::tree::{Actions, Node, Tree};
 use programming::{Devices, Running};
 
+pub const NEW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
 pub const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 pub const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 pub const SAVE_AS: KeyboardShortcut =
@@ -56,7 +59,8 @@ pub enum DeviceView {
 
 struct Open {
     file: Arc<ProjectFile>,
-    path: PathBuf,
+    /// `None` for a new project that was never saved.
+    path: Option<PathBuf>,
     /// Of the file on disk when it was opened or saved.
     fingerprint: u64,
     /// ETS cannot import this file any more, because KnxCraft has changed it.
@@ -108,6 +112,12 @@ enum Done {
         is_undo: bool,
         result: Result<Box<Version>, Error>,
     },
+    ProductsChosen(Option<PathBuf>),
+    /// Products for a new device: those of the project, or of a file.
+    Products {
+        source: Option<(String, Arc<ProductFile>)>,
+        result: Result<Vec<Product>, Error>,
+    },
 }
 
 /// Only one thing can run at a time.
@@ -117,6 +127,7 @@ enum Busy {
     Dialog,
     Opening,
     Reading,
+    ReadingProducts,
     Editing,
 }
 
@@ -130,7 +141,10 @@ enum Dialog {
         title: String,
         text: String,
     },
+    NewProject(ProjectForm),
     New(NewForm),
+    NewLocation(LocationForm),
+    NewDevice(Box<DeviceForm>),
     Picker(Picker),
     /// Asks whether the links may be deleted.
     LostLinks {
@@ -144,7 +158,7 @@ enum Dialog {
     Program(Box<ProgramForm>),
     /// Shows what is going on with the devices.
     Progress,
-    Result(Vec<Row>),
+    Result(Progress),
     /// Asks whether to leave devices that do not work now.
     Interrupted {
         command: Command,
@@ -154,6 +168,7 @@ enum Dialog {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    NewProject,
     Open,
     Save,
     SaveAs,
@@ -164,6 +179,10 @@ pub enum Command {
     About,
     /// Something new near the selection.
     New(NewKind, Selection),
+    /// A device in a part of a building, by ID, or without a room.
+    AddDevice(Option<String>),
+    /// A part of a building in another one, by ID, or a building.
+    AddLocation(Option<String>),
     /// A group address, or a main or middle group.
     Delete(Selection),
     LinkGroup(String),
@@ -200,7 +219,7 @@ pub struct App {
     events_sender: Sender<(u64, program::Event)>,
     last_run: u64,
     /// How programming went. Waits until no dialog is open.
-    results: Option<Vec<Row>>,
+    results: Option<Progress>,
     may_leave_interrupted: bool,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::mac::NativeMenu>,
@@ -388,7 +407,10 @@ impl App {
                 });
             }
             Ok(edited) => {
-                if matches!(self.dialog, Some(Dialog::New(_))) {
+                if matches!(
+                    self.dialog,
+                    Some(Dialog::New(_) | Dialog::NewLocation(_) | Dialog::NewDevice(_))
+                ) {
                     self.dialog = None;
                 }
                 self.accept(*edited);
@@ -398,10 +420,11 @@ impl App {
                 self.command = None;
                 self.editor.fields.settle();
                 let error = t.error(&error, self.style());
-                if let Some(Dialog::New(form)) = &mut self.dialog {
-                    form.error = Some(error);
-                } else {
-                    self.message(t.not_changed, error);
+                match &mut self.dialog {
+                    Some(Dialog::New(form)) => form.error = Some(error),
+                    Some(Dialog::NewLocation(form)) => form.error = Some(error),
+                    Some(Dialog::NewDevice(form)) => form.error = Some(error),
+                    _ => self.message(t.not_changed, error),
                 }
             }
         }
@@ -497,6 +520,59 @@ impl App {
         self.command = Some(command);
     }
 
+    fn place_name(&self, place: Option<&Place>) -> String {
+        match place {
+            Some(place) if place.name.is_empty() => self.language.texts().place(&place.kind),
+            Some(place) => place.name.clone(),
+            None => String::new(),
+        }
+    }
+
+    /// Shows the dialog for a new device. The products follow.
+    fn ask_for_device(&mut self, ctx: &Context, place: Option<String>) {
+        let Some(open) = &self.open else { return };
+        let name = self.place_name(place.as_ref().and_then(|id| open.model.place(id)));
+        let address = open.file.free_address(place.as_deref());
+        let form = DeviceForm::new(place, name, address.unwrap_or_default());
+        self.dialog = Some(Dialog::NewDevice(Box::new(form)));
+        let (file, language) = (Arc::clone(&open.file), self.language.code());
+        self.run(ctx, Busy::ReadingProducts, move || Done::Products {
+            source: None,
+            result: file.products(language),
+        });
+    }
+
+    /// Offers the products of a file for the new device.
+    pub fn load_products(&mut self, ctx: &Context, path: PathBuf) {
+        let language = self.language.code();
+        self.run(ctx, Busy::ReadingProducts, move || {
+            let name = path.file_name().unwrap_or_default();
+            let name = name.to_string_lossy().into_owned();
+            match ProductFile::open(&path) {
+                Ok(file) => Done::Products {
+                    result: file.products(language),
+                    source: Some((name, Arc::new(file))),
+                },
+                Err(error) => Done::Products {
+                    source: None,
+                    result: Err(error),
+                },
+            }
+        });
+    }
+
+    fn choose_products(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        // macOS needs the dialog to be created in the main thread.
+        let choice = rfd::AsyncFileDialog::new()
+            .set_parent(frame)
+            .add_filter(self.language.texts().product_file, &["knxprod"])
+            .pick_file();
+        self.run(ctx, Busy::Dialog, move || {
+            let file = pollster::block_on(choice);
+            Done::ProductsChosen(file.map(|file| file.path().to_owned()))
+        });
+    }
+
     fn is_idle(&self) -> bool {
         self.busy.is_none() && self.edits.is_empty() && self.dialog.is_none()
     }
@@ -504,14 +580,18 @@ impl App {
     fn carry_out(&mut self, ctx: &Context, frame: &eframe::Frame, command: Command) {
         let t = self.language.texts();
         let is_modified = self.open.as_ref().is_some_and(Open::is_modified);
-        if matches!(command, Command::Open | Command::Quit) && self.is_kept_open(&command) {
+        if matches!(command, Command::NewProject | Command::Open | Command::Quit)
+            && self.is_kept_open(&command)
+        {
             return;
         }
         match command {
-            Command::Open | Command::Quit if is_modified => {
+            Command::NewProject | Command::Open | Command::Quit if is_modified => {
                 self.dialog = Some(Dialog::Unsaved(command));
             }
-            Command::Open | Command::Quit => self.leave_project(ctx, frame, &command),
+            Command::NewProject | Command::Open | Command::Quit => {
+                self.leave_project(ctx, frame, &command);
+            }
             Command::Language(language) => self.change_language(ctx, language),
             // On macOS, the menu bar shows the panel of the system instead.
             Command::About => {
@@ -523,18 +603,27 @@ impl App {
             Command::Save => self.save(),
             Command::SaveAs => {
                 let Some(open) = &self.open else { return };
-                let name = if open.is_own || !open.is_modified() {
-                    let name = open.path.file_name().unwrap_or_default();
-                    name.to_string_lossy().into_owned()
-                } else {
-                    let name = open.path.file_stem().unwrap_or_default();
-                    format!("{} (KnxCraft).knxproj", name.to_string_lossy())
+                let name = match &open.path {
+                    None => {
+                        let is_allowed = |c: char| !c.is_control() && !r#"/\:*?"<>|"#.contains(c);
+                        let name = open.file.name().trim();
+                        let name = name.chars().map(|c| if is_allowed(c) { c } else { '-' });
+                        format!("{}.knxproj", name.collect::<String>())
+                    }
+                    Some(path) if open.is_own || !open.is_modified() => {
+                        let name = path.file_name().unwrap_or_default();
+                        name.to_string_lossy().into_owned()
+                    }
+                    Some(path) => {
+                        let name = path.file_stem().unwrap_or_default();
+                        format!("{} (KnxCraft).knxproj", name.to_string_lossy())
+                    }
                 };
                 let mut dialog = rfd::AsyncFileDialog::new()
                     .set_parent(frame)
                     .add_filter(t.ets_project, &["knxproj"])
                     .set_file_name(name);
-                if let Some(folder) = open.path.parent() {
+                if let Some(folder) = open.path.as_deref().and_then(Path::parent) {
                     dialog = dialog.set_directory(folder);
                 }
                 let choice = dialog.save_file();
@@ -546,6 +635,15 @@ impl App {
             Command::New(kind, near) => {
                 if let Some(open) = &self.open {
                     self.dialog = Some(Dialog::New(NewForm::new(kind, &open.model, &near)));
+                }
+            }
+            Command::AddDevice(place) => self.ask_for_device(ctx, place),
+            Command::AddLocation(parent) => {
+                if let Some(open) = &self.open {
+                    let place = parent.and_then(|id| open.model.place(&id));
+                    let kind = place.map(|place| (place.id.clone(), space_type(place)));
+                    let form = LocationForm::new(kind, self.place_name(place));
+                    self.dialog = form.map(Dialog::NewLocation);
                 }
             }
             Command::Delete(Selection::Group(id)) => self.edit(ctx, Edit::DeleteGroup(id)),
@@ -560,11 +658,15 @@ impl App {
         }
     }
 
-    /// Quits or opens another project. The changes are saved or not wanted.
+    /// Quits, or opens or creates another project. The changes are saved or not wanted.
     fn leave_project(&mut self, ctx: &Context, frame: &eframe::Frame, command: &Command) {
         if *command == Command::Quit {
             self.may_quit = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        if *command == Command::NewProject {
+            self.dialog = Some(Dialog::NewProject(ProjectForm::new()));
             return;
         }
         // macOS needs the dialog to be created in the main thread.
@@ -581,7 +683,12 @@ impl App {
     /// Saves to the file that was opened, unless another program has changed it.
     fn save(&mut self) {
         let Some(open) = &self.open else { return };
-        let is_changed = match fs::read(&open.path) {
+        let Some(path) = open.path.clone() else {
+            // Asks for the name.
+            self.command = Some(Command::SaveAs);
+            return;
+        };
+        let is_changed = match fs::read(&path) {
             Ok(content) => fingerprint(&content) != open.fingerprint,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return self.not_saved(&Error::Io(error.to_string())),
@@ -593,7 +700,7 @@ impl App {
         } else if open.is_modified() && !open.is_own {
             self.dialog = Some(Dialog::Original);
         } else {
-            self.save_as(open.path.clone());
+            self.save_as(path);
         }
     }
 
@@ -630,7 +737,7 @@ impl App {
                 open.saved_version = open.version;
                 open.devices.is_saved();
                 self.status = format!("{} {}", self.language.texts().saved, path.display());
-                open.path = path;
+                open.path = Some(path);
                 self.command = self.after_saving.take();
             }
             Err(error) => self.not_saved(&error),
@@ -650,6 +757,26 @@ impl App {
             Done::SaveChosen(Some(path)) => self.save_as(path),
             Done::OpenChosen(None) => {}
             Done::SaveChosen(None) => self.after_saving = None,
+            Done::ProductsChosen(Some(path)) => self.load_products(ctx, path),
+            Done::ProductsChosen(None) => {}
+            Done::Products { source, result } => {
+                let t = self.language.texts();
+                let result = match result {
+                    // A manufacturer without products is no help.
+                    Ok(products) if products.is_empty() && source.is_some() => {
+                        Err(Error::NotAProductFile)
+                    }
+                    result => result,
+                };
+                let result = result.map_err(|error| t.error(&error, None));
+                // The user may have closed the dialog.
+                if let Some(Dialog::NewDevice(form)) = &mut self.dialog {
+                    match result {
+                        Ok(products) => form.add_products(source, products),
+                        Err(error) => form.error = Some(error),
+                    }
+                }
+            }
             Done::Edited { reason, result } => self.edit_is_done(reason, result),
             Done::Moved { is_undo, result } => match result {
                 Ok(version) => self.has_gone(is_undo, *version),
@@ -662,33 +789,7 @@ impl App {
                 Ok(content) => {
                     let (file, fingerprint, model) = *content;
                     let is_own = self.own_files.contains(&fingerprint);
-                    let (file, model) = (Arc::new(file), Arc::new(model));
-                    self.editor = Editor::new();
-                    // It belongs to the project before.
-                    self.command = None;
-                    self.may_leave_interrupted = false;
-                    self.open = Some(Open {
-                        devices: Devices::new(&file),
-                        original_file: Arc::clone(&file),
-                        original_model: Arc::clone(&model),
-                        is_own,
-                        original: (!is_own).then_some(fingerprint),
-                        version: 0,
-                        saved_version: 0,
-                        last_version: 0,
-                        undo: Vec::new(),
-                        redo: Vec::new(),
-                        file,
-                        path,
-                        fingerprint,
-                        model,
-                        buildings: Tree::default(),
-                        topology: Tree::default(),
-                        groups: Tree::default(),
-                        selection: Selection::Project,
-                    });
-                    self.fill_trees();
-                    self.open_first_levels();
+                    self.show_project(file, model, Some(path), fingerprint, is_own);
                 }
                 Err(error @ (Error::PasswordProtected | Error::WrongPassword)) => {
                     self.dialog = Some(Dialog::Password {
@@ -712,6 +813,64 @@ impl App {
         }
         // Edits may have come in while something else was going on.
         self.next_edit(ctx);
+    }
+
+    fn create_project(&mut self) {
+        let Some(Dialog::NewProject(form)) = &mut self.dialog else {
+            return;
+        };
+        let created = ProjectFile::new(form.name.trim(), form.style);
+        let created = created.and_then(|file| {
+            let model = Model::read(&file, self.language.code())?;
+            Ok((file, model))
+        });
+        match created {
+            Ok((file, model)) => {
+                self.dialog = None;
+                self.status.clear();
+                self.show_project(file, model, None, 0, true);
+            }
+            Err(error) => {
+                form.error = Some(self.language.texts().error(&error, None));
+            }
+        }
+    }
+
+    fn show_project(
+        &mut self,
+        file: ProjectFile,
+        model: Model,
+        path: Option<PathBuf>,
+        fingerprint: u64,
+        is_own: bool,
+    ) {
+        let (file, model) = (Arc::new(file), Arc::new(model));
+        self.editor = Editor::new();
+        // It belongs to the project before.
+        self.command = None;
+        self.may_leave_interrupted = false;
+        self.open = Some(Open {
+            devices: Devices::new(&file),
+            original_file: Arc::clone(&file),
+            original_model: Arc::clone(&model),
+            is_own,
+            original: (!is_own).then_some(fingerprint),
+            version: 0,
+            saved_version: 0,
+            last_version: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            file,
+            path,
+            fingerprint,
+            model,
+            buildings: Tree::default(),
+            topology: Tree::default(),
+            groups: Tree::default(),
+            selection: Selection::Project,
+        });
+        self.fill_trees();
+        self.open_first_levels();
     }
 
     fn not_opened(&mut self, error: &Error) {
@@ -819,18 +978,24 @@ impl App {
         });
         ui.add_space(4.0);
         let is_running = self.running.is_some();
-        let (tree, salt) = match (&mut self.open, self.view) {
+        let model = self.open.as_ref().map(|open| Arc::clone(&open.model));
+        let buildings = model.filter(|_| self.view == DeviceView::Buildings);
+        let (tree, devices, salt) = match (&mut self.open, self.view) {
             (Some(open), DeviceView::Buildings) => {
-                (Some((&mut open.buildings, &open.selection)), "buildings")
+                let tree = Some((&mut open.buildings, &open.selection));
+                (tree, Some(&open.devices), "buildings")
             }
             (Some(open), DeviceView::Topology) => {
-                (Some((&mut open.topology, &open.selection)), "topology")
+                let tree = Some((&mut open.topology, &open.selection));
+                (tree, Some(&open.devices), "topology")
             }
-            (None, _) => (None, "empty"),
+            (None, _) => (None, None, "empty"),
         };
         let mut actions = TreeActions {
             t,
             model: None,
+            devices,
+            buildings: buildings.as_deref(),
             is_running,
             command,
             drop: None,
@@ -859,6 +1024,8 @@ impl App {
         let mut actions = TreeActions {
             t,
             model: model.as_deref(),
+            devices: None,
+            buildings: None,
             is_running,
             command,
             drop: Some(drop),
@@ -880,13 +1047,18 @@ impl App {
                 }
                 ui.label(t.welcome);
                 ui.add_space(8.0);
+                if ui.button(t.new_project).clicked() {
+                    out.command = Some(Command::NewProject);
+                }
+                ui.add_space(4.0);
                 if ui.button(t.open).clicked() {
                     out.command = Some(Command::Open);
                 }
             });
             return;
         };
-        let path = open.path.display().to_string();
+        let path = open.path.as_ref().map(|path| path.display().to_string());
+        let path = path.unwrap_or_else(|| t.never_saved.to_owned());
         // Other work replaces the project or its texts.
         ui.add_enabled_ui(matches!(self.busy, None | Some(Busy::Editing)), |ui| {
             let (model, selection) = (&open.model, &open.selection);
@@ -912,7 +1084,7 @@ impl App {
                 ui.spinner();
                 ui.label(t.editing);
             }
-            Some(Busy::Reading) => {
+            Some(Busy::Reading | Busy::ReadingProducts) => {
                 ui.spinner();
                 ui.label(t.reading);
             }
@@ -945,11 +1117,13 @@ impl App {
         let frame_style = Frame::popup(&ctx.global_style())
             .corner_radius(10.0)
             .inner_margin(20.0);
+        let is_busy = self.busy.is_some();
         let modal = Modal::new(Id::unique("dialog"))
             .frame(frame_style)
             .backdrop_color(egui::Color32::from_black_alpha(70));
         let response = modal.show(ctx, |ui| {
-            ui.set_width(if is_wide { 540.0 } else { 380.0 });
+            let widest = ctx.content_rect().width() - 80.0;
+            ui.set_width(if is_wide { widest.min(780.0) } else { 380.0 });
             match dialog {
                 Dialog::Message { title, text } => {
                     ui.heading(&*title);
@@ -960,18 +1134,30 @@ impl App {
                     ui.add_space(10.0);
                     is_closed = ui.add(style::main_button(ui, t.ok)).clicked();
                 }
+                Dialog::NewProject(form) => match form.show(ui, t) {
+                    Some(true) => is_confirmed = true,
+                    Some(false) => is_closed = true,
+                    None => {}
+                },
                 Dialog::New(form) => answer = form.show(ui, t),
+                Dialog::NewLocation(form) => answer = form.show(ui, t),
+                Dialog::NewDevice(form) => {
+                    ui.set_width(560.0);
+                    answer = form.show(ui, t, is_busy);
+                }
                 Dialog::Picker(picker) => answer = picker.show(ui, t),
                 Dialog::Program(form) => program_answer = form.show(ui, t, group_style),
                 Dialog::Progress => {
                     let running = self.running.as_ref();
                     is_closed = running.is_none_or(|r| Self::show_progress(ui, t, r));
                 }
-                Dialog::Result(rows) => match Self::show_results(ui, t, rows, group_style) {
-                    Some(true) => is_confirmed = true,
-                    Some(false) => is_closed = true,
-                    None => {}
-                },
+                Dialog::Result(progress) => {
+                    match Self::show_results(ui, t, progress, group_style) {
+                        Some(true) => is_confirmed = true,
+                        Some(false) => is_closed = true,
+                        None => {}
+                    }
+                }
                 Dialog::Interrupted { devices, .. } => {
                     ui.heading(t.leave_interrupted);
                     ui.add_space(6.0);
@@ -1075,6 +1261,8 @@ impl App {
             if let Some(answer) = answer {
                 self.answer_program(ctx, answer);
             }
+        } else if let Some(Answer::OpenProducts) = answer {
+            self.choose_products(ctx, frame);
         } else if let Some(Answer::Run(edit)) = answer {
             if matches!(self.dialog, Some(Dialog::Picker(_))) {
                 self.dialog = None;
@@ -1083,6 +1271,8 @@ impl App {
             if self.busy.is_none() {
                 self.edit(ctx, edit);
             }
+        } else if is_confirmed && matches!(self.dialog, Some(Dialog::NewProject(_))) {
+            self.create_project();
         } else if is_confirmed || is_refused {
             match self.dialog.take() {
                 Some(Dialog::Password { path, input, .. }) => {
@@ -1104,7 +1294,7 @@ impl App {
                 }
                 Some(Dialog::Original) if is_confirmed => self.command = Some(Command::SaveAs),
                 Some(Dialog::Original) => {
-                    if let Some(path) = self.open.as_ref().map(|open| open.path.clone()) {
+                    if let Some(path) = self.open.as_ref().and_then(|open| open.path.clone()) {
                         self.save_as(path);
                     }
                 }
@@ -1174,6 +1364,7 @@ impl eframe::App for App {
             // The one with more keys has to come first.
             (SAVE_AS, Command::SaveAs),
             (SAVE, Command::Save),
+            (NEW, Command::NewProject),
             (OPEN, Command::Open),
             (QUIT, Command::Quit),
             (REDO, Command::Redo),
@@ -1318,6 +1509,14 @@ fn menu_entry(
 }
 
 fn project_menu(ui: &mut Ui, t: &Texts, is_open: bool, command: &mut Option<Command>) {
+    menu_entry(
+        ui,
+        t.new_project,
+        Some(NEW),
+        true,
+        Command::NewProject,
+        command,
+    );
     menu_entry(ui, t.open, Some(OPEN), true, Command::Open, command);
     menu_entry(ui, t.save, Some(SAVE), is_open, Command::Save, command);
     menu_entry(
@@ -1334,6 +1533,10 @@ struct TreeActions<'a> {
     t: &'static Texts,
     /// Only if the context menu can change the group addresses.
     model: Option<&'a Model>,
+    /// To find those that are new.
+    devices: Option<&'a Devices>,
+    /// Only if locations and devices can be added.
+    buildings: Option<&'a Model>,
     is_running: bool,
     command: &'a mut Option<Command>,
     drop: Option<&'a mut Drop>,
@@ -1372,11 +1575,39 @@ impl TreeActions<'_> {
         entries
     }
 
+    /// Adds a location or a device to a room, or to the project itself.
+    fn building_entries(&self, node: Option<&Node>) -> Vec<(String, Command)> {
+        let Some(model) = self.buildings else {
+            return Vec::new();
+        };
+        let place = match node.map(|node| &node.target) {
+            None => None,
+            Some(Some(Selection::Place(id))) => model.place(id),
+            Some(_) => return Vec::new(),
+        };
+        let id = place.map(|place| place.id.clone());
+        let mut entries = Vec::new();
+        if !location_types(place.map(space_type)).is_empty() {
+            let command = Command::AddLocation(id.clone());
+            entries.push((format!("{}…", self.t.new_location), command));
+        }
+        entries.push((format!("{}…", self.t.new_device), Command::AddDevice(id)));
+        entries
+    }
+
     /// Programs the device of a row, or all devices below it that need it.
     fn program_entry(&self, node: Option<&Node>) -> Option<(String, Command, bool)> {
         let (t, node) = (self.t, node?);
-        let status = node.status?;
+        // A new device needs no change to be programmed.
+        let new = match (&node.target, self.devices) {
+            (Some(Selection::Device(id)), Some(devices)) if devices.is_new(id) => Some(id),
+            _ => None,
+        };
         let is_device = matches!(node.target, Some(Selection::Device(_)));
+        let Some(status) = node.status else {
+            let command = Command::Program(vec![new?.clone()]);
+            return Some((t.program.to_owned(), command, !self.is_running));
+        };
         let name = if is_device { t.program } else { t.program_all };
         let is_waiting = matches!(status, Status::Queued | Status::Programming);
         let ids = node.marked_devices().into_iter().map(str::to_owned);
@@ -1385,21 +1616,35 @@ impl TreeActions<'_> {
     }
 }
 
+/// The type of a part of a building. Empty for a part of the topology.
+fn space_type(place: &Place) -> &str {
+    match &place.kind {
+        PlaceKind::Space(kind) => kind,
+        PlaceKind::Area | PlaceKind::Line => "",
+    }
+}
+
 impl Actions for TreeActions<'_> {
     fn has_menu(&self, node: Option<&Node>) -> bool {
         let target = node.and_then(|node| node.target.as_ref());
-        node.is_some_and(|node| node.status.is_some()) || !self.group_entries(target).is_empty()
+        self.program_entry(node).is_some()
+            || !self.building_entries(node).is_empty()
+            || !self.group_entries(target).is_empty()
     }
 
     fn show_menu(&mut self, ui: &mut Ui, node: Option<&Node>) {
         let target = node.and_then(|node| node.target.as_ref());
         let (program, groups) = (self.program_entry(node), self.group_entries(target));
-        let has_both = program.is_some() && !groups.is_empty();
+        let building = self.building_entries(node);
+        let has_both = program.is_some() && (!building.is_empty() || !groups.is_empty());
         if let Some((name, entry, is_enabled)) = program {
             menu_entry(ui, &name, None, is_enabled, entry, self.command);
         }
         if has_both {
             ui.separator();
+        }
+        for (name, entry) in building {
+            menu_entry(ui, &name, None, true, entry, self.command);
         }
         for (name, entry, is_enabled) in groups {
             menu_entry(ui, &name, None, is_enabled, entry, self.command);

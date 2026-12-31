@@ -169,17 +169,16 @@ impl ProjectFile {
 
     /// A file outside the protected part, such as product data.
     pub(crate) fn document(&self, path: &str) -> Result<Option<Document>, Error> {
-        let mut zip = open_zip(&self.archive)?;
-        if zip.index_for_name(path).is_none() {
-            return Ok(None);
-        }
-        Document::parse(&read_text(&mut zip, path, None)?).map(Some)
+        document(&self.archive, path)
     }
 
-    /// The files outside the protected part.
-    pub(crate) fn file_names(&self) -> Result<Vec<String>, Error> {
-        let zip = open_zip(&self.archive)?;
-        Ok(zip.file_names().map(str::to_owned).collect())
+    /// The files as they were opened, with the product data that was added.
+    pub(crate) fn archive(&self) -> &Arc<Vec<u8>> {
+        &self.archive
+    }
+
+    pub(crate) fn set_archive(&mut self, archive: Arc<Vec<u8>>) {
+        self.archive = archive;
     }
 
     fn read_devices(&self, language: &str, only: Option<&str>) -> Result<Vec<Device>, Error> {
@@ -283,21 +282,54 @@ fn find_project(zip: &Zip) -> Result<Location, Error> {
     found.ok_or(Error::NotAProject)
 }
 
+/// One file of an archive, if it is there.
+pub(crate) fn document(archive: &[u8], path: &str) -> Result<Option<Document>, Error> {
+    let text = text_file(archive, path)?;
+    text.map(|text| Document::parse(&text)).transpose()
+}
+
+pub(crate) fn text_file(archive: &[u8], path: &str) -> Result<Option<String>, Error> {
+    let mut zip = open_zip(archive)?;
+    if zip.index_for_name(path).is_none() {
+        return Ok(None);
+    }
+    read_text(&mut zip, path, None).map(Some)
+}
+
+pub(crate) fn file_names(archive: &[u8]) -> Result<Vec<String>, Error> {
+    let zip = open_zip(archive)?;
+    Ok(zip.file_names().map(str::to_owned).collect())
+}
+
 type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 fn open_zip(archive: &[u8]) -> Result<Zip<'_>, Error> {
     ZipArchive::new(Cursor::new(archive)).map_err(zip_error)
 }
 
-/// Copies an archive and replaces the content of some files. With a password,
-/// the new content is encrypted.
-fn replace_files(
+/// Copies an archive and replaces the content of some files. Those that it does
+/// not have yet are added. With a password, the new content is encrypted.
+pub(crate) fn replace_files(
     archive: &[u8],
     replacements: &[(&str, &[u8])],
     password: Option<&Password>,
 ) -> Result<Vec<u8>, Error> {
     let mut source = open_zip(archive)?;
     let mut target = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = || {
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        match password {
+            Some(password) => {
+                options.with_aes_encryption_bytes(AesMode::Aes256, password.aes_key())
+            }
+            None => options,
+        }
+    };
+    let is_new = |path: &str| source.index_for_name(path).is_none();
+    let new: Vec<_> = replacements
+        .iter()
+        .filter(|(path, _)| is_new(path))
+        .collect();
     for index in 0..source.len() {
         let aes = is_aes(&mut source, index)?;
         let entry = source.by_index_raw(index).map_err(zip_error)?;
@@ -319,15 +351,15 @@ fn replace_files(
                 continue;
             }
         };
-        let mut options =
-            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut options = options();
         if let Some(time) = time {
             options = options.last_modified_time(time);
         }
-        if let Some(password) = password {
-            options = options.with_aes_encryption_bytes(AesMode::Aes256, password.aes_key());
-        }
         target.start_file(name, options).map_err(zip_error)?;
+        target.write_all(content).map_err(io_error)?;
+    }
+    for (path, content) in new {
+        target.start_file(*path, options()).map_err(zip_error)?;
         target.write_all(content).map_err(io_error)?;
     }
     Ok(target.finish().map_err(zip_error)?.into_inner())
@@ -412,6 +444,6 @@ fn zip_error(error: ZipError) -> Error {
     }
 }
 
-fn io_error(error: std::io::Error) -> Error {
+pub(crate) fn io_error(error: std::io::Error) -> Error {
     Error::Io(error.to_string())
 }

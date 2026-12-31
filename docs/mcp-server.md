@@ -80,7 +80,11 @@ connection, unless the user agrees to `skip_identity_check`.
   download of links to a real device, have not been tried. It is refused for products with
   modules, for objects that read their value after a start or have system priority, and if a
   hidden object still has links.
-- A new device needs a product that the project has data for already.
+- A new device needs a product that the project has data for already. The app can load it from
+  a product file, the MCP server cannot.
+- Settings that are hidden are not written if the product says so, or if it was made for a
+  version before ETS 5. The second rule comes from recordings that others have published, not
+  from our own. Products with another rule are refused.
 - A device whose application ETS has not loaded yet according to the project is loaded with
   `plan_commissioning` and `commission_device`. The device has to be empty: one with another
   address or another application is refused. Only one device may be in programming mode:
