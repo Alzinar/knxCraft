@@ -7,6 +7,9 @@ Test build of KnxCraft.
   been tried on one type of push button so far, and new devices only on a simulated bus.
 - `knx-report` writes the device settings of an ETS project as a searchable HTML page
 - `export_groups` writes the group addresses of an ETS project as a file that ETS can import
+- `knx-mcp` is an MCP server, so that an AI assistant can edit and compare projects and program devices
+
+The installers for macOS and Windows contain the app and `knx-mcp`. The archives contain everything.
 
 Work on copies of your ETS projects.
 
@@ -36,10 +39,25 @@ open settings.html
 
 The page can contain passwords and PINs that are set in devices.
 
+To use the MCP server, add it to your AI assistant with its path in the app. For Claude Code:
+
+```
+claude mcp add knxcraft -- /Applications/KnxCraft.app/Contents/MacOS/knx-mcp
+```
+
 ## Windows
 
 Open the `windows-x64.msi` file. It installs KnxCraft for all users, replaces an older version
 and adds it to the Start menu. It is not signed, so Windows may warn about it. If it does,
 choose **More info** and **Run anyway**. The installer needs administrator rights.
+
+To use the MCP server, add it to your AI assistant with its path. For Claude Code:
+
+```
+claude mcp add knxcraft -- "C:\Program Files\KnxCraft\knx-mcp.exe"
+```
+
+Close the AI assistant before you install an update, because Windows cannot replace a program
+that is running.
 
 The `windows-x64.zip` file contains the app and the command-line tools without an installer.

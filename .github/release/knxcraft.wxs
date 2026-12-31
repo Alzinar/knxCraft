@@ -19,6 +19,9 @@
           </File>
         </Component>
         <Component>
+          <File Source="$(Mcp)" />
+        </Component>
+        <Component>
           <File Source="LICENSE" Name="LICENSE.txt" />
         </Component>
       </Directory>

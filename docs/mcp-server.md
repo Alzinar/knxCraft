@@ -8,6 +8,16 @@ takes no arguments. For Claude Code:
 claude mcp add knxcraft -- /path/to/knx-mcp
 ```
 
+The installers contain it, and update it together with the app:
+
+| System | Path |
+|---|---|
+| macOS | `/Applications/KnxCraft.app/Contents/MacOS/knx-mcp` |
+| Windows | `C:\Program Files\KnxCraft\knx-mcp.exe` |
+| Linux | in the folder of the unpacked `linux-x64.tar.gz` |
+
+To build it yourself, run `cargo build --release -p knx-mcp`.
+
 It supports the protocol version 2026-07-28 and the older ones with `initialize`.
 
 ## Tools
