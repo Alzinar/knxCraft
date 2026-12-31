@@ -11,6 +11,7 @@ knx-ip = { path = "../knx-ip" }
 knx-monitor = { path = "../knx-monitor" }
 knx-load = { path = "../knx-load" }
 knx-project = { path = "../knx-project" }
+knx-report = { path = "../knx-report" }
 serde_json = "1"
 
 [dev-dependencies]

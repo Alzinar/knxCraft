@@ -114,7 +114,7 @@ fn speaks_both_forms_of_the_protocol() {
     )
     .unwrap();
     let tools = client.request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 26);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 28);
     let unknown = client.request("tools/call", json!({ "name": "nothing" }));
     assert_eq!(unknown["error"]["code"], -32602);
     assert_eq!(
@@ -451,6 +451,110 @@ fn edits_group_addresses_and_links() {
     }
     let empty = client.call("list_group_addresses", json!({ "project": project }));
     assert_eq!(empty.unwrap()["groups"], json!([]));
+}
+
+#[test]
+fn compares_projects() {
+    let mut client = Client::start();
+    let project = client.open("compare-1.knxproj");
+    let edits = json!({ "project": project });
+    let compared = client.call("compare_projects", edits.clone()).unwrap();
+    assert_eq!(compared["devices"], json!([]));
+    assert_eq!(compared["groups"], json!([]));
+    assert_eq!(compared["has_more"], false);
+    let export = |content: &str, path: &PathBuf| json!({ "project": project, "content": content, "path": path });
+    let xml = file("compare.xml");
+    let refused = client.call("export_comparison", export("groups", &xml));
+    assert!(refused.unwrap_err().contains("no new or changed groups"));
+    assert!(!xml.exists());
+
+    let blue = json!({
+        "project": project, "address": "1.1.5", "parameter": "P-3_R-3", "value": "Blue"
+    });
+    client.call("set_parameter", blue).unwrap();
+    for (group, name) in [("1", "Lights"), ("1/2", "Upstairs"), ("1/2/3", "Bath")] {
+        let group = json!({ "project": project, "group": group, "name": name });
+        client.call("add_group_address", group).unwrap();
+    }
+
+    // The edits since the project was opened.
+    let compared = client.call("compare_projects", edits).unwrap();
+    assert_eq!(
+        compared["project_2"]["file"],
+        "compare-1.knxproj (as opened)"
+    );
+    let [device] = &compared["devices"].as_array().unwrap()[..] else {
+        panic!("{compared}");
+    };
+    assert_eq!(device["title"], "1.1.5 Button");
+    assert_eq!(device["state"], "changed");
+    let colour = &device["differences"][0];
+    assert_eq!(colour["project_1"], "Blue");
+    assert_eq!(colour["project_2"], "Off");
+    let titles = |groups: &Value| -> Vec<String> {
+        let groups = groups.as_array().unwrap().iter();
+        groups
+            .map(|g| g["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        titles(&compared["groups"]),
+        ["1 Lights", "1/2 Upstairs", "1/2/3 Bath"]
+    );
+    assert_eq!(compared["groups"][2]["state"], "only in project 1");
+
+    // Another project, the other way round.
+    let other = client.open("compare-2.knxproj");
+    let back = json!({ "project": other, "other": project });
+    let compared = client.call("compare_projects", back.clone()).unwrap();
+    assert_eq!(
+        compared["devices"][0]["differences"][0]["project_2"],
+        "Blue"
+    );
+    assert_eq!(compared["groups"][2]["state"], "only in project 2");
+    let same = json!({ "project": project, "other": project });
+    assert!(client.call("compare_projects", same).is_err());
+
+    // In parts, and only some.
+    let mut parts = Vec::new();
+    let mut after = json!(0);
+    loop {
+        let mut part = back.clone();
+        part["count"] = json!(1);
+        part["after"] = after;
+        let part = client.call("compare_projects", part).unwrap();
+        parts.extend(titles(&part["devices"]));
+        parts.extend(titles(&part["groups"]));
+        after = part["next_after"].clone();
+        if part["has_more"] == false {
+            break;
+        }
+    }
+    assert_eq!(
+        parts,
+        ["1.1.5 Button", "1 Lights", "1/2 Upstairs", "1/2/3 Bath"]
+    );
+    let some = json!({ "project": project, "only": "groups", "search": "bath" });
+    let some = client.call("compare_projects", some).unwrap();
+    assert_eq!(titles(&some["groups"]), ["1/2/3 Bath"]);
+    assert_eq!(
+        (&some["found"], &some["different_groups"]),
+        (&json!(1), &json!(3))
+    );
+
+    client
+        .call("export_comparison", export("groups", &xml))
+        .unwrap();
+    let groups = std::fs::read_to_string(&xml).unwrap();
+    assert!(groups.contains("Bath"), "{groups}");
+    let html = file("compare.html");
+    let mut report = export("report", &html);
+    report["language"] = json!("de");
+    client.call("export_comparison", report.clone()).unwrap();
+    let page = std::fs::read_to_string(html).unwrap();
+    assert!(page.contains("lang=\"de\"") && page.contains("compare-1.knxproj (wie geöffnet)"));
+    // An existing file stays as it is.
+    assert!(client.call("export_comparison", report).is_err());
 }
 
 #[test]

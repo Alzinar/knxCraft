@@ -2042,6 +2042,7 @@ dependencies = [
  "knx-load",
  "knx-monitor",
  "knx-project",
+ "knx-report",
  "knx-sim",
  "security-framework",
  "serde_json",

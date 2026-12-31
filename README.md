@@ -59,7 +59,7 @@ appear only in the location of the devices in them.
 ## Test builds
 
 The [Release workflow](https://github.com/Alzinar/knxCraft/actions/workflows/release.yml)
-builds the app and the command-line tools for macOS, Windows and Linux and puts them into a draft
+builds the app, the command-line tools and the MCP server for macOS, Windows and Linux and puts them into a draft
 release. Start it with **Run workflow**. Drafts are only
 visible to people who can write to this repository. A release contains a `.dmg` for macOS and an
 `.msi` for Windows that install the app. The release notes explain how.

@@ -83,7 +83,7 @@ jobs:
       - name: Build
         run: |
           for target in $TARGETS; do
-            cargo build --release --locked --target "$target" -p knx-report -p knx-app
+            cargo build --release --locked --target "$target" -p knx-report -p knx-app -p knx-mcp
             cargo build --release --locked --target "$target" -p knx-project --example export_groups
           done
 
@@ -91,7 +91,7 @@ jobs:
         run: |
           folder="knxcraft-$TAG-$NAME"
           mkdir -p "$folder" dist
-          for tool in knxcraft knx-report examples/export_groups; do
+          for tool in knxcraft knx-report knx-mcp examples/export_groups; do
             case "$RUNNER_OS" in
               macOS)
                 output="$folder/$(basename "$tool")"
@@ -117,16 +117,21 @@ jobs:
             app="$folder/KnxCraft.app"
             mkdir -p "$app/Contents/MacOS"
             mv "$folder/knxcraft" "$app/Contents/MacOS/"
+            # Also in the app, so that the disk image has it and updates replace it
+            cp "$folder/knx-mcp" "$app/Contents/MacOS/"
             sed "s/@VERSION@/$APP_VERSION/" .github/release/Info.plist > "$app/Contents/Info.plist"
             plutil -lint "$app/Contents/Info.plist"
             codesign --force --sign - "$app"
             codesign --verify --strict "$app"
           fi
-          cp LICENSE docs/back-to-ets.md "$folder/"
+          cp LICENSE docs/back-to-ets.md docs/mcp-server.md docs/supported-devices.md "$folder/"
           # Without arguments, the tool shows its usage and ends with code 2
           code=0
           "$folder/knx-report" || code=$?
           [[ $code == 2 ]]
+          # The MCP server answers with its version, and ends with its input
+          request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
+          "$folder/knx-mcp" <<< "$request" | jq -e '.result.serverInfo.version == env.APP_VERSION'
           case "$RUNNER_OS" in
             macOS) zip -ry "dist/$folder.zip" "$folder" ;;
             Windows) 7z a "dist/$folder.zip" "$folder" ;;
@@ -143,6 +148,7 @@ jobs:
           hdiutil create -volname KnxCraft -srcfolder image -fs HFS+ -format UDZO "$image"
           hdiutil attach "$image" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mounted"
           codesign --verify --strict "$RUNNER_TEMP/mounted/KnxCraft.app"
+          [[ -x "$RUNNER_TEMP/mounted/KnxCraft.app/Contents/MacOS/knx-mcp" ]]
           [[ "$(readlink "$RUNNER_TEMP/mounted/Applications")" == /Applications ]]
           hdiutil detach "$RUNNER_TEMP/mounted"
 
@@ -154,12 +160,13 @@ jobs:
           # Later versions of WiX ask for a fee in some cases
           dotnet tool install --global wix --version 5.0.2
           $app = "target/$env:TARGETS/release/knxcraft.exe"
+          $mcp = "target/$env:TARGETS/release/knx-mcp.exe"
           $version = [version]$env:APP_VERSION
           $next = "$($version.Major).$($version.Minor).$($version.Build + 1)"
-          wix build .github/release/knxcraft.wxs -arch x64 -d "Version=$version" -d "App=$app" `
+          wix build .github/release/knxcraft.wxs -arch x64 -d "Version=$version" -d "App=$app" -d "Mcp=$mcp" `
             -pdbtype none -o "dist/knxcraft-$env:TAG-$env:NAME.msi"
           # Only to test an update
-          wix build .github/release/knxcraft.wxs -arch x64 -d "Version=$next" -d "App=$app" `
+          wix build .github/release/knxcraft.wxs -arch x64 -d "Version=$next" -d "App=$app" -d "Mcp=$mcp" `
             -pdbtype none -o "$env:RUNNER_TEMP/next.msi"
 
       - name: Test the Windows installer
@@ -175,11 +182,12 @@ jobs:
             @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq KnxCraft)
           }
           $app = "$env:ProgramFiles\KnxCraft\knxcraft.exe"
+          $mcp = "$env:ProgramFiles\KnxCraft\knx-mcp.exe"
           $shortcut = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\KnxCraft.lnk"
           $next = "$env:RUNNER_TEMP\next.msi"
 
           Invoke-Installer /i (Resolve-Path "dist/knxcraft-$env:TAG-$env:NAME.msi")
-          if (-not (Test-Path $app) -or -not (Test-Path $shortcut)) { throw 'The app or its shortcut is missing' }
+          if (-not (Test-Path $app) -or -not (Test-Path $mcp) -or -not (Test-Path $shortcut)) { throw 'The app, the MCP server or the shortcut is missing' }
           $first = Get-Installed
 
           Invoke-Installer /i $next
@@ -188,7 +196,7 @@ jobs:
           if ((Get-FileHash $app).Hash -ne (Get-FileHash "target/$env:TARGETS/release/knxcraft.exe").Hash) { throw 'The installed app differs' }
 
           Invoke-Installer /x $next
-          if ((Test-Path $app) -or (Test-Path $shortcut) -or (Get-Installed)) { throw 'Something is left after uninstalling' }
+          if ((Test-Path $app) -or (Test-Path $mcp) -or (Test-Path $shortcut) -or (Get-Installed)) { throw 'Something is left after uninstalling' }
           "Installed $($first.DisplayVersion), updated to $($second.DisplayVersion), uninstalled"
 
       - uses: actions/upload-artifact@v7

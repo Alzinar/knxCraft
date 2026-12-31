@@ -19,7 +19,7 @@ use knx_project::{
 };
 use serde_json::{Value, json};
 
-use crate::{commission, devices, groups, locations, recording, secret};
+use crate::{commission, comparison, devices, groups, locations, recording, secret};
 
 pub(crate) type Outcome = Result<Value, String>;
 
@@ -34,8 +34,10 @@ pub struct Server {
 
 pub(crate) struct Project {
     pub(crate) file: ProjectFile,
+    /// Without its folder.
+    pub(crate) file_name: String,
     /// As it was opened, which is what the devices should have in memory.
-    original: ProjectFile,
+    pub(crate) original: ProjectFile,
     /// What devices have in memory that were programmed since then, by ID.
     pub(crate) programmed: HashMap<String, (Device, DeviceImage)>,
 }
@@ -213,7 +215,7 @@ pub fn list() -> Value {
     // Before the tools that save and program.
     let position = tools.len() - 3;
     let more = devices::list().into_iter().chain(locations::list());
-    let more = more.chain(groups::list());
+    let more = more.chain(groups::list()).chain(comparison::list());
     tools.splice(position..position, more);
     tools.extend(commissioning);
     tools.push(find_interfaces_tool());
@@ -265,6 +267,8 @@ impl Server {
             "delete_group_address" => self.delete_group_address(&arguments),
             "link_group_object" => self.link_group_object(&arguments),
             "unlink_group_object" => self.unlink_group_object(&arguments),
+            "compare_projects" => self.compare_projects(&arguments),
+            "export_comparison" => self.export_comparison(&arguments),
             "save_project" => self.save_project(&arguments),
             "plan_programming" => self.plan_programming(&arguments),
             "program_device" => self.program_device(&arguments),
@@ -286,7 +290,11 @@ impl Server {
     pub(crate) fn project(&mut self, arguments: &Arguments) -> Result<&mut Project, String> {
         let handle = arguments.text("project")?;
         let project = self.projects.get_mut(handle);
-        project.ok_or_else(|| format!("no open project {handle}, call open_project first"))
+        project.ok_or_else(|| not_open(handle))
+    }
+
+    pub(crate) fn opened(&self, handle: &str) -> Result<&Project, String> {
+        self.projects.get(handle).ok_or_else(|| not_open(handle))
     }
 
     fn open_project(&mut self, arguments: &Arguments) -> Outcome {
@@ -316,7 +324,9 @@ impl Server {
             }),
         }?;
         let answer = json!({ "name": file.name(), "id": file.id() });
+        let file_name = Path::new(path).file_name().unwrap_or_default();
         let project = Project {
+            file_name: file_name.to_string_lossy().into_owned(),
             original: file.clone(),
             file,
             programmed: HashMap::new(),
@@ -731,6 +741,10 @@ impl<'a> Arguments<'a> {
     pub(crate) fn language(&self) -> Result<&'a str, String> {
         Ok(self.optional("language")?.unwrap_or("en"))
     }
+}
+
+fn not_open(handle: &str) -> String {
+    format!("no open project {handle}, call open_project first")
 }
 
 pub(crate) fn text(error: impl std::fmt::Display) -> String {
