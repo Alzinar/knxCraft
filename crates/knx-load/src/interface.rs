@@ -9,7 +9,7 @@ use knx_ip::{Access, Device, Tunnel, format_address, parse_address};
 use knx_project::{DeviceImage, SegmentKind};
 
 use crate::system_b::areas;
-use crate::{Area, Block, Error, Job, PID_SERIAL_NUMBER, Step, same};
+use crate::{Area, Block, Error, Family, Job, PID_SERIAL_NUMBER, Step, same};
 
 pub const SYSTEM_TYPE: u16 = 0x0012;
 /// The memory that the application is loaded to.
@@ -68,7 +68,11 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
     let [n1, n2] = image.application_number.to_be_bytes();
     Ok(Job {
         address,
+        // Not used here.
+        family: Family::System705,
         manufacturer: image.manufacturer,
+        original_manufacturer: image.original_manufacturer,
+        is_prepared: false,
         application: [m1, m2, n1, n2, image.application_version],
         pei_type: image.pei_type,
         checks: Vec::new(),

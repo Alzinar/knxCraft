@@ -51,6 +51,13 @@ limits here are only about programming.
 | SCN-P360K4.03 presence detector | 4.4 | yes | no | |
 | STC-0960.01 power supply with diagnosis, 960 mA | 1.1 | yes | no | |
 
+## Siemens
+
+| Device | Version | Supported | Tested | Comment |
+|---|---|---|---|---|
+| 5WG1 257-3AB22 weather station GPS AP 257/22 | 0.1 | yes | simulator | |
+| 5WG1 524-1AB01 shutter switch DC N 524 | 0.2 | partly | simulator | ETS is needed if a group object has several group addresses |
+
 ## STEINEL professional
 
 | Device | Version | Supported | Tested | Comment |
