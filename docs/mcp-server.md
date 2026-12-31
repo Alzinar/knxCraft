@@ -123,9 +123,10 @@ connection, unless the user agrees to `skip_identity_check`.
   fixed, for objects with system priority, if the project changes whether an object reads its
   value after a start, and if a hidden object still has links.
 - A device of the type 0x07B0 decides itself where its content is stored. So an address such
-  as `4:0x03A3` means the byte 0x03A3 of its object 4, the application. In five recordings of
-  ETS 6.4.1 with one weather station, for a new device, settings and links, KnxCraft writes the
-  same. No real device of this type was programmed yet. Loading a new one can take many minutes.
+  as `4:0x03A3` means the byte 0x03A3 of its object 4, the application. In eight recordings
+  of ETS 6.4.1 with a weather station and a heating actuator, for a new device, settings and
+  links, both have the same effect. ETS repeats some settings that stay as they are. No real
+  device of this type was programmed yet. Loading a new one can take many minutes.
 - A project with new products from a product file was not compared with ETS yet. Pictures and
   signatures in the product file are not copied.
 - `find_interfaces` only reaches the network of the computer that runs the server. If a

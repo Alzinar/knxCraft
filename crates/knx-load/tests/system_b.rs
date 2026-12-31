@@ -247,7 +247,7 @@ fn links_have_tables_with_two_bytes() {
             control(2, "03 0B 00 00 00 0E 00 00 00 00"),
             "UserMemoryWrite 0x10004 (2) 01 4D".to_owned(),
             // The switch reads its value after a start.
-            "MemoryWrite 0x6000 (6) 00 02 67 00 17 00".to_owned(),
+            "MemoryWrite 0x6002 (3) 67 00 17".to_owned(),
             // First the address that each object sends to.
             "MemoryWrite 0x5000 (12) 00 03 00 01 00 01 00 02 00 02 00 01".to_owned(),
             "MemoryWrite 0x500C (2) 00 02".to_owned(),
@@ -272,7 +272,8 @@ fn leaves_out_what_stays_the_same() {
     let before = job.read(&mut tunnel).unwrap();
     job.program(&mut tunnel, &before, &mut false).unwrap();
     // The lock keeps the address that it sends to and loses the other one, which
-    // the switch still has. So only the associations change.
+    // the switch still has. So the table of the objects stays the same. The one
+    // of the addresses does too, but ETS always loads it with the associations.
     let mut fewer = linked();
     let device = fewer.device(BUTTON, "en").unwrap();
     let lock_object = device.objects.iter().find(|o| o.id == "O-1_R-1").unwrap();
@@ -290,7 +291,7 @@ fn leaves_out_what_stays_the_same() {
         .iter()
         .filter(|t| t.contains("count 1 04 00"))
         .collect();
-    assert_eq!(unloaded, [&event(2, "04")]);
+    assert_eq!(unloaded, [&event(2, "04"), &event(1, "04")]);
 }
 
 #[test]

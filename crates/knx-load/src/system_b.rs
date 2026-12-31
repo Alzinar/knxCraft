@@ -5,7 +5,8 @@
 //! The order of the telegrams comes from a recording of ETS 6.4.1. It differs
 //! from the other devices in what is loaded: ETS leaves out each table that stays
 //! the same, and if it knows the content, also each byte. A new device gets
-//! everything that the product defines.
+//! everything that the product defines. Between settings that change, ETS also
+//! writes others again. That has no effect, so KnxCraft leaves it out.
 
 use knx_ip::{Access, Device, Tunnel, USER_BLOCK, parse_address};
 use knx_project::{DeviceImage, HiddenSetting, Segment, SegmentKind};
@@ -145,7 +146,16 @@ pub fn for_new_device(image: &DeviceImage) -> Result<(Job, Vec<Area>), Error> {
         ));
     };
     let masks = segment.defined.iter().zip(&segment.settings);
-    let all: Vec<u8> = masks.map(|(a, b)| a | b).collect();
+    let mut all: Vec<u8> = masks.map(|(a, b)| a | b).collect();
+    // The device fills the memory. At both ends, ETS relies on that.
+    if let Some([.., 1, fill, _, _]) = job.system_b.as_ref().map(|system_b| system_b.reserve) {
+        let is_other = |(data, mask): (&u8, &u8)| *mask != 0 && *data != fill;
+        let mut bytes = segment.data.iter().zip(&all);
+        let start = bytes.clone().position(is_other).unwrap_or(all.len());
+        let end = bytes.rposition(is_other).map_or(start, |last| last + 1);
+        all[..start].fill(0);
+        all[end..].fill(0);
+    }
     let is_covered = all.iter().map(|mask| *mask != 0).collect();
     let tables = job.areas.iter().filter(|area| area.machine != APPLICATION);
     let tables = tables.cloned();
@@ -413,28 +423,47 @@ impl SystemB {
 
     /// The machines that have to be loaded, with what is written to each.
     fn contents(&self, areas: &[Area], memory: &[Block], found: &Found) -> Vec<(u8, Vec<Block>)> {
+        let own = |machine: u8| {
+            let pairs = areas.iter().zip(memory);
+            pairs.filter(move |(area, _)| area.machine == machine)
+        };
+        let is_known = |machine: u8| !self.writes_all && found.state(machine) == LOADED;
+        let changes = |machine: u8| {
+            !is_known(machine)
+                || own(machine).any(|(area, now)| {
+                    let mut bytes = area.block.data.iter().zip(&now.data).zip(&area.is_written);
+                    bytes.any(|((new, now), is_written)| *is_written && new != now)
+                })
+        };
+        let change_links = [OBJECTS, ASSOCIATIONS, ADDRESSES].into_iter().any(changes);
         let mut contents = Vec::new();
         for machine in MACHINES {
-            let is_known = !self.writes_all && found.state(machine) == LOADED;
-            let own = areas.iter().zip(memory);
-            let mut own = own.filter(|(area, _)| area.machine == machine).peekable();
-            let has_changes = own.clone().any(|(area, now)| {
-                let mut bytes = area.block.data.iter().zip(&now.data).zip(&area.is_written);
-                bytes.any(|((new, now), is_written)| *is_written && new != now)
-            });
-            if own.peek().is_none() || is_known && !has_changes {
+            let is_loaded = match machine {
+                // With any change of the links, ETS loads both.
+                ADDRESSES | ASSOCIATIONS => change_links,
+                _ => changes(machine),
+            };
+            if own(machine).next().is_none() || !is_loaded {
                 continue;
             }
             let mut blocks = Vec::new();
-            for (area, now) in own {
+            for (area, now) in own(machine) {
                 let mut area = area.clone();
                 area.block.data.truncate(area.used);
                 area.is_written.truncate(area.used);
-                // Tables are written as a whole.
-                if is_known && machine == APPLICATION {
-                    let bytes = area.block.data.iter().zip(&now.data);
-                    for (is_written, (new, now)) in area.is_written.iter_mut().zip(bytes) {
-                        *is_written &= new != now;
+                let bytes = area.block.data.iter().zip(&now.data);
+                let mut differs = bytes.map(|(new, now)| new != now);
+                if is_known(machine) && machine == APPLICATION {
+                    for (is_written, differs) in area.is_written.iter_mut().zip(differs) {
+                        *is_written &= differs;
+                    }
+                } else if is_known(machine) && machine == OBJECTS {
+                    // This table always has the same size, so the rest stays.
+                    let first = differs.clone().position(|differs| differs);
+                    let last = differs.rposition(|differs| differs);
+                    let range = first.unwrap_or(0)..last.map_or(0, |last| last + 1);
+                    for (index, is_written) in area.is_written.iter_mut().enumerate() {
+                        *is_written = range.contains(&index);
                     }
                 }
                 blocks.append(&mut match machine {

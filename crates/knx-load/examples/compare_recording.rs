@@ -10,8 +10,10 @@
 //! For system type 0x07B0, give `4/13=` with the application if the device had it
 //! already before the first download. Then ETS loads only settings and links. It writes
 //! more bytes in one telegram there. So writes that follow each other are
-//! compared as one.
+//! compared as one. For settings at addresses above 0xFFFF, bytes that the device
+//! has already are left out: ETS repeats some of them.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::net::UdpSocket;
 use std::thread;
@@ -62,6 +64,7 @@ fn main() -> Result<()> {
     thread::spawn(move || knx_sim::serve_udp(&simulator, &socket));
     let mut tunnel = Tunnel::connect(interface)?;
     let mut is_same = true;
+    let (mut our_memory, mut their_memory) = (Memory::default(), Memory::default());
     for (index, ((device, image), lines)) in steps.iter().enumerate() {
         let start = tunnel.recording().len();
         if index == 0 && has_application {
@@ -76,12 +79,12 @@ fn main() -> Result<()> {
             let before = old.read(&mut tunnel)?;
             new.program(&mut tunnel, &before, &mut false)?;
         }
-        let ours = changes(sent(&tunnel.recording()[start..]));
+        let ours = changes(sent(&tunnel.recording()[start..]), &mut our_memory);
         let theirs = lines.iter().filter_map(|line| {
             let text = line.split_once("> ")?.1;
             Some(text.rsplit_once("  [")?.0.trim_end().to_owned())
         });
-        let theirs = changes(theirs);
+        let theirs = changes(theirs, &mut their_memory);
         let first = ours.iter().zip(&theirs).position(|(a, b)| a != b);
         println!(
             "{}: KnxCraft {}, ETS {} telegrams that change the device",
@@ -121,24 +124,58 @@ fn sent(recording: &[Telegram]) -> impl Iterator<Item = String> {
         .map(|telegram| describe(&telegram.cemi))
 }
 
+/// The settings that a simulated device has after all writes so far.
+#[derive(Default)]
+struct Memory {
+    fill: Option<u8>,
+    bytes: HashMap<usize, u8>,
+}
+
+impl Memory {
+    /// Whether this changes the device, as far as it is known.
+    fn write(&mut self, address: usize, byte: u8) -> bool {
+        let before = self.bytes.insert(address, byte).or(self.fill);
+        address <= 0xFFFF || before != Some(byte)
+    }
+}
+
 /// Everything that is written, and the restart.
-fn changes(texts: impl Iterator<Item = String>) -> Vec<String> {
+fn changes(texts: impl Iterator<Item = String>, memory: &mut Memory) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut end = None;
     for text in texts.filter(|text| text.contains("Write") || text.ends_with(" Restart")) {
         let Some((start, bytes)) = memory_write(&text) else {
+            // The device fills its memory for the settings: mode 1 and the byte.
+            if let Some((_, reserve)) =
+                text.split_once("object 4 property 5 start 1 count 1 03 0B ")
+                && let Some(["01", fill]) = reserve
+                    .split(' ')
+                    .skip(4)
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .get(..)
+            {
+                memory.fill = u8::from_str_radix(fill, 16).ok();
+                memory.bytes.clear();
+            }
             end = None;
             found.push(text);
             continue;
         };
-        match found.last_mut().filter(|_| end == Some(start)) {
-            Some(last) => {
-                last.push(' ');
-                last.push_str(bytes);
+        for (address, byte) in (start..).zip(bytes.split(' ')) {
+            let value = u8::from_str_radix(byte, 16).unwrap_or_default();
+            if !memory.write(address, value) {
+                continue;
             }
-            None => found.push(format!("memory 0x{start:04X}: {bytes}")),
+            match found.last_mut().filter(|_| end == Some(address)) {
+                Some(last) => {
+                    last.push(' ');
+                    last.push_str(byte);
+                }
+                None => found.push(format!("memory 0x{address:04X}: {byte}")),
+            }
+            end = Some(address + 1);
         }
-        end = Some(start + bytes.split(' ').count());
     }
     found
 }
