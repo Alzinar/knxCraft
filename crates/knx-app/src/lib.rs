@@ -1,6 +1,7 @@
 //! KnxCraft, the graphical app for KNX projects. It shows and edits them.
 
 mod app;
+mod comparison;
 mod connect;
 mod drag;
 mod edit;
@@ -18,4 +19,5 @@ mod texts;
 mod tree;
 
 pub use app::App;
+pub use comparison::Export;
 pub use texts::Language;

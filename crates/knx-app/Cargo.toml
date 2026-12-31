@@ -17,6 +17,7 @@ knx-ip = { path = "../knx-ip" }
 knx-monitor = { path = "../knx-monitor" }
 knx-load = { path = "../knx-load" }
 knx-project = { path = "../knx-project" }
+knx-report = { path = "../knx-report" }
 pollster = "1.0.3"
 rfd = "0.18.0"
 sys-locale = "0.3.2"

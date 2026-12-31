@@ -9,6 +9,7 @@ mod compare;
 mod create;
 mod dependents;
 mod devices;
+mod difference;
 mod groups;
 mod history;
 mod image;
@@ -35,7 +36,11 @@ pub use compare::{
     Comparison, DeviceComparison, DeviceState, ObjectChange, ParameterChange, compare,
 };
 pub use devices::{Device, Flags, GroupObject, LinkedGroup};
-pub use groups::{Group, GroupAddresses, GroupRange};
+pub use difference::{
+    Aspect, DeviceDifference, Difference, GroupDifference, ObjectName, ProjectDifference, Side,
+    Value, differences,
+};
+pub use groups::{Group, GroupAddresses, GroupEntry, GroupRange};
 pub use history::Step;
 pub use image::{DeviceImage, HiddenSetting, Location, Segment, SegmentKind, SettingInMemory};
 pub use import::ProductFile;

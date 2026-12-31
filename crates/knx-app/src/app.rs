@@ -15,12 +15,14 @@ use std::thread;
 use eframe::egui;
 use egui::{
     CentralPanel, Context, Frame, Id, Key, KeyboardShortcut, Label, Margin, MenuBar, Modal,
-    Modifiers, Panel, ScrollArea, Sense, TextEdit, Ui, ViewportCommand, vec2,
+    Modifiers, Panel, ScrollArea, Sense, Ui, ViewportCommand, vec2,
 };
 use knx_project::{
-    Error, GroupAddressStyle, Place, PlaceKind, Product, ProductFile, ProjectFile, location_types,
+    Error, GroupAddressStyle, Place, PlaceKind, Product, ProductFile, ProjectFile, Side,
+    location_types,
 };
 
+use crate::comparison::{self, Comparison, Export, password_form};
 use crate::connect::{Connection, Finder};
 use crate::drag::Drop;
 use crate::edit::{Change, Edit, Edited, NewKind, Version, go};
@@ -181,6 +183,8 @@ pub enum Command {
     About,
     /// Opens the window with the telegrams on the bus.
     Monitor,
+    /// Opens the window with the differences between two projects.
+    Comparison,
     /// Something new near the selection.
     New(NewKind, Selection),
     /// A device in a part of a building, by ID, or without a room.
@@ -227,6 +231,7 @@ pub struct App {
     may_leave_interrupted: bool,
     /// Shared with its window, which is drawn on its own.
     monitor: Arc<Mutex<Monitor>>,
+    comparison: Arc<Mutex<Comparison>>,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::mac::NativeMenu>,
 }
@@ -261,6 +266,7 @@ impl App {
             results: None,
             may_leave_interrupted: false,
             monitor: Arc::new(Mutex::new(Monitor::new(language))),
+            comparison: Arc::new(Mutex::new(Comparison::new(language))),
             #[cfg(target_os = "macos")]
             native_menu: None,
         }
@@ -286,6 +292,21 @@ impl App {
         self.monitor.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn comparison(&self) -> MutexGuard<'_, Comparison> {
+        let comparison = self.comparison.lock();
+        comparison.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Chooses a project in the window for comparing.
+    pub fn compare_with(&self, ctx: &Context, side: Side, path: PathBuf) {
+        self.comparison().read(ctx, side, path, None);
+    }
+
+    /// Writes what the window for comparing shows to a file.
+    pub fn export_comparison(&self, ctx: &Context, export: Export, path: PathBuf) {
+        self.comparison().export(ctx, export, path);
+    }
+
     /// Then the window has neither a menu nor a title bar of its own.
     fn has_native_menu(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -308,7 +329,7 @@ impl App {
             // Text fields undo what was typed in them.
             can_undo: is_typing || open.is_some_and(|open| !open.undo.is_empty()),
             can_redo: is_typing || open.is_some_and(|open| !open.redo.is_empty()),
-            is_choosing_file: self.busy == Some(Busy::Dialog),
+            is_choosing_file: self.busy == Some(Busy::Dialog) || self.comparison().is_choosing(),
         };
         let menu = self.native_menu.as_mut()?;
         let mut command = None;
@@ -316,6 +337,7 @@ impl App {
             match choice {
                 Choice::View(view) => self.view = view,
                 Choice::Monitor => command = Some(Command::Monitor),
+                Choice::Comparison => command = Some(Command::Comparison),
                 Choice::Language(language) if language != self.language => {
                     command = Some(Command::Language(language));
                 }
@@ -614,6 +636,7 @@ impl App {
                 self.message(t.about, version);
             }
             Command::Monitor => self.open_monitor(ctx),
+            Command::Comparison => self.open_comparison(ctx),
             Command::Undo => self.go(ctx, true),
             Command::Redo => self.go(ctx, false),
             Command::Save => self.save(),
@@ -957,6 +980,8 @@ impl App {
             });
             ui.menu_button(t.view, |ui| {
                 menu_entry(ui, t.monitor, None, true, Command::Monitor, command);
+                let compare = Command::Comparison;
+                menu_entry(ui, t.compare_projects, None, true, compare, command);
             });
             ui.menu_button(t.language, |ui| {
                 for language in Language::ALL {
@@ -1234,30 +1259,10 @@ impl App {
                     input,
                     is_wrong,
                 } => {
-                    ui.heading(t.password_title);
-                    ui.add_space(6.0);
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    ui.label(format!("{} {name}", t.password_needed));
-                    ui.add_space(6.0);
-                    let label = ui.label(t.password);
-                    let field = TextEdit::singleline(input)
-                        .password(true)
-                        .desired_width(f32::INFINITY);
-                    let field = ui.add(field).labelled_by(label.id);
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if !field.has_focus() && ui.memory(|memory| memory.focused().is_none()) {
-                        field.request_focus();
-                    }
-                    if *is_wrong {
-                        ui.colored_label(ui.visuals().error_fg_color, t.wrong_password);
-                    }
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        let is_filled = !input.is_empty();
-                        let ok = ui.add_enabled(is_filled, style::main_button(ui, t.ok));
-                        is_confirmed = is_filled && (ok.clicked() || enter);
-                        is_closed = ui.button(t.cancel).clicked();
-                    });
+                    let answer = password_form(ui, t, &name, input, *is_wrong);
+                    is_confirmed = answer == Some(true);
+                    is_closed = answer == Some(false);
                 }
             }
         });
@@ -1348,6 +1353,22 @@ impl App {
         drop(monitor);
         if is_open {
             monitor::show(ctx, &self.monitor, self.language.texts());
+        }
+    }
+
+    fn open_comparison(&self, ctx: &Context) {
+        self.comparison().is_open = true;
+        ctx.send_viewport_cmd_to(comparison::window_id(), ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    /// The window with the differences, as long as it is open.
+    fn show_comparison(&self, ctx: &Context) {
+        let open = self.open.as_ref();
+        let open = open.map(|open| (&open.file, &open.model.devices[..], open.path.as_deref()));
+        let is_open = self.comparison().update(ctx, self.language, open);
+        if is_open {
+            comparison::show(ctx, &self.comparison, self.language.texts());
         }
     }
 
@@ -1486,6 +1507,8 @@ impl eframe::App for App {
         if command == Some(Command::Monitor) {
             // Has nothing to do with what else is going on.
             self.open_monitor(&ctx);
+        } else if command == Some(Command::Comparison) {
+            self.open_comparison(&ctx);
         } else if let Some(command) = command {
             self.command(&ctx, command);
         }
@@ -1502,6 +1525,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.show_monitor(&ctx);
+        self.show_comparison(&ctx);
     }
 
     #[cfg(target_os = "macos")]

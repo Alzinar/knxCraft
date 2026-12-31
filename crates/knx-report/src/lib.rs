@@ -4,6 +4,8 @@
 //! The page needs no network and no other files. Without JavaScript, everything
 //! but the search and the filter still works.
 
+mod comparison;
+mod date;
 mod texts;
 
 use std::fmt::Write;
@@ -13,6 +15,8 @@ use knx_project::{
     GroupObject, LinkedGroup, ObjectChange, Parameter, ParameterChange, ProjectFile, compare,
 };
 
+pub use comparison::{Entry, Kind, Row, State, Tables, comparison_html, tables};
+pub use date::today;
 pub use texts::Language;
 use texts::Texts;
 
@@ -460,18 +464,7 @@ impl Page {
     }
 
     fn flags(&self, flags: Flags) -> String {
-        [
-            flags.communication,
-            flags.read,
-            flags.write,
-            flags.transmit,
-            flags.update,
-            flags.read_on_init,
-        ]
-        .into_iter()
-        .zip(self.t.flag_letters)
-        .map(|(is_set, letter)| if is_set { letter } else { '–' })
-        .collect()
+        comparison::flags_text(self.t, flags)
     }
 }
 
