@@ -193,6 +193,35 @@ fn edits_and_programs_a_device() {
 }
 
 #[test]
+fn shows_and_keeps_hidden_settings_of_the_device() {
+    let simulator = button();
+    lock(&simulator).device.memory[START + 5] = 7;
+    let interface = json!({ "host": "127.0.0.1", "port": serve(&simulator).port() });
+    let mut client = Client::start();
+    let project = client.open("hidden.knxproj");
+    let plan = json!({ "project": project, "address": "1.1.5", "interface": interface });
+    let kept = json!([{
+        "address": "0x5009", "device": "07", "project": "05",
+        "settings": [{ "id": "P-5", "name": "Lock value" }]
+    }]);
+    let nothing = client.call("plan_programming", plan.clone()).unwrap();
+    assert_eq!(nothing["hidden_settings_kept"]["bytes"], kept);
+    assert_eq!(nothing["plan"], Value::Null);
+
+    let edit = json!({
+        "project": project, "address": "1.1.5", "parameter": "P-3_R-3", "value": "Blue"
+    });
+    client.call("set_parameter", edit).unwrap();
+    let planned = client.call("plan_programming", plan).unwrap();
+    assert_eq!(planned["hidden_settings_kept"]["bytes"], kept);
+    assert_eq!(planned["changed_bytes"].as_array().unwrap().len(), 1);
+    let agreed = json!({ "plan": planned["plan"], "user_agreed": true });
+    client.call("program_device", agreed).unwrap();
+    let memory = lock(&simulator).device.memory[START..START + 16].to_vec();
+    assert_eq!((memory[3], memory[5]), (0x29, 7));
+}
+
+#[test]
 fn makes_no_plan_for_a_device_with_other_settings() {
     let simulator = button();
     lock(&simulator).device.memory[START + 1] = 9;

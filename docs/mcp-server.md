@@ -47,7 +47,16 @@ the same, so all tools also take the ID of a device from `list_devices`.
 
 `program_device` needs a plan, and the consent of the user to it. It writes nothing
 if the memory of the device has changed since the plan was made. There is no plan if
-the device does not have the settings of the project file.
+the device does not have the visible settings of the project file.
+
+Settings that ETS does not show may differ, because some devices seem to change them on
+their own. `plan_programming` lists them in `hidden_settings_kept`, and `program_device`
+writes them as the device has them. ETS would write the value of the project. A setting that
+is or was visible is written as usual, and so is one that the product calculates anew.
+The app does the same, with two exceptions, because hidden settings may depend on others:
+
+- If visible settings differ too, only hidden settings that are not in use are kept.
+- If the project was changed before it was opened, nothing is kept.
 
 To undo a change, set the old values and program again, or program the device from ETS.
 

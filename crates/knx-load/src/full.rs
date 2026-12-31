@@ -108,14 +108,11 @@ impl FullDownload {
                         // The address of the device itself.
                         is_written[1..3].fill(false);
                     }
-                    steps.push(Action::Memory(Area {
-                        machine,
-                        block: Block {
-                            address: start,
-                            data,
-                        },
-                        is_written,
-                    }));
+                    let block = Block {
+                        address: start,
+                        data,
+                    };
+                    steps.push(Action::Memory(Area::new(machine, block, is_written)));
                 }
                 _ => return Err(invalid()),
             }

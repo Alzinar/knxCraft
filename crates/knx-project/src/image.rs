@@ -1,6 +1,6 @@
 //! Works out which bytes the settings of a device take in its memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use base64::Engine;
@@ -53,6 +53,23 @@ pub struct Segment {
     /// Bits that belong to settings, in the layout of `data`. Other bits are
     /// fixed data of the product, or tables that are not calculated here.
     pub settings: Vec<u8>,
+    /// Bits of `settings` that belong to no setting that ETS shows now.
+    pub hidden: Vec<u8>,
+    /// The settings that ETS does not show now.
+    pub hidden_settings: Vec<HiddenSetting>,
+}
+
+/// A setting that has a place in the memory, but that ETS does not show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenSetting {
+    /// ID of the parameter in the device, for example `P-269`.
+    pub id: String,
+    /// In bits from the start of the segment.
+    pub bit_offset: usize,
+    pub bits: usize,
+    /// The product still gives it a value. Otherwise, the memory keeps the fixed
+    /// data of the product.
+    pub is_in_use: bool,
 }
 
 /// Where a setting is stored.
@@ -162,6 +179,35 @@ impl ProjectFile {
         Ok(found.collect())
     }
 
+    /// Names of settings by the IDs from [`HiddenSetting`].
+    pub fn hidden_setting_names(
+        &self,
+        device_id: &str,
+        ids: &[String],
+        language: &str,
+    ) -> Result<HashMap<String, String>, Error> {
+        let mut names = HashMap::new();
+        if ids.is_empty() {
+            return Ok(names);
+        }
+        let application = self.device(device_id, language)?.application_id;
+        let document = self.program_document(&application)?;
+        let program = Program::new(&document.root, &application, language)
+            .ok_or_else(|| Error::NoProductData(application.clone()))?;
+        let element = self.device_element(device_id)?;
+        let visible = program.evaluate(&stored(&element, Some(&program)))?;
+        for_each_place(&program, &visible, &mut |place| {
+            if ids.contains(&place.key) {
+                let text = program.text(place.element, "Text");
+                let name = text.filter(|text| !text.trim().is_empty());
+                let name = name.or_else(|| place.element.attribute("Name"));
+                let name = name.unwrap_or(&place.key).to_owned();
+                names.insert(place.key, name);
+            }
+        });
+        Ok(names)
+    }
+
     pub(crate) fn device_element(&self, device_id: &str) -> Result<Element, Error> {
         let mut copy = self.groups().clone();
         let (root, _) = copy.root_mut();
@@ -224,6 +270,11 @@ fn build(
         None => min_ets.is_some_and(|version| version < 5),
     };
     let mut has_unused = false;
+    // The ID of the parameter is that of the reference without `_R-1`.
+    let shown = visible.parameters.iter();
+    let shown: HashSet<_> = shown
+        .filter_map(|parameter| Some(parameter.id.rsplit_once('_')?.0))
+        .collect();
 
     for_each_place(program, visible, &mut |place| {
         let Some((segment_id, offset)) = place.memory else {
@@ -235,7 +286,18 @@ fn build(
             problems.push(format!("{name}: the memory location is invalid"));
             return;
         };
-        segment.mark(offset, place.bits);
+        mark(&mut segment.settings, offset, place.bits);
+        if shown.contains(place.key.as_str()) {
+            // Until the end, these are the bits that are shown.
+            mark(&mut segment.hidden, offset, place.bits);
+        } else if place.bits > 0 {
+            segment.hidden_settings.push(HiddenSetting {
+                id: place.key.clone(),
+                bit_offset: offset,
+                bits: place.bits,
+                is_in_use: visible.values.contains_key(&place.key),
+            });
+        }
         // Settings that are not in use do not count, not even with their
         // default: the memory keeps the fixed data of the product. ETS does the
         // same, and still writes those bytes.
@@ -271,6 +333,11 @@ fn build(
             _ => {}
         }
     });
+    for segment in &mut segments {
+        for (hidden, setting) in segment.hidden.iter_mut().zip(&segment.settings) {
+            *hidden = setting & !*hidden;
+        }
+    }
     if has_unused && !is_background {
         problems.push("settings that are not in use have to be written differently".to_owned());
     }
@@ -354,6 +421,8 @@ fn segments(root: &Element) -> Result<Vec<Segment>, Error> {
                 .to_owned(),
             kind,
             settings: vec![0; size],
+            hidden: vec![0; size],
+            hidden_settings: Vec::new(),
             data,
         });
     }
@@ -363,12 +432,6 @@ fn segments(root: &Element) -> Result<Vec<Segment>, Error> {
 impl Segment {
     fn covers(&self, offset: usize, bits: usize) -> bool {
         offset + bits <= self.data.len() * 8
-    }
-
-    fn mark(&mut self, offset: usize, bits: usize) {
-        for bit in offset..offset + bits {
-            self.settings[bit / 8] |= 0x80 >> (bit % 8);
-        }
     }
 
     /// Bits are counted from the highest one of each byte. Only the last ones
@@ -386,6 +449,12 @@ impl Segment {
                 self.data[target / 8] &= !mask;
             }
         }
+    }
+}
+
+fn mark(mask: &mut [u8], offset: usize, bits: usize) {
+    for bit in offset..offset + bits {
+        mask[bit / 8] |= 0x80 >> (bit % 8);
     }
 }
 

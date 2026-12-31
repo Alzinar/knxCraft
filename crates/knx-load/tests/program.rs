@@ -7,10 +7,11 @@ mod common;
 use std::thread;
 
 use common::{
-    DEVICE, LOADED_MEMORY, START, archive_with_program, button, project_archive, serve, serve_cut,
+    DEVICE, LOADED_MEMORY, START, archive_with_changes, archive_with_program, button,
+    project_archive, serve, serve_cut,
 };
 use knx_ip::{Direction, Telegram, Tunnel, describe};
-use knx_load::{Change, Error, Job};
+use knx_load::{Block, Change, Error, Job, jobs};
 use knx_project::{Error as ProjectError, GroupAddress, ProjectFile};
 use knx_sim::{LOADED, LOADING, Shared, UNLOADED, lock};
 
@@ -344,6 +345,97 @@ fn unknown_forms_of_objects_are_refused() {
         "</ComObjectRefs></Static><ModuleDefs /><Static>",
         "modules",
     );
+}
+
+/// The jobs from `old` to `new`, as the app and the MCP server make them.
+fn both_jobs(old: &ProjectFile, new: &ProjectFile) -> (Job, Job) {
+    let state = |project: &ProjectFile| {
+        let device = project.device(BUTTON, "en").unwrap();
+        (device, project.device_image(BUTTON).unwrap())
+    };
+    let ((new, new_image), (old, old_image)) = (state(new), state(old));
+    jobs((&new, &new_image), (&old, &old_image)).unwrap()
+}
+
+#[test]
+fn keeps_hidden_settings_of_the_device() {
+    let simulator = button();
+    // The lock value, which is hidden.
+    let hidden = START + 5;
+    lock(&simulator).device.memory[hidden] = 7;
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let mut blue = open();
+    blue.set_parameter(BUTTON, "P-3_R-3", "2", "en").unwrap();
+    let (job, old_job) = both_jobs(&open(), &blue);
+    let before = job.read(&mut tunnel).unwrap();
+    assert_eq!(old_job.unexpected(&before), []);
+    let kept = job.kept(&before);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].address, hidden as u16);
+    assert_eq!((kept[0].device, kept[0].project), (7, 5));
+    assert_eq!(kept[0].settings, ["P-5"]);
+    assert_eq!(job.changes(&before).len(), 1);
+
+    // The device changes it again before it is programmed.
+    lock(&simulator).device.memory[hidden] = 6;
+    let after = job.program(&mut tunnel, &before, &mut false).unwrap();
+    assert_eq!(job.changes(&after), []);
+    let mut expected = LOADED_MEMORY;
+    expected[3] = 0x29;
+    expected[5] = 6;
+    assert_eq!(lock(&simulator).device.memory[START..START + 16], expected);
+
+    // As soon as it is visible, the project decides, also when it gets hidden.
+    let mut shown = open();
+    shown.set_parameter(BUTTON, "P-4_R-4", "1", "en").unwrap();
+    let (job, old_job) = both_jobs(&open(), &shown);
+    let before = job.read(&mut tunnel).unwrap();
+    assert!(job.kept(&before).is_empty());
+    let unexpected = old_job.unexpected(&before);
+    assert!(unexpected.iter().all(|c| c.address != hidden as u16));
+    let written = |job: &Job| {
+        let changes = job.changes(&before);
+        let change = changes.iter().find(|c| c.address == hidden as u16);
+        change.map(|change| change.after)
+    };
+    assert_eq!(written(&job), Some(77));
+    let (job, old_job) = both_jobs(&shown, &open());
+    assert_eq!(written(&job), Some(5));
+    let unexpected = old_job.unexpected(&before);
+    assert!(unexpected.iter().any(|c| c.address == hidden as u16));
+}
+
+#[test]
+fn keeps_settings_that_are_never_shown_unless_they_are_calculated_anew() {
+    // The colour is in use, but not shown. It shares a byte with the brightness.
+    let id = r#"_P-3_R-3" RefId"#;
+    let never_shown = (id, r#"_P-3_R-3" Access="None" RefId"#);
+    let project =
+        |changes: &[(&str, &str)]| ProjectFile::from_bytes(archive_with_changes(changes)).unwrap();
+    let old = project(&[never_shown]);
+    let mut memory = LOADED_MEMORY.to_vec();
+    memory[3] = 0x19;
+    let memory = [Block {
+        address: START as u16,
+        data: memory,
+    }];
+
+    let mut darker = project(&[never_shown]);
+    darker.set_parameter(BUTTON, "P-2_R-2", "8", "en").unwrap();
+    let (mut job, old_job) = both_jobs(&old, &darker);
+    assert_eq!(old_job.unexpected(&memory), []);
+    assert_eq!(job.result(&memory)[0].data[3], 0x18);
+    let kept = &job.kept(&memory)[0];
+    assert_eq!((kept.device, kept.project), (0x19, 0x09));
+    job.keep_only_unused();
+    assert_eq!(job.result(&memory)[0].data[3], 0x08);
+    assert_eq!(job.kept(&memory), []);
+
+    // All bits of a new value are written, also those that were the same before.
+    let colour = r#"PT-Colour" Value="0""#;
+    let blue = project(&[never_shown, (colour, r#"PT-Colour" Value="2""#)]);
+    let (job, _) = both_jobs(&old, &blue);
+    assert_eq!(job.result(&memory)[0].data[3], 0x29);
 }
 
 #[test]

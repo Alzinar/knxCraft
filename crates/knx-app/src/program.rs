@@ -16,7 +16,7 @@ use knx_ip::{
     Error as BusError, Interface, Tunnel, assign_address, check_new_device, format_address,
     in_programming_mode, is_used, parse_address,
 };
-use knx_load::{Block, Error as LoadError, FullDownload, Job, Step, jobs};
+use knx_load::{Block, Error as LoadError, FullDownload, Job, Kept, Step, jobs};
 use knx_project::{
     Device, DeviceImage, Error, GroupAddressStyle, GroupObject, Loaded, ProjectFile,
     SettingInMemory,
@@ -109,6 +109,15 @@ pub struct Difference {
     after: Option<String>,
 }
 
+/// A hidden setting that the device has with another value and that stays so.
+#[derive(Clone)]
+pub struct KeptSetting {
+    name: String,
+    address: u16,
+    device: u8,
+    project: u8,
+}
+
 /// What programming one device will do.
 #[derive(Clone)]
 pub struct Plan {
@@ -126,6 +135,7 @@ pub struct Plan {
     foreign: Vec<Difference>,
     /// Something else is not as the project expects it.
     has_other_foreign: bool,
+    kept: Vec<KeptSetting>,
     writes_links: bool,
     /// The project tells what the device has now.
     is_known: bool,
@@ -184,7 +194,7 @@ impl Plan {
 pub enum Check {
     Ready(Box<Plan>),
     /// The device has everything already.
-    UpToDate(State),
+    UpToDate(State, Vec<KeptSetting>),
 }
 
 pub struct Checked {
@@ -225,11 +235,12 @@ pub enum Button {
     Pressed,
 }
 
-/// Reads the devices. Nothing in them can change.
+/// Reads the devices. Nothing in them can change. `files` are the project now and
+/// as it was opened.
 pub fn check(
     items: Vec<Item>,
-    file: &ProjectFile,
-    original: &ProjectFile,
+    files: (&ProjectFile, &ProjectFile),
+    language: &str,
     interface: &Interface,
     is_cancelled: &AtomicBool,
     send: &dyn Fn(Event),
@@ -246,7 +257,7 @@ pub fn check(
         send(Event::Checking(index));
         let result = match item.interrupted.take() {
             Some(plan) => Ok(Check::Ready(plan)),
-            None => check_device(&item, file, original, interface, &mut tunnel),
+            None => check_device(&item, files, language, interface, &mut tunnel),
         };
         send(Event::Read(index, result.is_ok()));
         found.push(Checked {
@@ -262,8 +273,8 @@ pub fn check(
 
 fn check_device(
     item: &Item,
-    file: &ProjectFile,
-    original: &ProjectFile,
+    (file, original): (&ProjectFile, &ProjectFile),
+    language: &str,
     interface: &Interface,
     tunnel: &mut Option<Tunnel>,
 ) -> Result<Check, Problem> {
@@ -288,7 +299,7 @@ fn check_device(
         }),
         None => None,
     };
-    let (job, old_job) = match &old {
+    let (mut job, old_job) = match &old {
         Some(old) => {
             let (job, old_job) = jobs((device, &image), (&old.device, &old.image))?;
             (job, Some(old_job))
@@ -307,18 +318,22 @@ fn check_device(
         }
     };
     let before = job.read(connected(tunnel, interface)?)?;
+    let unexpected = old_job.map_or(Vec::new(), |old_job| old_job.unexpected(&before));
+    if !unexpected.is_empty() {
+        job.keep_only_unused();
+    }
+    let kept = kept_settings(file, &device.id, &job.kept(&before), language)?;
     let known = old.as_ref().map_or(old_device, |old| &old.device);
     let state = State {
         device: Arc::clone(device),
         image: Arc::new(image),
     };
     if job.changes(&before).is_empty() {
-        return Ok(Check::UpToDate(state));
+        return Ok(Check::UpToDate(state, kept));
     }
     // What the device really has counts, not what the project says about it.
     let stored = file.settings_in_memory(device, &|address| byte_at(&before, address))?;
     let (settings, foreign) = changed_settings(device, known, &stored);
-    let unexpected = old_job.map_or(Vec::new(), |old_job| old_job.unexpected(&before));
     let listed = |address: u16| {
         let mut listed = stored.iter().filter(|setting| !setting.is_same);
         listed.any(|setting| setting.addresses.contains(&address.into()))
@@ -331,6 +346,7 @@ fn check_device(
         settings,
         foreign,
         has_other_foreign,
+        kept,
         objects: changed_objects(device, known, style),
         writes_links: job.writes_links(),
         is_known: old.is_some(),
@@ -370,6 +386,7 @@ fn check_new(
         settings: Vec::new(),
         foreign: Vec::new(),
         has_other_foreign: false,
+        kept: Vec::new(),
         objects: changed_objects(device, &empty, style),
         writes_links: false,
         is_known: true,
@@ -387,6 +404,32 @@ fn check_new(
         },
         started: false,
     })))
+}
+
+fn kept_settings(
+    file: &ProjectFile,
+    device_id: &str,
+    kept: &[Kept],
+    language: &str,
+) -> Result<Vec<KeptSetting>, Error> {
+    let ids: Vec<_> = kept.iter().flat_map(|k| k.settings.clone()).collect();
+    let names = file.hidden_setting_names(device_id, &ids, language)?;
+    let settings = kept.iter().map(|kept| {
+        // Settings that share a place often have the same name.
+        let mut found: Vec<&str> = Vec::new();
+        for name in kept.settings.iter().filter_map(|id| names.get(id)) {
+            if !found.contains(&name.as_str()) {
+                found.push(name);
+            }
+        }
+        KeptSetting {
+            name: found.join(" / "),
+            address: kept.address,
+            device: kept.device,
+            project: kept.project,
+        }
+    });
+    Ok(settings.collect())
 }
 
 fn byte_at(memory: &[Block], address: u32) -> Option<u8> {
@@ -774,8 +817,9 @@ impl ProgramForm {
                 ui.strong(&checked.label);
                 match &checked.result {
                     Ok(Check::Ready(plan)) => show_plan(ui, t, plan),
-                    Ok(Check::UpToDate(_)) => {
+                    Ok(Check::UpToDate(_, kept)) => {
                         ui.label(t.up_to_date);
+                        show_kept(ui, t, kept);
                     }
                     Err(problem) => {
                         let color = ui.visuals().error_fg_color;
@@ -836,6 +880,23 @@ fn show_plan(ui: &mut Ui, t: &Texts, plan: &Plan) {
         if plan.has_other_foreign {
             ui.label(t.other_foreign);
         }
+    }
+    show_kept(ui, t, &plan.kept);
+}
+
+fn show_kept(ui: &mut Ui, t: &Texts, kept: &[KeptSetting]) {
+    if kept.is_empty() {
+        return;
+    }
+    ui.add_space(8.0);
+    ui.strong(t.kept);
+    ui.label(t.kept_note);
+    for setting in kept {
+        ui.label(t.kept_setting(
+            &format!("{} (0x{:04X})", setting.name, setting.address),
+            &format!("{:02X}", setting.device),
+            &format!("{:02X}", setting.project),
+        ));
     }
 }
 

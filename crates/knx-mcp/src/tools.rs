@@ -12,7 +12,7 @@ use knx_ip::{
     Direction, FoundInterface, Identity, Interface, PORT, SecureUser, Tunnel, describe, search,
     search_at,
 };
-use knx_load::{Block, Change, Job, differences, jobs};
+use knx_load::{Block, Change, Job, Kept, differences, jobs};
 use knx_project::{
     Device, DeviceImage, Error as ProjectError, GroupAddressStyle, GroupObject, Parameter,
     ProjectFile,
@@ -179,6 +179,7 @@ pub fn list() -> Value {
             "plan_programming",
             "Connects to a device, checks that it is the one of the project, reads the memory \
              with its settings and shows which bytes programming would change. Only reads. \
+             Hidden settings that differ in the device are listed and stay as they are. \
              Returns a plan for program_device.",
             [true, false],
             json!({
@@ -539,7 +540,8 @@ impl Server {
         let before = job.read(&mut tunnel).map_err(text)?;
         let unexpected = old_job.unexpected(&before);
         let changes = job.changes(&before);
-        let answer = json!({
+        let hidden = hidden_differences(&project.file, &device.id, &job.kept(&before), language)?;
+        let mut answer = json!({
             "device": format!("{} {}", device.address, device.name),
             "settings": settings,
             "group_objects": changed_objects(project.file.groups().style(), &device, &old_device),
@@ -547,6 +549,13 @@ impl Server {
             "bytes_written": job.writes().iter().map(|b| b.data.len()).sum::<usize>(),
             "memory_before": hex_blocks(&before),
         });
+        if !hidden.is_empty() {
+            answer["hidden_settings_kept"] = json!({
+                "note": "The device has other values than the project for these settings, which \
+                    ETS does not show. Programming leaves them as they are. Tell the user.",
+                "bytes": hidden,
+            });
+        }
         if !unexpected.is_empty() {
             let answer = json!({
                 "problem": "The device does not have the settings or links of the project file as it \
@@ -560,10 +569,10 @@ impl Server {
             });
             return Err(format!("{answer:#}"));
         }
-        let mut answer = answer;
         if changes.is_empty() {
-            answer["note"] =
-                json!("The device has all settings and links already. There is nothing to do.");
+            answer["note"] = json!(
+                "The device has all visible settings and links already. There is nothing to do."
+            );
             return Ok(answer);
         }
         answer["note"] = json!(
@@ -766,6 +775,30 @@ pub(crate) fn group_object(object: &GroupObject, style: GroupAddressStyle) -> Va
             .map(|link| format!("{} {}", link.address.format(style), link.name))
             .collect::<Vec<_>>(),
     })
+}
+
+/// Hidden settings that the device has with another value.
+fn hidden_differences(
+    project: &ProjectFile,
+    device_id: &str,
+    kept: &[Kept],
+    language: &str,
+) -> Result<Vec<Value>, String> {
+    let ids: Vec<_> = kept.iter().flat_map(|k| k.settings.clone()).collect();
+    let names = project
+        .hidden_setting_names(device_id, &ids, language)
+        .map_err(text)?;
+    let entries = kept.iter().map(|kept| {
+        let settings = kept.settings.iter();
+        let settings = settings.map(|id| json!({ "id": id, "name": names.get(id) }));
+        json!({
+            "address": format!("0x{:04X}", kept.address),
+            "device": format!("{:02X}", kept.device),
+            "project": format!("{:02X}", kept.project),
+            "settings": settings.collect::<Vec<_>>(),
+        })
+    });
+    Ok(entries.collect())
 }
 
 /// The settings that differ, with their places in the memory of the device.

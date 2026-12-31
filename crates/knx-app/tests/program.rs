@@ -173,6 +173,42 @@ fn shows_what_else_is_different_in_the_device() {
 }
 
 #[test]
+fn keeps_hidden_settings_of_the_device() {
+    let file = File::with("hidden", &project_archive());
+    let simulator = button();
+    lock(&simulator).device.memory[START + 5] = 7;
+    let mut app = changed(&file);
+    let interface = serve(&simulator);
+    check(&mut app, BUTTON, "Program…", interface);
+    let kept = "Lock value (0x5009): 07 in the device, 05 in the project";
+    assert_eq!(count(&app, kept), 1, "{}", labels(&app));
+    assert_eq!(count(&app, "Also different in the device"), 0);
+    click(&mut app, "Program 1 device");
+    wait_for_the_end(&mut app);
+    close_result(&mut app, FINISHED);
+    let mut expected = LOADED_MEMORY;
+    expected[1] = 30;
+    expected[5] = 7;
+    assert_eq!(memory(&simulator), expected);
+}
+
+#[test]
+fn needs_no_programming_only_for_hidden_settings() {
+    let file = File::with("hidden-only", &project_archive());
+    let simulator = button();
+    // The visible setting is as in the project already.
+    lock(&simulator).device.memory[START + 1] = 30;
+    lock(&simulator).device.memory[START + 5] = 7;
+    let mut app = changed(&file);
+    check(&mut app, BUTTON, "Program…", serve(&simulator));
+    let kept = "Lock value (0x5009): 07 in the device, 05 in the project";
+    assert_eq!(count(&app, kept), 1, "{}", labels(&app));
+    click(&mut app, "OK");
+    assert_eq!(marks(&app, CHANGED), 0);
+    assert_eq!(lock(&simulator).device.restarts, 0);
+}
+
+#[test]
 fn writes_nothing_if_the_device_changes_after_the_check() {
     let file = File::with("late", &project_archive());
     let simulator = button();
