@@ -1,6 +1,6 @@
 //! A device on the simulated bus, seen from its transport and application layer.
 //!
-//! It behaves like the system types 0x0701 and 0x0705 in the parts that are
+//! It behaves like the system types 0x0021, 0x0701 and 0x0705 in the parts that are
 //! needed for programming. What it does was derived from the KNX master data
 //! and from recordings of ETS, not from a real device.
 //!
@@ -19,6 +19,8 @@ pub const LOAD_ERROR: u8 = 3;
 
 const SYSTEM_B: u16 = 0x07B0;
 const INTERFACE: u16 = 0x0012;
+/// System type that is loaded through its memory.
+const MEMORY_CONTROL: u16 = 0x0701;
 /// Return codes of the extended memory services.
 const SUCCESS: u8 = 0;
 const ACCESS_DENIED: u8 = 0xFC;
@@ -208,6 +210,16 @@ impl SimulatedDevice {
                     Some(data) => Some((0x240 | count as u16, [body, data].concat())),
                     None => Some((0x240, body.to_vec())),
                 }
+            }
+            // Here 0x0701 takes what others get as the property for the load state.
+            // The object is in the upper half of the first byte, the event in the
+            // lower half. The third byte is not used.
+            (0x280..=0x2BF, [0x01, 0x04, control, kind, _, rest @ ..])
+                if self.mask_version == MEMORY_CONTROL =>
+            {
+                let event = [&[control & 0x0F, *kind], rest].concat();
+                self.write_property(control >> 4, PID_LOAD_STATE, &event);
+                None
             }
             (0x280..=0x2BF, [high, low, data @ ..]) if data.len() == count => {
                 let start = usize::from(u16::from_be_bytes([*high, *low]));

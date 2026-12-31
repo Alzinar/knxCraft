@@ -12,7 +12,7 @@ use knx_ip::{Access, Device, Tunnel, USER_BLOCK, parse_address};
 use knx_project::{DeviceImage, HiddenSetting, Segment, SegmentKind};
 
 use crate::{
-    ADDRESSES, ASSOCIATIONS, Area, Block, Error, Job, LOAD_COMPLETED, LOAD_CONTROL, LOADED,
+    ADDRESSES, ASSOCIATIONS, Area, Block, Error, Family, Job, LOAD_COMPLETED, LOAD_CONTROL, LOADED,
     LOADING, PID_LOAD_CONTROL, PID_MANUFACTURER, PID_PROGRAM_VERSION, START_LOADING, Step, UNLOAD,
     UNLOADED, begin, hardware_checks, load_control, load_event, parse_hex, same, set_verify_mode,
     without_padding,
@@ -105,7 +105,11 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
     let manufacturers = [Some(image.manufacturer), image.original_manufacturer];
     Ok(Job {
         address,
+        // Not used here.
+        family: Family::System705,
         manufacturer: image.manufacturer,
+        original_manufacturer: image.original_manufacturer,
+        is_prepared: false,
         application: [m1, m2, n1, n2, image.application_version],
         pei_type: image.pei_type,
         checks,

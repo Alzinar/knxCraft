@@ -8,14 +8,16 @@ use knx_ip::{Access, Device, Tunnel};
 use knx_project::{DeviceImage, Form, Segment, SegmentKind};
 
 use crate::{
-    ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Job, LOAD_COMPLETED,
-    LOAD_STATES, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, Step, UNLOAD, UNLOADED,
-    address_table, association_table, interface, load_control, load_event, number, reserve,
-    set_verify_mode, system_b, task, task_control_1,
+    ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Family, Job,
+    LOAD_COMPLETED, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, Step, UNLOAD, UNLOADED,
+    address_table, association_table, family, interface, number, reserve, shared_tables, system_b,
+    task, task_control_1, task_control_2, task_pointers,
 };
 
 /// Kind of memory that keeps its content without power.
 const PERMANENT: u16 = 3;
+/// The machine for a second application, which these devices do not have.
+const OTHER_PROGRAM: u8 = 5;
 
 /// The complete content of one device.
 #[derive(Debug, Clone)]
@@ -62,24 +64,42 @@ impl FullDownload {
         let Form::Fixed {
             addresses_size,
             associations_size,
+            associations_pointer,
             ..
         } = tables.form
         else {
             return Err(unsupported("loading a new device of this system type"));
         };
+        let shared = shared_tables(&tables);
         let mut steps = Vec::new();
-        for (name, attributes) in &image.load_steps {
+        let mut is_complete = false;
+        for step in &image.load_steps {
+            let (name, attributes) = step;
             let invalid = || unsupported(&format!("the load step {name}"));
             if matches!(
                 name.as_str(),
                 "LdCtrlConnect" | "LdCtrlCompareProp" | "LdCtrlRestart" | "LdCtrlDisconnect"
-            ) {
+            ) || family::is_preparation(step)
+            {
                 continue;
             }
             let machine = number(attributes, "LsmIdx").and_then(|n| u8::try_from(n).ok());
+            // ETS ignores what comes for another machine after the application.
+            if is_complete && job.family != Family::System705 && machine == Some(OTHER_PROGRAM) {
+                continue;
+            }
             let machine = machine
                 .filter(|n| (ADDRESSES..=APPLICATION).contains(n))
                 .ok_or_else(invalid)?;
+            // Value to reserve the memory of a table, and the one of its task.
+            let shared = match (shared, machine) {
+                (Some([place, _]), ADDRESSES) | (Some([_, place]), ASSOCIATIONS) => {
+                    let controls = job.shared_controls(image, machine, place);
+                    let (_, reserve, task) = controls.ok_or_else(invalid)?;
+                    Some((reserve, task))
+                }
+                _ => None,
+            };
             let event = |event, expected| Action::Event {
                 machine,
                 event,
@@ -88,7 +108,21 @@ impl FullDownload {
             match name.as_str() {
                 "LdCtrlUnload" => steps.push(event(UNLOAD, UNLOADED)),
                 "LdCtrlLoad" => steps.push(event(START_LOADING, LOADING)),
-                "LdCtrlLoadCompleted" => steps.push(event(LOAD_COMPLETED, LOADED)),
+                "LdCtrlLoadCompleted" => {
+                    is_complete |= machine == APPLICATION;
+                    steps.push(event(LOAD_COMPLETED, LOADED));
+                }
+                "LdCtrlTaskSegment" if let Some((_, value)) = shared => {
+                    steps.push(Action::Control { machine, value });
+                }
+                "LdCtrlTaskPtr" if job.family == Family::Bcu2 => {
+                    let value = task_pointers(attributes).ok_or_else(invalid)?;
+                    steps.push(Action::Control { machine, value });
+                }
+                "LdCtrlTaskCtrl2" if job.family == Family::Bcu2 => {
+                    let value = task_control_2(attributes).ok_or_else(invalid)?;
+                    steps.push(Action::Control { machine, value });
+                }
                 "LdCtrlTaskSegment" => {
                     let value =
                         task(attributes, job.pei_type, job.application).ok_or_else(invalid)?;
@@ -97,6 +131,20 @@ impl FullDownload {
                 "LdCtrlTaskCtrl1" => {
                     let value = task_control_1(attributes).ok_or_else(invalid)?;
                     steps.push(Action::Control { machine, value });
+                }
+                "LdCtrlAbsSegment" if let Some((value, _)) = shared => {
+                    steps.push(Action::Control { machine, value });
+                    let (address, data) = match machine {
+                        ADDRESSES => (tables.addresses_at, address_table(&tables)),
+                        _ => (tables.associations_at, association_table(&tables)),
+                    };
+                    let mut is_written = vec![true; data.len()];
+                    if machine == ADDRESSES {
+                        // The address of the device itself.
+                        is_written[1..3].fill(false);
+                    }
+                    let block = Block { address, data };
+                    steps.push(Action::Memory(Area::new(machine, block, is_written)));
                 }
                 "LdCtrlAbsSegment" => {
                     let value = reserve(attributes).ok_or_else(invalid)?;
@@ -127,9 +175,11 @@ impl FullDownload {
                     if data.len() > size.into() {
                         return Err(invalid());
                     }
-                    if start == tables.objects_at {
+                    let end = start + u32::from(size);
+                    if (start..end).contains(&tables.objects_at) {
                         // Here ETS keeps the number of objects of the product.
-                        let target = data.get_mut(1..tables.objects.len());
+                        let offset = (tables.objects_at - start) as usize;
+                        let target = data.get_mut(offset + 1..offset + tables.objects.len());
                         let target = target.filter(|_| machine == APPLICATION);
                         target
                             .ok_or_else(invalid)?
@@ -140,6 +190,17 @@ impl FullDownload {
                         // Without data of the product, only the settings count.
                         let masks = segment.defined.iter().zip(&segment.settings);
                         is_written = masks.map(|(a, b)| a | b != 0).collect();
+                    }
+                    if let Some(place) = associations_pointer
+                        && machine == APPLICATION
+                    {
+                        let head = job.program_head(place, tables.associations_at as u8);
+                        for (address, byte) in head {
+                            if (start..end).contains(&address) {
+                                data[(address - start) as usize] = byte;
+                                is_written[(address - start) as usize] = true;
+                            }
+                        }
                     }
                     if machine == ADDRESSES {
                         // The address of the device itself.
@@ -169,11 +230,13 @@ impl FullDownload {
         }
         // Each table and the settings have to be there.
         let is_loaded = |start: u32| {
-            let mut areas = steps.iter().filter_map(|step| match step {
-                Action::Memory(area) => Some(area.block.address),
-                _ => None,
-            });
-            areas.any(|address| address == start)
+            steps.iter().any(|step| match step {
+                Action::Memory(Area { block, .. }) => {
+                    let end = block.address + block.data.len() as u32;
+                    (block.address..end).contains(&start)
+                }
+                _ => false,
+            })
         };
         let tables = [
             tables.addresses_at,
@@ -210,7 +273,7 @@ impl FullDownload {
                 Some(system_b) => system_b.application_state(&self.job, &mut device)?,
                 None => {
                     self.job.identify_hardware(&mut device)?;
-                    device.read_memory(LOAD_STATES[0], 1)?[0]
+                    self.job.family.state(&mut device, APPLICATION)?
                 }
             }
         };
@@ -284,6 +347,10 @@ impl FullDownload {
         let mut device = Device::connect(tunnel, self.job.address, Access::ReadWrite)?;
         self.job.identify_hardware(&mut device)?;
         *started = true;
+        let family = self.job.family;
+        if self.job.is_prepared {
+            family.prepare(&mut device)?;
+        }
         let mut is_verifying = false;
         for step in &self.steps {
             match step {
@@ -291,17 +358,17 @@ impl FullDownload {
                     machine,
                     event,
                     expected,
-                } => load_event(&mut device, *machine, *event, *expected)?,
+                } => family.event(&mut device, *machine, *event, *expected)?,
                 Action::Control { machine, value } => {
-                    load_control(&mut device, *machine, value, LOADING)?;
+                    family.control(&mut device, *machine, value, LOADING)?;
                 }
                 Action::Memory(area) => {
                     if !is_verifying {
-                        set_verify_mode(&mut device)?;
+                        family.start_verifying(&mut device)?;
                         is_verifying = true;
                     }
                     for block in area.writes() {
-                        device.write_long_memory_verified(block.address, &block.data)?;
+                        family.write(&mut device, &block)?;
                         done += block.data.len();
                         report(Step::Writing { done, total });
                     }

@@ -13,6 +13,9 @@
 //! compared as one. For settings at addresses above 0xFFFF, bytes that the device
 //! has already are left out: ETS repeats some of them.
 //!
+//! For system type 0x0701, all bytes that the device has already are left out: ETS
+//! reads the memory first and writes only what differs.
+//!
 //! An interface of system type 0x0012 has the first state from the start, and
 //! only the later downloads are compared.
 
@@ -78,7 +81,16 @@ fn main() -> Result<()> {
     thread::spawn(move || knx_sim::serve_udp(&simulator, &socket));
     let mut tunnel = Tunnel::connect(interface)?;
     let mut is_same = true;
-    let (mut our_memory, mut their_memory) = (Memory::default(), Memory::default());
+    let memory = || {
+        let has_only_changes = mask_version == 0x0701;
+        Memory {
+            has_only_changes,
+            // The simulated device starts like this.
+            fill: has_only_changes.then_some(0),
+            ..Memory::default()
+        }
+    };
+    let (mut our_memory, mut their_memory) = (memory(), memory());
     for (index, ((device, image), lines)) in steps.iter().enumerate() {
         if index == 0 && is_interface {
             continue;
@@ -144,6 +156,8 @@ fn sent(recording: &[Telegram]) -> impl Iterator<Item = String> {
 /// The settings that a simulated device has after all writes so far.
 #[derive(Default)]
 struct Memory {
+    /// ETS leaves out what the device has already.
+    has_only_changes: bool,
     fill: Option<u8>,
     bytes: HashMap<usize, u8>,
 }
@@ -152,7 +166,12 @@ impl Memory {
     /// Whether this changes the device, as far as it is known.
     fn write(&mut self, address: usize, byte: u8) -> bool {
         let before = self.bytes.insert(address, byte).or(self.fill);
-        address <= 0xFFFF || before != Some(byte)
+        // The start of the load control of 0x0701 is an action.
+        let counts_always = match self.has_only_changes {
+            true => (0x0104..0x010F).contains(&address),
+            false => address <= 0xFFFF,
+        };
+        counts_always || before != Some(byte)
     }
 }
 

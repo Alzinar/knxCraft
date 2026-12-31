@@ -352,6 +352,7 @@ fn build(
         // that others have published show the same treatment.
         (None, Some(version)) if version < 5 => Unused::KeepsProductData,
         (None, Some(_)) => Unused::GetsDefault,
+        (None, None) if root.attribute("PreEts4Style") == Some("true") => Unused::KeepsProductData,
         _ => Unused::Unknown,
     };
     let mut has_unused = false;

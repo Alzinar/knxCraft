@@ -6,9 +6,10 @@
 //! what will change, ask, and be sure that nothing else changes.
 //!
 //! The order of the telegrams was taken from recordings of ETS 6.4.1 with
-//! devices of the system types 0x0705 and 0x07B0 (System B), and with an
-//! interface of the system type 0x0012. Other system types are refused.
+//! devices of the system types 0x0021, 0x0701, 0x0705 and 0x07B0 (System B), and
+//! with an interface of the system type 0x0012. Other system types are refused.
 
+mod family;
 mod full;
 mod interface;
 mod system_b;
@@ -20,15 +21,13 @@ use std::time::{Duration, Instant};
 use knx_ip::{Access, Device, Tunnel, parse_address};
 use knx_project::{Device as ProjectDevice, DeviceImage, Form, HiddenSetting, SegmentKind, Tables};
 
+use family::Family;
 pub use full::FullDownload;
 use interface::Interface;
 use system_b::SystemB;
 
-const SYSTEM_TYPE: u16 = 0x0705;
 /// Key of devices that are not protected.
 const DEFAULT_KEY: u32 = 0xFFFF_FFFF;
-/// Load states of the application and of the second application.
-const LOAD_STATES: [u16; 2] = [0xB6EC, 0xB6ED];
 /// Load state machines, which are also the object indexes.
 const ADDRESSES: u8 = 1;
 const ASSOCIATIONS: u8 = 2;
@@ -50,12 +49,15 @@ const LOAD_CONTROL: u8 = 3;
 const UNLOAD: u8 = 4;
 /// Kinds of `LOAD_CONTROL`.
 const TASK_SEGMENT: u8 = 2;
+const TASK_POINTERS: u8 = 3;
 const TASK_CONTROL_1: u8 = 4;
+const TASK_CONTROL_2: u8 = 5;
 const UNLOADED: u8 = 0;
 const LOADED: u8 = 1;
 const LOADING: u8 = 2;
 
 const BLOCK: usize = 12;
+const SECOND_APPLICATION: u8 = 4;
 const ATTEMPTS: usize = 3;
 const RESTART_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -230,7 +232,12 @@ struct Links {
 #[derive(Debug, Clone)]
 pub struct Job {
     address: u16,
+    family: Family,
     manufacturer: u16,
+    /// The one that has developed the application, if the product names it.
+    original_manufacturer: Option<u16>,
+    /// Whether the product wants what [`Family::prepare`] does.
+    is_prepared: bool,
     /// Manufacturer, number and version of the application.
     application: [u8; 5],
     pei_type: u8,
@@ -366,9 +373,9 @@ impl Job {
         if image.mask_version == interface::SYSTEM_TYPE {
             return interface::for_settings(image, other);
         }
-        if image.mask_version != SYSTEM_TYPE {
+        let Some(family) = Family::of(image.mask_version) else {
             return unsupported(format!("system type 0x{:04X}", image.mask_version));
-        }
+        };
         if image.load_procedure_style != "ProductProcedure" {
             return unsupported(format!("load procedure {}", image.load_procedure_style));
         }
@@ -445,9 +452,17 @@ impl Job {
 
         let [m1, m2] = image.manufacturer.to_be_bytes();
         let [n1, n2] = image.application_number.to_be_bytes();
+        if family != Family::System705
+            && let Some((name, _)) = image.load_steps.iter().find(|step| !family.knows(step))
+        {
+            return unsupported(format!("the load step {name}"));
+        }
         Ok(Self {
             address,
+            family,
             manufacturer: image.manufacturer,
+            original_manufacturer: image.original_manufacturer,
+            is_prepared: image.load_steps.iter().any(family::is_preparation),
             application: [m1, m2, n1, n2, image.application_version],
             pei_type: image.pei_type,
             checks,
@@ -501,7 +516,7 @@ impl Job {
                 APPLICATION,
                 own.objects_at,
                 own.objects.clone(),
-                other.objects,
+                other.objects.clone(),
             ),
         ];
         if job.system_b.is_some() {
@@ -522,33 +537,69 @@ impl Job {
             return Ok(job);
         }
         // Partial downloads were only recorded with products that load like this.
-        let known = |(name, _): &(String, _)| {
-            matches!(
-                name.as_str(),
-                "LdCtrlConnect"
-                    | "LdCtrlCompareProp"
-                    | "LdCtrlUnload"
-                    | "LdCtrlLoad"
-                    | "LdCtrlAbsSegment"
-                    | "LdCtrlTaskSegment"
-                    | "LdCtrlTaskCtrl1"
-                    | "LdCtrlLoadCompleted"
-                    | "LdCtrlRestart"
-                    | "LdCtrlDisconnect"
-            )
-        };
-        if let Some((name, _)) = image.load_steps.iter().find(|step| !known(step)) {
+        if let Some((name, _)) = image.load_steps.iter().find(|step| !job.family.knows(step)) {
             return Err(unsupported(&format!("links with the load step {name}")));
         }
-        let control = |machine: u8, table: u32, length: usize| {
-            job.controls(image, machine, table, length)
-                .ok_or_else(|| unsupported("the memory for the links"))
-        };
         areas[0].is_written[1..3].fill(false);
-        let controls = vec![
-            control(ADDRESSES, own.addresses_at, areas[0].block.data.len())?,
-            control(ASSOCIATIONS, own.associations_at, areas[1].block.data.len())?,
-        ];
+        let controls = if let Some([addresses, associations]) = shared_tables(&own) {
+            // The second table moves, so both parts of the memory can overlap. They
+            // have to be the same in the job for the other state.
+            let places = [own.associations_at, other.associations_at];
+            let ends = [&own, &other]
+                .map(|tables| tables.associations_at + association_table(tables).len() as u32);
+            let part = |machine, start: u32, end: u32, address: u32, table: Vec<u8>| {
+                let offset = (address - start) as usize;
+                let mut data = vec![0; (end - start) as usize];
+                let mut is_written = vec![false; data.len()];
+                is_written[offset..offset + table.len()].fill(true);
+                data[offset..offset + table.len()].copy_from_slice(&table);
+                let block = Block {
+                    address: start,
+                    data,
+                };
+                Area::new(machine, block, is_written)
+            };
+            let start = own.addresses_at;
+            let end = places[0].max(places[1]);
+            areas[0] = part(ADDRESSES, start, end, start, address_table(&own));
+            areas[0].is_written[1..3].fill(false);
+            areas[1] = part(
+                ASSOCIATIONS,
+                places[0].min(places[1]),
+                ends[0].max(ends[1]),
+                own.associations_at,
+                association_table(&own),
+            );
+            if let Form::Fixed {
+                associations_pointer: Some(place),
+                ..
+            } = own.form
+            {
+                let low = own.associations_at as u8;
+                areas.push(area(APPLICATION, place, vec![low], Vec::new()));
+            }
+            vec![
+                job.shared_controls(image, ADDRESSES, addresses),
+                job.shared_controls(image, ASSOCIATIONS, associations),
+            ]
+        } else {
+            vec![
+                job.controls(
+                    image,
+                    ADDRESSES,
+                    own.addresses_at,
+                    areas[0].block.data.len(),
+                ),
+                job.controls(
+                    image,
+                    ASSOCIATIONS,
+                    own.associations_at,
+                    areas[1].block.data.len(),
+                ),
+            ]
+        };
+        let controls: Option<_> = controls.into_iter().collect();
+        let controls = controls.ok_or_else(|| unsupported("the memory for the links"))?;
         if with_settings {
             areas.append(&mut job.areas);
         }
@@ -558,6 +609,41 @@ impl Job {
             controls,
         });
         Ok(job)
+    }
+
+    /// The same for a table that is not at the place of the product: address and
+    /// size.
+    fn shared_controls(
+        &self,
+        image: &DeviceImage,
+        machine: u8,
+        (start, size): (u16, u16),
+    ) -> Option<(u8, [u8; 10], [u8; 10])> {
+        let place = |name: &str| {
+            let is_own = |(step, attributes): &&(String, Vec<_>)| {
+                step == name && number(attributes, "LsmIdx") == Some(machine.into())
+            };
+            let step = image.load_steps.iter().find(is_own)?;
+            number(&step.1, "Address").map(u32::from)
+        };
+        let place = place("LdCtrlAbsSegment").filter(|at| place("LdCtrlTaskSegment") == Some(*at));
+        let (machine, mut reserve, mut name) = self.controls(image, machine, place?, 0)?;
+        reserve[2..4].copy_from_slice(&start.to_be_bytes());
+        reserve[4..6].copy_from_slice(&size.to_be_bytes());
+        name[2..4].copy_from_slice(&start.to_be_bytes());
+        Some((machine, reserve, name))
+    }
+
+    /// What the head of a program for a bus coupling unit 2 has besides the data
+    /// of the product: the application, the type of the hardware on it, and the
+    /// place of the second table.
+    fn program_head(&self, place: u32, associations: u8) -> Vec<(u32, u8)> {
+        let application = (family::PROGRAM..).zip(self.application);
+        let others = [
+            (family::PROGRAM_PEI_TYPE, self.pei_type),
+            (place, associations),
+        ];
+        application.chain(others).collect()
     }
 
     /// What the product says about the memory of a table.
@@ -660,13 +746,13 @@ impl Job {
         let areas = self.areas.iter();
         let areas = areas.map(|area| area.with_bits_of(memory, mask(area)));
         for write in areas.flat_map(|area| area.writes()) {
-            for block in &mut result {
-                let Some(start) = write.address.checked_sub(block.address) else {
-                    continue;
-                };
-                let range = start as usize..start as usize + write.data.len();
-                if let Some(target) = block.data.get_mut(range) {
-                    target.copy_from_slice(&write.data);
+            for (address, byte) in (write.address..).zip(&write.data) {
+                for block in &mut result {
+                    let offset = address.checked_sub(block.address);
+                    let target = offset.and_then(|offset| block.data.get_mut(offset as usize));
+                    if let Some(target) = target {
+                        *target = *byte;
+                    }
                 }
             }
         }
@@ -695,11 +781,16 @@ impl Job {
                 (change.address, change.before) != (tables.objects_at, product_objects)
             });
         }
-        let associations = memory.iter().find(|b| b.address == tables.associations_at);
-        if let Some(block) = associations
-            && means_same(&block.data, tables)
-        {
-            let range = block.address..block.address + block.data.len() as u32;
+        let table = (tables.associations_at..).map_while(|address| byte_at(memory, address));
+        let table: Vec<u8> = table.collect();
+        if means_same(&table, tables) {
+            let ends = memory.iter().filter_map(|block| {
+                let end = block.address + block.data.len() as u32;
+                (block.address..end)
+                    .contains(&tables.associations_at)
+                    .then_some(end)
+            });
+            let range = tables.associations_at..ends.max().unwrap_or(tables.associations_at);
             found.retain(|change| !range.contains(&change.address));
         }
         found
@@ -732,7 +823,7 @@ impl Job {
     ) -> Result<impl Iterator<Item = u8> + use<>, Error> {
         let mut found = Vec::new();
         for (machine, ..) in self.links.iter().flat_map(|links| &links.controls) {
-            found.extend(device.read_property(*machine, PID_LOAD_CONTROL, 1)?);
+            found.push(self.family.state(device, *machine)?);
         }
         Ok(found.into_iter())
     }
@@ -883,27 +974,31 @@ impl Job {
             return Err(Error::NotLoaded(state));
         }
         *started = true;
+        let family = self.family;
+        if self.is_prepared {
+            family.prepare(&mut device)?;
+        }
         if let Some(links) = &self.links {
             for (machine, ..) in &links.controls {
-                load_event(&mut device, *machine, UNLOAD, UNLOADED)?;
+                family.event(&mut device, *machine, UNLOAD, UNLOADED)?;
             }
             for (index, (machine, reserve, name)) in links.controls.iter().enumerate() {
-                load_event(&mut device, *machine, START_LOADING, LOADING)?;
-                load_control(&mut device, *machine, reserve, LOADING)?;
+                family.event(&mut device, *machine, START_LOADING, LOADING)?;
+                family.control(&mut device, *machine, reserve, LOADING)?;
                 if index == 0 {
-                    set_verify_mode(&mut device)?;
+                    family.start_verifying(&mut device)?;
                 }
-                write_areas(&mut device, areas, *machine, &mut written)?;
-                load_control(&mut device, *machine, name, LOADING)?;
-                load_event(&mut device, *machine, LOAD_COMPLETED, LOADED)?;
+                write_areas(family, &mut device, areas, *machine, &mut written)?;
+                family.control(&mut device, *machine, name, LOADING)?;
+                family.event(&mut device, *machine, LOAD_COMPLETED, LOADED)?;
             }
         }
-        load_event(&mut device, APPLICATION, START_LOADING, LOADING)?;
+        family.event(&mut device, APPLICATION, START_LOADING, LOADING)?;
         if self.links.is_none() {
-            set_verify_mode(&mut device)?;
+            family.start_verifying(&mut device)?;
         }
-        write_areas(&mut device, areas, APPLICATION, &mut written)?;
-        load_event(&mut device, APPLICATION, LOAD_COMPLETED, LOADED)?;
+        write_areas(family, &mut device, areas, APPLICATION, &mut written)?;
+        family.event(&mut device, APPLICATION, LOAD_COMPLETED, LOADED)?;
         device.restart()?;
         Ok(())
     }
@@ -911,27 +1006,29 @@ impl Job {
     /// Fails unless the device has the application of the project. Returns the
     /// load state of the application.
     fn identify(&self, device: &mut Device) -> Result<u8, Error> {
-        begin(device, SYSTEM_TYPE)?;
-        let [application, second] = LOAD_STATES;
-        let state = device.read_memory(application, 1)?[0];
+        self.family.begin(device)?;
+        let state = self.family.state(device, APPLICATION)?;
         if state == LOADED {
             let found = device.read_property(APPLICATION, PID_PROGRAM_VERSION, 1)?;
             same("the application", &self.application, &found)?;
         }
-        device.read_memory(second, 1)?;
+        if self.family == Family::System705 {
+            // Like ETS, which also looks at the second application.
+            self.family.state(device, SECOND_APPLICATION)?;
+        }
         self.check_hardware(device)?;
         Ok(state)
     }
 
     /// Like [`Job::identify`], for a device that has no application.
     fn identify_hardware(&self, device: &mut Device) -> Result<(), Error> {
-        begin(device, SYSTEM_TYPE)?;
+        self.family.begin(device)?;
         self.check_hardware(device)
     }
 
     fn check_hardware(&self, device: &mut Device) -> Result<(), Error> {
-        let found = device.read_property(0, PID_MANUFACTURER, 1)?;
-        same("the manufacturer", &self.manufacturer.to_be_bytes(), &found)?;
+        self.family
+            .check_manufacturer(device, self.manufacturer, self.original_manufacturer)?;
         for (object, property, value) in &self.checks {
             // ETS compares once for itself and once for the load procedure.
             for _ in 0..2 {
@@ -948,6 +1045,7 @@ impl Job {
 }
 
 fn write_areas(
+    family: Family,
     device: &mut Device,
     areas: &[Area],
     machine: u8,
@@ -955,7 +1053,7 @@ fn write_areas(
 ) -> Result<(), Error> {
     for area in areas.iter().filter(|area| area.machine == machine) {
         for block in area.writes() {
-            device.write_long_memory_verified(block.address, &block.data)?;
+            family.write(device, &block)?;
             written(block.data.len());
         }
     }
@@ -1080,6 +1178,44 @@ fn association_table(tables: &Tables) -> Vec<u8> {
         Form::Fixed { .. } => numbers.map(|number| number as u8).collect(),
         Form::SystemB => numbers.flat_map(u16::to_be_bytes).collect(),
     }
+}
+
+/// Address and size of both tables if the second one comes right after the first.
+fn shared_tables(tables: &Tables) -> Option<[(u16, u16); 2]> {
+    let Form::Fixed {
+        shared_end: Some(end),
+        ..
+    } = tables.form
+    else {
+        return None;
+    };
+    let place = |start: u32, end: u32| {
+        Some((
+            u16::try_from(start).ok()?,
+            u16::try_from(end.checked_sub(start)?).ok()?,
+        ))
+    };
+    Some([
+        place(tables.addresses_at, tables.associations_at)?,
+        place(tables.associations_at, end)?,
+    ])
+}
+
+/// The value of a step `LdCtrlTaskPtr`: pointers into the program.
+fn task_pointers(step: &Attributes) -> Option<[u8; 10]> {
+    let [i1, i2] = number(step, "InitPtr")?.to_be_bytes();
+    let [s1, s2] = number(step, "SavePtr")?.to_be_bytes();
+    let [p1, p2] = number(step, "SerialPtr")?.to_be_bytes();
+    Some([LOAD_CONTROL, TASK_POINTERS, i1, i2, s1, s2, p1, p2, 0, 0])
+}
+
+/// The value of a step `LdCtrlTaskCtrl2`, which is about the objects too.
+fn task_control_2(step: &Attributes) -> Option<[u8; 10]> {
+    let [c1, c2] = number(step, "Callback")?.to_be_bytes();
+    let [a1, a2] = number(step, "Address")?.to_be_bytes();
+    let [s1, s2] = number(step, "Seg0")?.to_be_bytes();
+    let [t1, t2] = number(step, "Seg1")?.to_be_bytes();
+    Some([LOAD_CONTROL, TASK_CONTROL_2, c1, c2, a1, a2, s1, s2, t1, t2])
 }
 
 /// The value of a step `LdCtrlTaskCtrl1`, which is about the objects of the

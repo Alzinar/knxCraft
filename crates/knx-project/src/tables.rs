@@ -4,7 +4,7 @@
 //! Three tables belong together: the group addresses that the device listens
 //! to, the associations between them and the objects, and the flags and sizes of
 //! the objects. Their form was compared with recordings of ETS 6.4.1 for
-//! devices of the system types 0x0705 and 0x07B0 (System B).
+//! devices of the system types 0x0021, 0x0701, 0x0705 and 0x07B0 (System B).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,8 +32,17 @@ const SIZES: [&str; 15] = [
 
 /// System type whose devices decide where their tables are.
 const SYSTEM_B: &str = "MV-07B0";
+/// System type with short pointers.
+const BCU_2: &str = "MV-0021";
+/// It leaves one byte free after its addresses.
+const BCU_2_FREE: u32 = 1;
+const BCU_2_POINTER: u32 = 0x0111;
+/// Number of an address for an object without links there.
+const NO_ADDRESS: u16 = 0xFE;
 /// System B also has this flag. For other devices, the application knows it.
 const READ_ON_INIT: u8 = 1 << 5;
+/// The same bit means something else with short pointers.
+const SHORT_PART: u8 = 1 << 5;
 
 /// Addresses are as in [`SegmentKind::start`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +65,8 @@ pub struct Tables {
 pub enum Form {
     /// All counts and numbers have one byte. The table of the group addresses
     /// also holds the address of the device itself in front of them. In front of
-    /// the objects is a pointer of the product, and each has 4 bytes.
+    /// the objects is a pointer of the product. Each object starts with another
+    /// one and has 4 bytes, or 3 with short pointers.
     Fixed {
         /// Bytes that the table takes with the most addresses that it can hold.
         /// The memory after it belongs to the product.
@@ -64,6 +74,12 @@ pub enum Form {
         associations_size: usize,
         /// The number of objects that a full download by ETS leaves in the table.
         product_objects: u8,
+        /// The table of the associations comes right after the one of the
+        /// addresses, and not at the place of the product. Both end here.
+        shared_end: Option<u32>,
+        /// Where the device finds the table of the associations. Only system
+        /// type 0x0021 has this byte in its memory for the settings.
+        associations_pointer: Option<u32>,
     },
     /// All counts and numbers have two bytes, and so has each object.
     SystemB,
@@ -82,17 +98,20 @@ pub(crate) fn build(
         return system_b(&links, element, program, visible);
     }
     let root = program.root();
+    let is_bcu_2 = root.attribute("MaskVersion") == Some(BCU_2);
     let place = |name: &str| -> Result<(u16, &Segment, usize), String> {
         let known = || {
             let table = table(root, name)?;
             let id = table.attribute("CodeSegment")?;
-            if !matches!(table.attribute("Offset"), None | Some("0")) {
+            let offset: usize = table.attribute("Offset").unwrap_or("0").parse().ok()?;
+            if offset != 0 && !(is_bcu_2 && name == "ComObjectTable") {
                 return None;
             }
             let segment = segments.iter().find(|s| s.id == id)?;
             let SegmentKind::Absolute(start) = segment.kind else {
                 return None;
             };
+            let start = usize::try_from(start).ok()? + offset;
             Some((start.try_into().ok()?, segment, max_entries(table)))
         };
         known().ok_or_else(|| format!("the place of the {name} is unknown"))
@@ -105,13 +124,7 @@ pub(crate) fn build(
         count <= max.min(255) && 2 * count < segment.data.len()
     };
     // The address of the device itself counts too.
-    if !fits(links.addresses.len() + 1, max_addresses, addresses_memory)
-        || !fits(
-            links.associations.len(),
-            max_associations,
-            associations_memory,
-        )
-    {
+    if !fits(links.addresses.len() + 1, max_addresses, addresses_memory) {
         return Err(NO_ROOM.to_owned());
     }
 
@@ -122,16 +135,29 @@ pub(crate) fn build(
         return Err(format!("group object {number}"));
     }
     let count = last.map_or(0, |last| usize::from(last) + 1);
-    let mut objects = objects_memory.data.clone();
+    let associations = if is_bcu_2 {
+        short_associations(&links, count as u16)?
+    } else {
+        links.associations.clone()
+    };
+    if !fits(associations.len(), max_associations, associations_memory) {
+        return Err(NO_ROOM.to_owned());
+    }
+    let pointer = if is_bcu_2 { 1 } else { 2 };
+    let (head, size) = (1 + pointer, pointer + 2);
+    let objects_offset = u32::from(objects_at) - objects_memory.kind.start();
+    let objects = objects_memory.data.get(objects_offset as usize..);
+    let mut objects = objects.unwrap_or_default().to_vec();
     let product_objects = objects.first().copied().unwrap_or(0);
-    if count > usize::from(product_objects) || objects.len() < 3 + 4 * count {
+    if count > usize::from(product_objects) || objects.len() < head + size * count {
         return Err("the group objects do not fit into their table".to_owned());
     }
-    objects.truncate(3 + 4 * count);
+    objects.truncate(head + size * count);
     objects[0] = count as u8;
-    for (number, entry) in objects[3..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    for (number, entry) in objects[head..].chunks_mut(size).enumerate() {
+        let entry = &mut entry[pointer..];
         let Some(object) = links.by_number.get(&(number as u16)) else {
-            entry[2] &= !COMMUNICATION;
+            entry[0] &= !COMMUNICATION;
             continue;
         };
         // The table does not hold whether the object reads its value after a start:
@@ -143,19 +169,36 @@ pub(crate) fn build(
             ));
         }
         let known = entry_of(object, instance, visible)?;
-        entry[2..].copy_from_slice(&known);
+        // There, the product says in which part of the memory the value is.
+        let part = if is_bcu_2 { entry[0] & SHORT_PART } else { 0 };
+        entry.copy_from_slice(&[known[0] | part, known[1]]);
     }
+    let mut associations_at = u32::from(associations_at);
+    let shared_end = if root.attribute("DynamicTableManagement") == Some("true") {
+        let addresses_end = u32::from(addresses_at) + addresses_memory.data.len() as u32;
+        if addresses_end != associations_at {
+            return Err("the tables for the links are not next to each other".to_owned());
+        }
+        let end = associations_at + associations_memory.data.len() as u32;
+        let free = if is_bcu_2 { BCU_2_FREE } else { 0 };
+        associations_at = u32::from(addresses_at) + 3 + 2 * links.addresses.len() as u32 + free;
+        Some(end)
+    } else {
+        None
+    };
     Ok(Tables {
         form: Form::Fixed {
             // The address of the device itself comes on top.
             addresses_size: 1 + 2 * (max_addresses + 1),
             associations_size: 1 + 2 * max_associations,
             product_objects,
+            shared_end,
+            associations_pointer: is_bcu_2.then_some(BCU_2_POINTER),
         },
         addresses_at: addresses_at.into(),
         addresses: links.addresses,
-        associations_at: associations_at.into(),
-        associations: links.associations,
+        associations_at,
+        associations,
         objects_at: objects_at.into(),
         objects,
     })
@@ -214,6 +257,22 @@ impl<'a> Links<'a> {
             associations,
         })
     }
+}
+
+/// Here the association with the number of an object holds the address that it
+/// sends to, so each object needs one.
+fn short_associations(links: &Links, count: u16) -> Result<Vec<(u16, u16)>, String> {
+    let all = (0..count).map(|number| {
+        let object = links.by_number.get(&number);
+        // Both were not part of the recordings.
+        let object = object.ok_or_else(|| format!("the hidden group object {number}"))?;
+        if object.links.len() > 1 {
+            return Err(format!("several addresses for the group object {number}"));
+        }
+        let mut own = links.associations.iter().filter(|(_, o)| *o == number);
+        Ok(own.next().copied().unwrap_or((NO_ADDRESS, number)))
+    });
+    all.collect()
 }
 
 /// Here the device decides about the places, and the product data says nothing
