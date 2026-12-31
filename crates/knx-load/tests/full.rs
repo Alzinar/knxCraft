@@ -2,6 +2,8 @@
 //! expected order of the telegrams comes from a recording of ETS 6.4.1 with
 //! another product, which is not part of this repository.
 
+// Not every test uses all of it.
+#[allow(dead_code)]
 mod common;
 
 use std::thread;
@@ -95,7 +97,7 @@ fn commissions_a_new_device() {
         ]
     );
     let device = &lock(&simulator).device;
-    assert_eq!(device.load_states, [LOADED, LOADED, LOADED, UNLOADED]);
+    assert_eq!(device.load_states[..4], [LOADED, LOADED, LOADED, UNLOADED]);
     assert_eq!(device.memory[START..START + 16], LOADED_MEMORY);
     for (address, table) in &LOADED_TABLES[1..] {
         assert_eq!(device.memory[*address..address + table.len()], **table);
@@ -121,7 +123,7 @@ fn finishes_an_interrupted_full_download() {
     {
         let device = &mut lock(&simulator).device;
         device.address = DEVICE;
-        device.load_states = [LOADED, LOADING, UNLOADED, UNLOADED];
+        device.load_states = [LOADED, LOADING, UNLOADED, UNLOADED, UNLOADED];
     }
     let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
     download().program(&mut tunnel).unwrap();
@@ -142,7 +144,7 @@ fn a_hardware_that_does_not_fit_stays_empty() {
         matches!(result, Err(Error::WrongDevice { .. })),
         "{result:?}"
     );
-    assert_eq!(lock(&simulator).device.load_states, [UNLOADED; 4]);
+    assert_eq!(lock(&simulator).device.load_states, [UNLOADED; 5]);
 }
 
 #[test]
@@ -249,10 +251,23 @@ fn the_age_of_the_product_decides_about_hidden_settings() {
     let old = r#" MinEtsVersion="4.0""#;
     assert_eq!(load(old, &[]).unwrap().writes(), download().writes());
     // Without a version it is not known what ETS does.
-    for version in ["", r#" MinEtsVersion="5.0""#] {
-        let result = load(version, &[]);
-        assert!(matches!(result, Err(Error::Unsupported(_))), "{version}");
-    }
+    let result = load("", &[]);
+    assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
+    // Newer products get the defaults of all settings: the lock value and, in
+    // the union without a setting in use, that of the default part.
+    let new = r#" MinEtsVersion="5.0""#;
+    let settings = |download: FullDownload| {
+        let writes = download.writes().into_iter();
+        let mut memory = writes.filter(|block| block.address == 0x5004);
+        memory.next().unwrap().data
+    };
+    let mut expected = settings(download());
+    expected[5] = 77;
+    expected[8] = 33;
+    assert_eq!(settings(load(new, &[]).unwrap()), expected);
+    let without = [(r#" DefaultUnionParameter="true""#, "")];
+    expected[8] = 8;
+    assert_eq!(settings(load(new, &without).unwrap()), expected);
     // Its value would be written although it is hidden.
     let always = format!(r#"{hidden}LegacyPatchAlways="true" "#);
     let result = load(old, &[(hidden, &always)]);
@@ -260,4 +275,51 @@ fn the_age_of_the_product_decides_about_hidden_settings() {
     // With the value of the fixed content there is no difference.
     let same = [(hidden, always.as_str()), (r#"Value="77""#, r#"Value="5""#)];
     assert!(load(old, &same).is_ok());
+}
+
+#[test]
+fn loads_what_the_product_has_after_a_table() {
+    let table = r#"_AS-4201" Offset="0" MaxEntries="#;
+    let (max, fewer) = (format!(r#"{table}"8""#), format!(r#"{table}"7""#));
+    let empty = r#"_AS-4201" Address="16897" Size="17" />"#;
+    let data = r#"_AS-4201" Address="16897" Size="17"><Data>AAAAAAAAAAAAAAAAAAAAAAA=</Data></AbsoluteSegment>"#;
+    let archive = common::archive_with_changes(&[(&max, &fewer), (empty, data)]);
+    let writes = full(&archive).unwrap().writes();
+    let table: Vec<_> = writes
+        .iter()
+        .filter(|block| (0x4201..0x4212).contains(&block.address))
+        .map(|block| (block.address, &block.data[..]))
+        .collect();
+    assert_eq!(table, [(0x4201, &[0][..]), (0x4210, &[0, 0])]);
+}
+
+#[test]
+fn writes_only_settings_where_the_product_has_no_data() {
+    let with = r#"Size="16"><Data>AAECAwQFBgcICQoLDA0ODw==</Data></AbsoluteSegment>"#;
+    let writes = full(&archive_with_program(with, r#"Size="16" />"#))
+        .unwrap()
+        .writes();
+    let places = writes.iter().filter(|block| block.address >= 0x5004);
+    let places: Vec<_> = places
+        .map(|block| (block.address, block.data.len()))
+        .collect();
+    assert_eq!(places, [(0x5004, 2), (0x5007, 3), (0x500C, 3)]);
+}
+
+/// The value comes from a recording of ETS 6.4.1 with another product.
+#[test]
+fn names_a_part_of_the_task() {
+    let end = r#"<LdCtrlLoadCompleted LsmIdx="3" />"#;
+    let step = format!(r#"<LdCtrlTaskCtrl1 LsmIdx="3" Address="18107" Count="1" />{end}"#);
+    let simulator = new_button();
+    lock(&simulator).device.address = DEVICE;
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let download = full(&archive_with_program(end, &step)).unwrap();
+    download.program(&mut tunnel).unwrap();
+    let texts = tunnel
+        .recording()
+        .iter()
+        .map(|telegram| describe(&telegram.cemi));
+    let value = "object 3 property 5 start 1 count 1 03 04 46 BB 01 00 00 00 00 00";
+    assert!(texts.into_iter().any(|text| text.contains(value)));
 }

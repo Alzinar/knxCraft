@@ -16,7 +16,7 @@ mod wait;
 use std::fmt;
 
 pub use cemi::{BusTelegram, Direction, Telegram, describe, describe_tpdu};
-pub use device::{Access, Device};
+pub use device::{Access, Device, USER_BLOCK};
 pub use discovery::{FoundInterface, search, search_at};
 pub use interface::{Interface, PORT};
 pub use network::{NO_ADDRESS, assign_address, check_new_device, in_programming_mode, is_used};

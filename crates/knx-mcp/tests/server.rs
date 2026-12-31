@@ -2,6 +2,7 @@
 //! the simulated bus.
 
 #[path = "../../knx-load/tests/common/mod.rs"]
+#[allow(dead_code)]
 mod common;
 #[path = "../../knx-app/tests/common/mod.rs"]
 #[allow(dead_code)]

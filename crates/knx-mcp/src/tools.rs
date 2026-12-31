@@ -12,7 +12,7 @@ use knx_ip::{
     Direction, FoundInterface, Identity, Interface, PORT, SecureUser, Tunnel, describe, search,
     search_at,
 };
-use knx_load::{Block, Change, Job, Kept, differences, jobs};
+use knx_load::{Block, Change, Job, Kept, differences, format_place, jobs};
 use knx_project::{
     Device, DeviceImage, Error as ProjectError, GroupAddressStyle, GroupObject, Parameter,
     ProjectFile,
@@ -546,7 +546,7 @@ impl Server {
             "settings": settings,
             "group_objects": changed_objects(project.file.groups().style(), &device, &old_device),
             "changed_bytes": bytes(&changes),
-            "bytes_written": job.writes().iter().map(|b| b.data.len()).sum::<usize>(),
+            "bytes_written": job.bytes_written(&before),
             "memory_before": hex_blocks(&before),
         });
         if !hidden.is_empty() {
@@ -562,7 +562,7 @@ impl Server {
                     was opened. Programming would also change the bytes below, so there is no plan. \
                     Nothing was written.",
                 "unexpected_bytes": unexpected.iter().map(|c| json!({
-                    "address": format!("0x{:04X}", c.address),
+                    "address": format_place(c.address),
                     "device": format!("{:02X}", c.before),
                     "project": format!("{:02X}", c.after),
                 })).collect::<Vec<_>>(),
@@ -792,7 +792,7 @@ fn hidden_differences(
         let settings = kept.settings.iter();
         let settings = settings.map(|id| json!({ "id": id, "name": names.get(id) }));
         json!({
-            "address": format!("0x{:04X}", kept.address),
+            "address": format_place(kept.address),
             "device": format!("{:02X}", kept.device),
             "project": format!("{:02X}", kept.project),
             "settings": settings.collect::<Vec<_>>(),
@@ -974,7 +974,7 @@ pub(crate) fn connect(interface: &Interface) -> Result<Tunnel, String> {
 fn bytes(changes: &[Change]) -> Value {
     let changes = changes.iter().map(|change| {
         json!({
-            "address": format!("0x{:04X}", change.address),
+            "address": format_place(change.address),
             "before": format!("{:02X}", change.before),
             "after": format!("{:02X}", change.after),
         })
@@ -985,7 +985,7 @@ fn bytes(changes: &[Change]) -> Value {
 fn hex_blocks(blocks: &[Block]) -> Value {
     let blocks = blocks.iter().map(|block| {
         let data: String = block.data.iter().map(|b| format!("{b:02X}")).collect();
-        json!({ "address": format!("0x{:04X}", block.address), "data": data })
+        json!({ "address": format_place(block.address), "data": data })
     });
     blocks.collect()
 }

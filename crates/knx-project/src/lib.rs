@@ -42,7 +42,9 @@ pub use difference::{
 };
 pub use groups::{Group, GroupAddresses, GroupEntry, GroupRange};
 pub use history::Step;
-pub use image::{DeviceImage, HiddenSetting, Location, Segment, SegmentKind, SettingInMemory};
+pub use image::{
+    DeviceImage, HiddenSetting, Location, PropertySetting, Segment, SegmentKind, SettingInMemory,
+};
 pub use import::ProductFile;
 pub use interfaces::SecureTunnel;
 pub use links::Link;
@@ -51,7 +53,7 @@ pub use products::Product;
 pub use program::Parameter;
 pub use properties::Property;
 pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind, location_types};
-pub use tables::Tables;
+pub use tables::{Form, Tables};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

@@ -11,6 +11,10 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(6);
 const ATTEMPTS: usize = 4;
 /// Every device takes this many bytes of memory in one telegram.
 const BLOCK: usize = 12;
+/// The same for addresses above 0xFFFF.
+pub const USER_BLOCK: usize = 11;
+/// The same for the extended memory services.
+const EXTENDED_BLOCK: usize = 10;
 
 /// What a connection may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +32,7 @@ pub struct Device<'t> {
     sent: u8,
     received: u8,
     is_open: bool,
+    has_extended_memory: bool,
     /// Answers that came before the acknowledgement of their request.
     early: Vec<Vec<u8>>,
 }
@@ -41,10 +46,18 @@ impl<'t> Device<'t> {
             sent: 0,
             received: 0,
             is_open: true,
+            has_extended_memory: false,
             early: Vec::new(),
         };
         device.send_confirmed(&[0x80])?;
         Ok(device)
+    }
+
+    /// From now on, [`Self::read_long_memory`] and
+    /// [`Self::write_long_memory_verified`] use the extended memory services.
+    /// Only newer devices have them. They need no verify mode.
+    pub fn use_extended_memory(&mut self) {
+        self.has_extended_memory = true;
     }
 
     /// The system type of the device, for example `0x0701`.
@@ -75,6 +88,114 @@ impl<'t> Device<'t> {
         let request = [&head, value].concat();
         let answer = self.request(0x3D7, &request, 0x3D6, &|a| a.starts_with(&head[..2]))?;
         property_value(object, property, &answer)
+    }
+
+    /// Like [`Self::write_property`], for the element at `start` of a list. The
+    /// first one is 1.
+    pub fn write_property_element(
+        &mut self,
+        object: u8,
+        property: u8,
+        start: u8,
+        value: &[u8],
+    ) -> Result<(), Error> {
+        self.check_write()?;
+        let head = [object, property, 1 << 4, start];
+        let request = [&head, value].concat();
+        let fits = |answer: &[u8]| answer.starts_with(&head[..2]) && answer.get(3) == Some(&start);
+        let answer = self.request(0x3D7, &request, 0x3D6, &fits)?;
+        property_value(object, property, &answer).map(|_| ())
+    }
+
+    /// The data type of a property, or `None` if the device does not have it.
+    pub fn property_type(&mut self, object: u8, property: u8) -> Result<Option<u8>, Error> {
+        let head = [object, property];
+        let request = [object, property, 0];
+        let answer = self.request(0x3D8, &request, 0x3D9, &|a| a.starts_with(&head))?;
+        match answer[..] {
+            [_, _, _, _, high, low, _] if [high & 15, low] == [0, 0] => Ok(None),
+            [_, _, _, kind, _, _, _] => Ok(Some(kind & 0x3F)),
+            _ => Err(Error::Protocol(hex(&answer))),
+        }
+    }
+
+    /// Like [`Self::read_memory`], also for addresses above 0xFFFF.
+    pub fn read_long_memory(&mut self, address: u32, length: usize) -> Result<Vec<u8>, Error> {
+        if self.has_extended_memory {
+            let mut found = Vec::with_capacity(length);
+            while found.len() < length {
+                let count = (length - found.len()).min(EXTENDED_BLOCK);
+                let head = extended_memory(address as usize + found.len(), count)?;
+                let answer = self.extended_request(0x1FD, &head, 0x1FE)?;
+                if answer.len() != count {
+                    return Err(Error::DeviceRefused(format!("memory {}", hex(&head[1..]))));
+                }
+                found.extend(answer);
+            }
+            return Ok(found);
+        }
+        if let Some(address) = short_address(address, length) {
+            return self.read_memory(address, length);
+        }
+        let mut found = Vec::with_capacity(length);
+        while found.len() < length {
+            let count = (length - found.len()).min(USER_BLOCK);
+            let head = user_memory(address as usize + found.len(), count)?;
+            let answer = self.request(0x2C0, &head, 0x2C1, &|a| a.starts_with(&head))?;
+            if answer.len() != head.len() + count {
+                return Err(Error::DeviceRefused(format!("memory {}", hex(&head))));
+            }
+            found.extend(&answer[head.len()..]);
+        }
+        Ok(found)
+    }
+
+    /// Like [`Self::write_memory_verified`], for any length and also for
+    /// addresses above 0xFFFF.
+    pub fn write_long_memory_verified(&mut self, address: u32, data: &[u8]) -> Result<(), Error> {
+        self.check_write()?;
+        if self.has_extended_memory {
+            for (index, block) in data.chunks(EXTENDED_BLOCK).enumerate() {
+                let start = address as usize + index * EXTENDED_BLOCK;
+                let head = extended_memory(start, block.len())?;
+                self.extended_request(0x1FB, &[&head[..], block].concat(), 0x1FC)?;
+            }
+            return Ok(());
+        }
+        if let Some(address) = short_address(address, data.len()) {
+            for (index, block) in data.chunks(BLOCK).enumerate() {
+                self.write_memory_verified(offset_address(address, index * BLOCK)?, block)?;
+            }
+            return Ok(());
+        }
+        for (index, block) in data.chunks(USER_BLOCK).enumerate() {
+            let head = user_memory(address as usize + index * USER_BLOCK, block.len())?;
+            let body = [&head[..], block].concat();
+            let answer = self.request(0x2C2, &body, 0x2C1, &|a| a.starts_with(&head))?;
+            if answer != body {
+                return Err(Error::DeviceRefused(format!("memory {}", hex(&head))));
+            }
+        }
+        Ok(())
+    }
+
+    /// The answer has a return code in the place of the number of bytes. 0 is a
+    /// success, also 1, which comes with a checksum of what was written.
+    fn extended_request(
+        &mut self,
+        service: u16,
+        body: &[u8],
+        response: u16,
+    ) -> Result<Vec<u8>, Error> {
+        let address = &body[1..4];
+        let answer = self.request(service, body, response, &|a| a.get(1..4) == Some(address))?;
+        match answer[0] {
+            0 | 1 => Ok(answer[4..].to_vec()),
+            code => Err(Error::DeviceRefused(format!(
+                "memory {}, code {code:02X}",
+                hex(address)
+            ))),
+        }
     }
 
     pub fn read_memory(&mut self, address: u16, length: usize) -> Result<Vec<u8>, Error> {
@@ -178,7 +299,8 @@ impl<'t> Device<'t> {
         fits: &dyn Fn(&[u8]) -> bool,
     ) -> Result<Vec<u8>, Error> {
         self.send_data(service, body)?;
-        let mask = if answer & 0x3C0 == 0x3C0 {
+        // Only the memory services have a number of bytes in the last bits.
+        let mask = if answer & 0x3C0 == 0x3C0 || answer & 0x3C0 == 0x2C0 {
             0x3FF
         } else {
             0x3C0
@@ -324,6 +446,31 @@ fn tpdu(sequence: u8, service: u16, body: &[u8]) -> Vec<u8> {
 fn offset_address(address: u16, offset: usize) -> Result<u16, Error> {
     u16::try_from(usize::from(address) + offset)
         .map_err(|_| Error::Protocol("memory address above 0xFFFF".into()))
+}
+
+/// The address, if the services with 16 bits reach the whole range.
+fn short_address(address: u32, length: usize) -> Option<u16> {
+    (address as usize + length <= 0x1_0000).then_some(address as u16)
+}
+
+/// What a user memory service starts with: 4 bits of the address, the number of
+/// bytes, and the rest of the address.
+fn user_memory(address: usize, count: usize) -> Result<[u8; 3], Error> {
+    if address + count > 0x10_0000 {
+        return Err(Error::Protocol("memory address above 0xFFFFF".into()));
+    }
+    let [_, high, middle, low] = (address as u32).to_be_bytes();
+    Ok([high << 4 | count as u8, middle, low])
+}
+
+/// What an extended memory service starts with: the number of bytes and 24 bits
+/// of the address.
+fn extended_memory(address: usize, count: usize) -> Result<[u8; 4], Error> {
+    if address + count > 0x100_0000 {
+        return Err(Error::Protocol("memory address above 0xFFFFFF".into()));
+    }
+    let [_, high, middle, low] = (address as u32).to_be_bytes();
+    Ok([count as u8, high, middle, low])
 }
 
 fn property_value(object: u8, property: u8, answer: &[u8]) -> Result<Vec<u8>, Error> {

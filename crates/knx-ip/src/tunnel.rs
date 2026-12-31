@@ -41,14 +41,7 @@ pub struct Tunnel {
 impl Tunnel {
     /// Connects over UDP, without encryption.
     pub fn connect(interface: SocketAddr) -> Result<Self, Error> {
-        let any = if interface.ip().is_loopback() {
-            "127.0.0.1:0"
-        } else {
-            "0.0.0.0:0"
-        };
-        let socket = UdpSocket::bind(any)?;
-        socket.connect(interface)?;
-        Self::open(Socket::Udp(socket), None)
+        Self::open(Socket::Udp(connect_udp(interface)?), None)
     }
 
     /// Connects over TCP with KNX IP Secure.
@@ -106,6 +99,29 @@ impl Tunnel {
     /// The individual address that the interface gave to this tunnel.
     pub fn address(&self) -> String {
         format_address(self.address)
+    }
+
+    /// The individual address of the interface itself. It answers this without a
+    /// session, also if its tunnels are protected.
+    pub fn interface_address(&self) -> Result<u16, Error> {
+        let interface = match &self.socket {
+            Socket::Udp(socket) => socket.peer_addr()?,
+            Socket::Tcp { stream, .. } => stream.peer_addr()?,
+        };
+        let mut socket = Socket::Udp(connect_udp(interface)?);
+        for _ in 0..3 {
+            socket.send(&frame(0x0203, &[8, 1, 0, 0, 0, 0, 0, 0]))?;
+            let end = Instant::now() + ACK_TIMEOUT;
+            while let Some(answer) = socket.receive(end)? {
+                // The first part describes the device, with its address.
+                if service(&answer) == 0x0204
+                    && let Some([_, 1, _, _, high, low, ..]) = answer.get(6..)
+                {
+                    return Ok(u16::from_be_bytes([*high, *low]));
+                }
+            }
+        }
+        Err(Error::Timeout("description of the interface"))
     }
 
     /// Whether it still makes sense to send something. If not, only a new tunnel
@@ -274,6 +290,17 @@ impl Tunnel {
             cemi: cemi.to_vec(),
         });
     }
+}
+
+fn connect_udp(interface: SocketAddr) -> Result<UdpSocket, Error> {
+    let any = if interface.ip().is_loopback() {
+        "127.0.0.1:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let socket = UdpSocket::bind(any)?;
+    socket.connect(interface)?;
+    Ok(socket)
 }
 
 impl Drop for Tunnel {

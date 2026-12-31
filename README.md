@@ -29,8 +29,9 @@ The app searches your network for KNX IP interfaces. It uses
 the only one, or asks which one to take. You can also type an address. It then reads the devices
 and shows what will change, and what else differs in them, for example after someone has
 programmed them with another tool. It writes only after you agree, and shows each step and the
-result. Many devices cannot be programmed yet, and the app says why. The
-[limits of the MCP server](docs/mcp-server.md#limits) apply here too.
+result. Many devices cannot be programmed yet, and the app says why.
+[Supported devices](docs/supported-devices.md) lists the devices that work and those that
+were tested. The [limits of the MCP server](docs/mcp-server.md#limits) apply here too.
 
 **Program…** also puts a new device into operation. The dialog then has one more step: it waits
 until you press the programming button of the device, gives it its address, and loads everything.
