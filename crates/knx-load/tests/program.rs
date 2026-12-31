@@ -673,3 +673,27 @@ fn a_repeated_job_still_refuses_other_content() {
     let result = job.program(&mut tunnel, &before, &mut true);
     assert!(matches!(result, Err(Error::MemoryChanged(_))), "{result:?}");
 }
+
+#[test]
+fn compares_the_hardware_with_a_setting_of_the_product() {
+    let id = "M-00FA_A-AF02-01-0000";
+    let add = |property: u8| {
+        let parameter = format!(
+            r#"<Parameters><Parameter Id="{id}_P-9" Name="Hardware" Text="" ParameterType="{id}_PT-Byte" Value="7"><Property ObjectIndex="0" PropertyId="{property}" /></Parameter>"#
+        );
+        let step =
+            r#"<LdCtrlCompareProp ObjIdx="0" PropId="78" InlineData="000000000A0100000000" />"#;
+        let changes = [("<Parameters>", parameter.as_str()), (step, "")];
+        let project = ProjectFile::from_bytes(archive_with_changes(&changes)).unwrap();
+        Job::new(&project.device_image(BUTTON).unwrap())
+    };
+    let simulator = button();
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let result = add(78).unwrap().read(&mut tunnel);
+    assert!(
+        matches!(result, Err(Error::WrongDevice { .. })),
+        "{result:?}"
+    );
+    // How ETS writes other settings outside the memory is not known.
+    assert!(matches!(add(79), Err(Error::Unsupported(_))));
+}

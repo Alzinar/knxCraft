@@ -498,9 +498,11 @@ fn segments(root: &Element) -> Result<Vec<Segment>, Error> {
                 .map(Some)
                 .map_err(|_| Error::Xml("invalid segment data".into()))
         };
-        let mut data = content("Data")?.unwrap_or_default();
+        let data = content("Data")?;
+        let unmasked = if data.is_some() { 0xFF } else { 0 };
+        let mut data = data.unwrap_or_default();
         data.resize(size, 0);
-        let mut defined = content("Mask")?.unwrap_or_else(|| vec![0xFF; size]);
+        let mut defined = content("Mask")?.unwrap_or_else(|| vec![unmasked; size]);
         defined.resize(size, 0);
         found.push(Segment {
             id: element

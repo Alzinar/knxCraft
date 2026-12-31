@@ -13,9 +13,9 @@ use knx_project::{DeviceImage, HiddenSetting, Segment, SegmentKind};
 
 use crate::{
     ADDRESSES, ASSOCIATIONS, Area, Block, Error, Job, LOAD_COMPLETED, LOAD_CONTROL, LOADED,
-    LOADING, PID_HARDWARE_TYPE, PID_LOAD_CONTROL, PID_MANUFACTURER, PID_PROGRAM_VERSION,
-    START_LOADING, Step, UNLOAD, UNLOADED, begin, load_control, load_event, parse_hex, same,
-    set_verify_mode, without_padding,
+    LOADING, PID_LOAD_CONTROL, PID_MANUFACTURER, PID_PROGRAM_VERSION, START_LOADING, Step, UNLOAD,
+    UNLOADED, begin, hardware_checks, load_control, load_event, parse_hex, same, set_verify_mode,
+    without_padding,
 };
 
 pub const SYSTEM_TYPE: u16 = 0x07B0;
@@ -81,16 +81,7 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
     }
     let address = parse_address(&image.address)
         .ok_or_else(|| Error::Unsupported(format!("address {}", image.address)))?;
-    let mut checks = Vec::new();
-    for setting in &image.properties {
-        // The device has the type of its hardware on its own. ETS compares it.
-        match (setting.place, &setting.value) {
-            (Some((0, PID_HARDWARE_TYPE)), Some(value)) => {
-                checks.push((0, PID_HARDWARE_TYPE, value.clone()));
-            }
-            _ => return Err(unsupported("a setting that is not in the memory")),
-        }
-    }
+    let mut checks = hardware_checks(image)?;
     let [segment] = &image.segments[..] else {
         return Err(unsupported("more than one part of memory"));
     };

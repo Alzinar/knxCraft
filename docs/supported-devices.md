@@ -55,7 +55,7 @@ limits here are only about programming.
 
 | Device | Version | Supported | Tested | Comment |
 |---|---|---|---|---|
-| 4007841056339 True Presence | 1.0 | partly | no | Only settings that show or hide no group objects. It has an unknown load step (`LdCtrlTaskCtrl1`) |
+| 4007841056339 True Presence | 1.0 | yes | simulator | |
 
 ## Keeping this file up to date
 

@@ -5,13 +5,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel};
-use knx_project::{DeviceImage, Form, SegmentKind};
+use knx_project::{DeviceImage, Form, Segment, SegmentKind};
 
 use crate::{
     ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Job, LOAD_COMPLETED,
     LOAD_STATES, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, Step, UNLOAD, UNLOADED,
     address_table, association_table, load_control, load_event, number, reserve, set_verify_mode,
-    system_b, task,
+    system_b, task, task_control_1,
 };
 
 /// Kind of memory that keeps its content without power.
@@ -89,6 +89,10 @@ impl FullDownload {
                         task(attributes, job.pei_type, job.application).ok_or_else(invalid)?;
                     steps.push(Action::Control { machine, value });
                 }
+                "LdCtrlTaskCtrl1" => {
+                    let value = task_control_1(attributes).ok_or_else(invalid)?;
+                    steps.push(Action::Control { machine, value });
+                }
                 "LdCtrlAbsSegment" => {
                     let value = reserve(attributes).ok_or_else(invalid)?;
                     steps.push(Action::Control { machine, value });
@@ -127,11 +131,19 @@ impl FullDownload {
                             .copy_from_slice(&tables.objects[1..]);
                     }
                     let mut is_written = vec![true; data.len()];
+                    if let (APPLICATION, Some(segment)) = (machine, segment) {
+                        // Without data of the product, only the settings count.
+                        let masks = segment.defined.iter().zip(&segment.settings);
+                        is_written = masks.map(|(a, b)| a | b != 0).collect();
+                    }
                     if machine == ADDRESSES {
                         // The address of the device itself.
                         is_written[1..3].fill(false);
                     }
-                    let rest = segment.and_then(|segment| segment.data.get(rest..));
+                    let has_data = |segment: &&Segment| segment.defined.iter().any(|m| *m != 0);
+                    let rest = segment
+                        .filter(has_data)
+                        .and_then(|segment| segment.data.get(rest..));
                     if let Some(rest) = rest.filter(|rest| !rest.is_empty()) {
                         // ETS leaves out the unused part of a table, but it
                         // loads what the product has after the table.

@@ -267,7 +267,10 @@ fn the_age_of_the_product_decides_about_hidden_settings() {
 #[test]
 fn loads_what_the_product_has_after_a_table() {
     let table = r#"_AS-4201" Offset="0" MaxEntries="#;
-    let archive = archive_with_program(&format!(r#"{table}"8""#), &format!(r#"{table}"7""#));
+    let (max, fewer) = (format!(r#"{table}"8""#), format!(r#"{table}"7""#));
+    let empty = r#"_AS-4201" Address="16897" Size="17" />"#;
+    let data = r#"_AS-4201" Address="16897" Size="17"><Data>AAAAAAAAAAAAAAAAAAAAAAA=</Data></AbsoluteSegment>"#;
+    let archive = common::archive_with_changes(&[(&max, &fewer), (empty, data)]);
     let writes = full(&archive).unwrap().writes();
     let table: Vec<_> = writes
         .iter()
@@ -275,4 +278,35 @@ fn loads_what_the_product_has_after_a_table() {
         .map(|block| (block.address, &block.data[..]))
         .collect();
     assert_eq!(table, [(0x4201, &[0][..]), (0x4210, &[0, 0])]);
+}
+
+#[test]
+fn writes_only_settings_where_the_product_has_no_data() {
+    let with = r#"Size="16"><Data>AAECAwQFBgcICQoLDA0ODw==</Data></AbsoluteSegment>"#;
+    let writes = full(&archive_with_program(with, r#"Size="16" />"#))
+        .unwrap()
+        .writes();
+    let places = writes.iter().filter(|block| block.address >= 0x5004);
+    let places: Vec<_> = places
+        .map(|block| (block.address, block.data.len()))
+        .collect();
+    assert_eq!(places, [(0x5004, 2), (0x5007, 3), (0x500C, 3)]);
+}
+
+/// The value comes from a recording of ETS 6.4.1 with another product.
+#[test]
+fn names_a_part_of_the_task() {
+    let end = r#"<LdCtrlLoadCompleted LsmIdx="3" />"#;
+    let step = format!(r#"<LdCtrlTaskCtrl1 LsmIdx="3" Address="18107" Count="1" />{end}"#);
+    let simulator = new_button();
+    lock(&simulator).device.address = DEVICE;
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let download = full(&archive_with_program(end, &step)).unwrap();
+    download.program(&mut tunnel).unwrap();
+    let texts = tunnel
+        .recording()
+        .iter()
+        .map(|telegram| describe(&telegram.cemi));
+    let value = "object 3 property 5 start 1 count 1 03 04 46 BB 01 00 00 00 00 00";
+    assert!(texts.into_iter().any(|text| text.contains(value)));
 }

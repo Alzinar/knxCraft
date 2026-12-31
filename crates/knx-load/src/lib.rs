@@ -48,6 +48,7 @@ const LOAD_CONTROL: u8 = 3;
 const UNLOAD: u8 = 4;
 /// Kinds of `LOAD_CONTROL`.
 const TASK_SEGMENT: u8 = 2;
+const TASK_CONTROL_1: u8 = 4;
 const UNLOADED: u8 = 0;
 const LOADED: u8 = 1;
 const LOADING: u8 = 2;
@@ -389,6 +390,16 @@ impl Job {
             }
         }
 
+        for check in hardware_checks(image)? {
+            // Most products of this type have a load step for that.
+            if !checks
+                .iter()
+                .any(|(object, property, _)| (*object, *property) == (check.0, check.1))
+            {
+                checks.push(check);
+            }
+        }
+
         let mut areas = Vec::new();
         for segment in &image.segments {
             if segment.settings.iter().all(|mask| *mask == 0) {
@@ -509,6 +520,7 @@ impl Job {
                     | "LdCtrlLoad"
                     | "LdCtrlAbsSegment"
                     | "LdCtrlTaskSegment"
+                    | "LdCtrlTaskCtrl1"
                     | "LdCtrlLoadCompleted"
                     | "LdCtrlRestart"
                     | "LdCtrlDisconnect"
@@ -1048,6 +1060,28 @@ fn association_table(tables: &Tables) -> Vec<u8> {
         Form::Fixed { .. } => numbers.map(|number| number as u8).collect(),
         Form::SystemB => numbers.flat_map(u16::to_be_bytes).collect(),
     }
+}
+
+/// The value of a step `LdCtrlTaskCtrl1`, which is about the objects of the
+/// application.
+fn task_control_1(step: &Attributes) -> Option<[u8; 10]> {
+    let [a1, a2] = number(step, "Address")?.to_be_bytes();
+    let count = u8::try_from(number(step, "Count")?).ok()?;
+    Some([LOAD_CONTROL, TASK_CONTROL_1, a1, a2, count, 0, 0, 0, 0, 0])
+}
+
+/// The device has the type of its hardware on its own, and ETS compares it with
+/// a setting of the product. Other settings outside the memory are refused.
+fn hardware_checks(image: &DeviceImage) -> Result<Vec<(u8, u8, Vec<u8>)>, Error> {
+    let checks = image.properties.iter().map(|setting| {
+        let value = setting.value.clone();
+        let is_hardware = setting.place == Some((0, PID_HARDWARE_TYPE));
+        value
+            .filter(|_| is_hardware)
+            .map(|value| (0, PID_HARDWARE_TYPE, value))
+            .ok_or_else(|| Error::Unsupported("a setting that is not in the memory".to_owned()))
+    });
+    checks.collect()
 }
 
 fn load_event(device: &mut Device, machine: u8, event: u8, expected: u8) -> Result<(), Error> {
