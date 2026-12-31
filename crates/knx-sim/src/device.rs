@@ -18,6 +18,10 @@ pub const LOADING: u8 = 2;
 pub const LOAD_ERROR: u8 = 3;
 
 const SYSTEM_B: u16 = 0x07B0;
+/// Return codes of the extended memory services.
+const SUCCESS: u8 = 0;
+const ACCESS_DENIED: u8 = 0xFC;
+const NO_SUCH_ADDRESS: u8 = 0xFD;
 
 const PID_OBJECT_TYPE: u8 = 1;
 const PID_LOAD_STATE: u8 = 5;
@@ -36,9 +40,9 @@ const LOAD_STATE_MEMORY: usize = 0xB6EA;
 const AREAS: [Range<usize>; 5] = [
     0x4000..0x5000,
     0x5000..0x6000,
-    0x6000..0x8000,
-    0x8000..0xF000,
-    0xF000..0x1_0000,
+    0x6000..0x1_0000,
+    0x1_0000..0xF_0000,
+    0xF_0000..0x10_0000,
 ];
 
 pub struct SimulatedDevice {
@@ -53,6 +57,9 @@ pub struct SimulatedDevice {
     pub load_states: [u8; 5],
     /// Bytes that System B has reserved for the objects 1 to 5.
     pub reserved: [usize; 5],
+    /// What was written to the stamps of the objects 1 to 5 in System B. Each
+    /// element is about one part of the reserved memory.
+    stamps: [Vec<Vec<u8>>; 5],
     pub restarts: usize,
     /// As after pressing the programming button. Ends with a restart.
     pub programming_mode: bool,
@@ -80,11 +87,15 @@ impl SimulatedDevice {
         if is_system_b {
             properties.insert((4, PID_PROGRAM_VERSION), vec![0; 5]);
             properties.insert((5, PID_PROGRAM_VERSION), vec![0; 5]);
+            // Order number, version, programming mode and type of the hardware.
+            for (id, size) in [(15, 10), (25, 2), (54, 1), (78, 6)] {
+                properties.insert((0, id), vec![0; size]);
+            }
         }
         Self {
             address,
             mask_version,
-            memory: vec![0; 0x1_0000],
+            memory: vec![0; if is_system_b { 0x10_0000 } else { 0x1_0000 }],
             properties,
             load_states: if is_system_b {
                 [LOADED, LOADED, LOADED, LOADED, UNLOADED]
@@ -92,6 +103,7 @@ impl SimulatedDevice {
                 [LOADED, LOADED, LOADED, UNLOADED, UNLOADED]
             },
             reserved: if is_system_b { [2, 2, 2, 2, 0] } else { [0; 5] },
+            stamps: Default::default(),
             restarts: 0,
             programming_mode: false,
             connected_to: None,
@@ -202,13 +214,43 @@ impl SimulatedDevice {
                 let stored = self.memory.get(start..start + count)?;
                 verify.then(|| (0x240 | count as u16, [&body[..2], stored].concat()))
             }
+            // Extended memory services, with addresses of 24 bits.
+            (0x1FB, [count, a, b, c, data @ ..]) if self.is_system_b() => {
+                let start = u32::from_be_bytes([0, *a, *b, *c]) as usize;
+                let range = start..start + data.len();
+                let mut code = SUCCESS;
+                if data.len() != usize::from(*count) || !self.may_write(range.clone()) {
+                    code = ACCESS_DENIED;
+                } else if let Some(target) = self.memory.get_mut(range) {
+                    target.copy_from_slice(data);
+                } else {
+                    code = NO_SUCH_ADDRESS;
+                }
+                Some((0x1FC, vec![code, *a, *b, *c]))
+            }
+            (0x1FD, [count, a, b, c]) if self.is_system_b() => {
+                let start = u32::from_be_bytes([0, *a, *b, *c]) as usize;
+                let answer = match self.memory.get(start..start + usize::from(*count)) {
+                    Some(data) => [&[SUCCESS, *a, *b, *c], data].concat(),
+                    None => vec![NO_SUCH_ADDRESS, *a, *b, *c],
+                };
+                Some((0x1FE, answer))
+            }
             (0x3D1, _) => Some((0x3D2, vec![0])),
             (0x3D5, [object, id, range @ ..]) => {
-                let value = self.property(*object, *id);
+                let value = match self.stamp(*object, *id, range) {
+                    Some(stamp) => stamp,
+                    None => self.property(*object, *id),
+                };
                 Some((0x3D6, property_answer(*object, *id, range, value)))
             }
             (0x3D7, [object, id, c, s, value @ ..]) => {
-                let value = self.write_property(*object, *id, value);
+                let value = match self.loadable(*object) {
+                    Some(index) if *id == PID_STAMP && self.is_system_b() => {
+                        self.write_stamp(index, &[*c, *s], value)
+                    }
+                    _ => self.write_property(*object, *id, value),
+                };
                 Some((0x3D6, property_answer(*object, *id, &[*c, *s], value)))
             }
             (0x3D8, [object, id, index]) => Some((0x3D9, self.description(*object, *id, *index))),
@@ -257,15 +299,49 @@ impl SimulatedDevice {
                 let start = if area.is_empty() { 0 } else { area.start };
                 Some((start as u32).to_be_bytes().to_vec())
             }
-            (Some(index), PID_STAMP) if self.is_system_b() => {
-                let data = &self.memory[self.area(index)];
-                let mut stamp = (data.len() as u32).to_be_bytes().to_vec();
-                stamp.extend([0, 0xFF]);
-                stamp.extend(checksum(data).to_be_bytes());
-                Some(stamp)
-            }
             _ => self.properties.get(&(object, id)).cloned(),
         }
+    }
+
+    /// The elements of a stamp, or the outer `None` for any other property. They
+    /// come back as they were written: it is not known what a real device adds.
+    fn stamp(&self, object: u8, id: u8, range: &[u8]) -> Option<Option<Vec<u8>>> {
+        let index = self.loadable(object)?;
+        if id != PID_STAMP || !self.is_system_b() {
+            return None;
+        }
+        let (count, start) = elements(range);
+        let mut stamps = self.stamps[index].clone();
+        if stamps.is_empty() {
+            let data = &self.memory[self.area(index)];
+            let mut stamp = (data.len() as u32).to_be_bytes().to_vec();
+            stamp.extend([0, 0xFF]);
+            stamp.extend(checksum(data).to_be_bytes());
+            stamps.push(stamp);
+        }
+        if start == 0 {
+            return Some(Some((stamps.len() as u16).to_be_bytes().to_vec()));
+        }
+        let found = stamps.get(start - 1..start - 1 + count);
+        Some(found.map(<[_]>::concat))
+    }
+
+    fn write_stamp(&mut self, index: usize, range: &[u8], value: &[u8]) -> Option<Vec<u8>> {
+        let (count, start) = elements(range);
+        if count == 0 || start == 0 || value.is_empty() || !value.len().is_multiple_of(count) {
+            return None;
+        }
+        let stamps = &mut self.stamps[index];
+        if stamps.len() < start - 1 + count {
+            stamps.resize(start - 1 + count, Vec::new());
+        }
+        for (stamp, element) in stamps[start - 1..]
+            .iter_mut()
+            .zip(value.chunks(value.len() / count))
+        {
+            *stamp = element.to_vec();
+        }
+        Some(value.to_vec())
     }
 
     fn write_property(&mut self, object: u8, id: u8, value: &[u8]) -> Option<Vec<u8>> {
@@ -298,7 +374,10 @@ impl SimulatedDevice {
     /// Frees the memory of an unloaded object, or reserves some while loading.
     fn reserve(&mut self, index: usize, value: &[u8]) {
         match (self.load_states[index], value) {
-            (UNLOADED, _) => self.reserved[index] = 0,
+            (UNLOADED, _) => {
+                self.reserved[index] = 0;
+                self.stamps[index].clear();
+            }
             (LOADING, [3, 0x0B, a, b, c, d, mode, fill, ..]) => {
                 let size = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
                 if size > AREAS[index].len() {
@@ -336,15 +415,29 @@ impl SimulatedDevice {
             ids.iter().find(|i| **i == id)
         };
         match found {
-            Some(id) => vec![object, *id, index, 0x80, 0, 1, 0x33],
+            Some(id) => {
+                let count = if *id == PID_STAMP { 255 } else { 1 };
+                vec![object, *id, index, 0x80, 0, count, 0x33]
+            }
             None => vec![object, id, index, 0, 0, 0, 0],
         }
     }
 }
 
-/// CRC-16 with the polynomial 0x1021 that starts with 0xFFFF.
+/// Number of elements and the first one, which counts from 1.
+fn elements(range: &[u8]) -> (usize, usize) {
+    match range {
+        [count, start, ..] => (
+            usize::from(count >> 4),
+            usize::from(count & 15) << 8 | usize::from(*start),
+        ),
+        _ => (0, 0),
+    }
+}
+
+/// CRC-16 with the polynomial 0x1021, as open source KNX software calculates it.
 fn checksum(data: &[u8]) -> u16 {
-    data.iter().fold(0xFFFF, |start, byte| {
+    data.iter().fold(0x1D0F, |start, byte| {
         (0..8).fold(start ^ u16::from(*byte) << 8, |crc, _| {
             let shifted = crc << 1;
             if crc & 0x8000 == 0 {

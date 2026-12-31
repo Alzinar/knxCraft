@@ -157,6 +157,7 @@ it can get an individual address.
 
 ETS also reads the manufacturer, so a product may need `0/12=` with its manufacturer code. With
 `07B0` instead of `0705`, the device is of the type System B. That was not tried with ETS yet.
+With `0/56=00FE`, the telegrams may be longer, which is faster for devices with much memory.
 
 In ETS, add a connection of the type KNXnet/IP Tunnelling (UDP) to 127.0.0.1, port 3671,
 and choose it before you program. Use a project made for tests. The recording contains

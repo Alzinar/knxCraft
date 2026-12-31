@@ -26,21 +26,21 @@ limits here are only about programming.
 
 | Device | Version | Supported | Tested | Comment |
 |---|---|---|---|---|
-| AKD-0224V.02 LED controller, 2 channels | 2.6 | yes | yes | Tested: changed links |
-| AKD-0224V.02 LED controller, 2 channels | 2.8 | yes | yes | Tested: changed links |
-| AKD-0424R.02 LED controller, 4 channels/RGBW, rail mounted | 2.5 | yes | yes | Tested: changed links |
-| AKD-0424V.02 LED controller, 4 channels/RGBW | 2.5 | yes | yes | Tested: changed links |
-| AKD-0424V.02 LED controller, 4 channels/RGBW | 2.6 | yes | yes | Tested: changed links |
-| AKD-0424V.02 LED controller, 4 channels/RGBW | 2.8 | yes | yes | Tested: changed links |
+| AKD-0224V.02 LED controller, 2 channels | 2.6 | yes | yes | |
+| AKD-0224V.02 LED controller, 2 channels | 2.8 | yes | yes | |
+| AKD-0424R.02 LED controller, 4 channels/RGBW, rail mounted | 2.5 | yes | yes | |
+| AKD-0424V.02 LED controller, 4 channels/RGBW | 2.5 | yes | yes | |
+| AKD-0424V.02 LED controller, 4 channels/RGBW | 2.6 | yes | yes | |
+| AKD-0424V.02 LED controller, 4 channels/RGBW | 2.8 | yes | yes | |
 | AKH-0600.03 heating actuator, 6 channels | 3.3 | no | no | System type 0x07B0 (System B) |
 | AKH-0800.03 heating actuator, 8 channels | 3.3 | no | no | System type 0x07B0 (System B) |
 | AMS-1216.03 switch actuator with current measurement, 12 channels | 3.0 | yes | no | |
 | BE-02001.02 push button interface, 2 channels | 3.2 | yes | no | |
-| BE-GT2Tx.02 glass push button II Smart | 3.1 | yes | simulator | Compared: full download, changed links |
-| BE-TAL55T4.01 push button Light 55, 4 buttons | 1.4 | yes | yes | Tested: changed settings and links |
-| BE-TAL55T4.01 push button Light 55, 4 buttons | 1.5 | yes | simulator | Compared: full download, changed settings and links |
-| BE-TAL63T4.01 push button Light 63, 4 buttons | 1.4 | yes | no | Same application program as BE-TAL55T4.01 |
-| JAL-01UP.02 shutter actuator, 1 channel | 3.8 | yes | yes | Tested: changed links, before 0.1.5. That version wrote a wrong interface type (PEI), which is fixed but was not tested again |
+| BE-GT2Tx.02 glass push button II Smart | 3.1 | yes | simulator | |
+| BE-TAL55T4.01 push button Light 55, 4 buttons | 1.4 | yes | yes | |
+| BE-TAL55T4.01 push button Light 55, 4 buttons | 1.5 | yes | simulator | |
+| BE-TAL63T4.01 push button Light 63, 4 buttons | 1.4 | yes | no | |
+| JAL-01UP.02 shutter actuator, 1 channel | 3.8 | yes | yes | |
 | SCN-BWM55T.G2 motion detector | 4.4 | partly | no | Only settings [^init] |
 | SCN-G360D3.03 glass presence detector | 4.4 | partly | no | Only settings [^init] |
 | SCN-G360K3.03 glass presence detector | 4.4 | partly | no | Only settings [^init] |

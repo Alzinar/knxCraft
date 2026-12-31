@@ -218,5 +218,37 @@ fn a_system_b_device_decides_where_the_content_is_stored() {
     assert_eq!(device.read_property(1, 27, 1).unwrap()[..4], [0, 0, 0, 4]);
 
     control(&mut device, start);
-    assert_eq!(control(&mut device, reserve(0xFF, 0xFF)), [LOAD_ERROR]);
+    assert_eq!(
+        control(&mut device, [3, 0x0B, 0, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0]),
+        [LOAD_ERROR]
+    );
+}
+
+#[test]
+fn a_system_b_device_has_room_for_large_settings() {
+    let mut device = SimulatedDevice::new(DEVICE, 0x07B0);
+    let mut ask = |tpdu: &[u8]| device.handle(1, tpdu).pop().unwrap();
+    ask(&[0x03, 0xD7, 4, 5, 0x10, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // 295390 bytes, filled with FF.
+    let reserve = [3, 0x0B, 0, 4, 0x81, 0xDE, 1, 0xFF, 0, 0];
+    let answer = ask(&[&[0x03, 0xD7, 4, 5, 0x10, 1][..], &reserve].concat());
+    assert_eq!(answer[6..], [LOADING]);
+    let place = ask(&[0x03, 0xD5, 4, 7, 0x10, 1]);
+    let start = u32::from_be_bytes(place[6..].try_into().unwrap());
+    let [_, a, b, c] = (start + 295_388).to_be_bytes();
+
+    let write = |data: &[u8]| [&[0x01, 0xFB, data.len() as u8, a, b, c], data].concat();
+    assert_eq!(ask(&write(&[1, 2])), [0x01, 0xFC, 0, a, b, c]);
+    // The last byte is outside.
+    assert_eq!(ask(&write(&[1, 2, 3])), [0x01, 0xFC, 0xFC, a, b, c]);
+    let answer = ask(&[0x01, 0xFD, 2, a, b, c]);
+    assert_eq!(answer, [0x01, 0xFE, 0, a, b, c, 1, 2]);
+
+    for number in 1..=2 {
+        let stamp = [0, 0, 0, number, 0, 0x32, 0, 0, 0, 0];
+        ask(&[&[0x03, 0xD7, 4, 27, 0x10, number][..], &stamp].concat());
+    }
+    let answer = ask(&[0x03, 0xD5, 4, 27, 0x20, 1]);
+    assert_eq!(answer[2..6], [4, 27, 0x20, 1]);
+    assert_eq!((answer.len(), answer[9], answer[19]), (26, 1, 2));
 }
