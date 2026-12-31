@@ -1,7 +1,7 @@
 //! Compares the telegrams of KnxCraft with a recording of ETS.
 //!
 //! `cargo run -p knx-load --example compare_recording -- <log of knx-sim> <device address>
-//! <project>@<first line>-<last line>... [<object>/<property>=<hex>]...`
+//! <project>@<first line>-<last line>... [<object>/<property>=<hex>]... [mem/<address>=<hex>]...`
 //!
 //! Each project was exported after the download in these lines. The first
 //! download loads everything, the others only what has changed. Nothing is sent
@@ -13,7 +13,7 @@
 //! compared as one. For settings at addresses above 0xFFFF, bytes that the device
 //! has already are left out: ETS repeats some of them.
 //!
-//! For system type 0x0701, all bytes that the device has already are left out: ETS
+//! For the system types 0x0701 and 0x0012 (bus coupling unit 1), all bytes that the device has already are left out: ETS
 //! reads the memory first and writes only what differs.
 //!
 //! An interface of system type 0x0012 has the first state from the start, and
@@ -40,6 +40,7 @@ fn main() -> Result<()> {
     let address = arguments.next().ok_or(USAGE)?;
     let number = parse_address(&address).ok_or(USAGE)?;
     let mut properties = Vec::new();
+    let mut memory_content: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut steps = Vec::new();
     for argument in arguments {
         if let Some((path, lines)) = argument.rsplit_once('@') {
@@ -51,6 +52,10 @@ fn main() -> Result<()> {
             let (object, id) = key.split_once('/').ok_or(USAGE)?;
             let value = (0..value.len() / 2).map(|i| u8::from_str_radix(&value[2 * i..][..2], 16));
             let value = value.collect::<std::result::Result<Vec<_>, _>>()?;
+            if object == "mem" {
+                memory_content.push((usize::from_str_radix(id, 16)?, value));
+                continue;
+            }
             let key = (object.parse()?, id.parse()?);
             properties.push((key, value));
         }
@@ -64,7 +69,12 @@ fn main() -> Result<()> {
         simulated.load_states = [0; 5];
     }
     simulated.properties.extend(properties);
-    let is_interface = mask_version == 0x0012;
+    for (start, value) in &memory_content {
+        simulated.memory[*start..][..value.len()].copy_from_slice(value);
+    }
+    let first = &steps[0].0.1;
+    let is_interface = mask_version == 0x0012 && first.has_extended_memory;
+    let is_bcu_1 = mask_version == 0x0012 && !is_interface;
     if is_interface {
         let image = &steps[0].0.1;
         let settings = &image.segments[0];
@@ -82,9 +92,10 @@ fn main() -> Result<()> {
     let mut tunnel = Tunnel::connect(interface)?;
     let mut is_same = true;
     let memory = || {
-        let has_only_changes = mask_version == 0x0701;
+        let has_only_changes = mask_version == 0x0701 || is_bcu_1;
         Memory {
             has_only_changes,
+            has_control: mask_version == 0x0701,
             // The simulated device starts like this.
             fill: has_only_changes.then_some(0),
             ..Memory::default()
@@ -158,6 +169,7 @@ fn sent(recording: &[Telegram]) -> impl Iterator<Item = String> {
 struct Memory {
     /// ETS leaves out what the device has already.
     has_only_changes: bool,
+    has_control: bool,
     fill: Option<u8>,
     bytes: HashMap<usize, u8>,
 }
@@ -168,7 +180,7 @@ impl Memory {
         let before = self.bytes.insert(address, byte).or(self.fill);
         // The start of the load control of 0x0701 is an action.
         let counts_always = match self.has_only_changes {
-            true => (0x0104..0x010F).contains(&address),
+            true => self.has_control && (0x0104..0x010F).contains(&address),
             false => address <= 0xFFFF,
         };
         counts_always || before != Some(byte)

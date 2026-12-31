@@ -5,7 +5,8 @@ use knx_ip::Device;
 
 use crate::{
     APPLICATION, Block, DEFAULT_KEY, Error, LOAD_CONTROL, PID_LOAD_CONTROL, PID_MANUFACTURER,
-    PID_MAX_APDU, PID_SERIAL_NUMBER, begin, load_control, parse_hex, same, set_verify_mode,
+    PID_MAX_APDU, PID_PROGRAM_VERSION, PID_SERIAL_NUMBER, bcu1, begin, load_control, parse_hex,
+    same, set_verify_mode,
 };
 
 /// Load states of the objects 1 to 4 in the memory of 0x0701 and 0x0705.
@@ -20,6 +21,11 @@ const PID_SERVICE_CONTROL: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
+    /// 0x0010 to 0x0013, bus coupling units 1.
+    Bcu1 {
+        system_type: u16,
+        hardware: u8,
+    },
     /// 0x0021, a bus coupling unit 2.
     Bcu2,
     System701,
@@ -70,6 +76,7 @@ impl Family {
     /// What every connection starts with.
     pub fn begin(self, device: &mut Device) -> Result<(), Error> {
         match self {
+            Self::Bcu1 { system_type, .. } => bcu1::check_type(device, system_type),
             Self::System705 => begin(device, 0x0705),
             Self::System701 => begin(device, 0x0701),
             Self::Bcu2 => {
@@ -87,19 +94,22 @@ impl Family {
     /// The old system types were only recorded with a simulated device, and ETS
     /// did not ask 0x0701 for its manufacturer. So it may be missing there, or
     /// name the developer of the application.
-    pub fn check_manufacturer(
+    pub fn check_hardware(
         self,
         device: &mut Device,
         manufacturer: u16,
         original: Option<u16>,
     ) -> Result<(), Error> {
+        if let Self::Bcu1 { hardware, .. } = self {
+            return bcu1::check_hardware(device, manufacturer, original, hardware);
+        }
         let found = device.read_property(0, PID_MANUFACTURER, 1);
         let found = match self {
             Self::System701 => match optional(found)? {
                 Some(found) => found,
                 None => return Ok(()),
             },
-            Self::System705 | Self::Bcu2 => found?,
+            _ => found?,
         };
         if self != Self::System705 && original.is_some_and(|o| found == o.to_be_bytes()) {
             return Ok(());
@@ -109,6 +119,7 @@ impl Family {
 
     pub fn state(self, device: &mut Device, machine: u8) -> Result<u8, Error> {
         let is_in_memory = match self {
+            Self::Bcu1 { .. } => return bcu1::state(device),
             Self::System701 => true,
             Self::System705 => machine >= APPLICATION,
             Self::Bcu2 => false,
@@ -119,6 +130,14 @@ impl Family {
             device.read_property(machine, PID_LOAD_CONTROL, 1)?
         };
         Ok(state.first().copied().unwrap_or(0))
+    }
+
+    /// Manufacturer, number and version of the application in the device.
+    pub fn application(self, device: &mut Device) -> Result<Vec<u8>, Error> {
+        match self {
+            Self::Bcu1 { .. } => bcu1::application(device),
+            _ => Ok(device.read_property(APPLICATION, PID_PROGRAM_VERSION, 1)?),
+        }
     }
 
     /// Comes before everything else that changes the device.
@@ -165,7 +184,7 @@ impl Family {
         match self {
             // It reads everything back instead.
             Self::System701 => Ok(()),
-            Self::System705 | Self::Bcu2 => set_verify_mode(device),
+            _ => set_verify_mode(device),
         }
     }
 

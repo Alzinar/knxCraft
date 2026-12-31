@@ -366,6 +366,8 @@ fn build(
         write_defaults(program, visible, &mut segments, &mut problems);
     }
     let mut properties = Vec::new();
+    let mut in_use = Vec::new();
+    let mut always = Vec::new();
     for_each_place(program, visible, &mut |place| {
         let Some((segment_id, offset)) = place.memory else {
             properties.extend(property_setting(program, visible, &place));
@@ -398,17 +400,13 @@ fn build(
             if unused == Unused::GetsDefault || !is_always {
                 return;
             }
-            // These get their default in any case, which matters only if the
-            // fixed data has something else.
+            // These get their default in any case.
             let default = place.element.attribute("Value").unwrap_or_default();
             let value_type = program.value_type(place.element);
             let default = value_type.and_then(|value_type| value_type.encode(default));
-            let mut with_default = segment.clone();
             if let Some(default) = default.filter(|d| d.len() * 8 >= place.bits) {
-                with_default.write(offset, place.bits, &default);
-            }
-            if with_default.data != segment.data {
-                problems.push(format!("{name}: is written although it is not in use"));
+                let range = offset..offset + place.bits;
+                always.push((segment_id.to_owned(), range, default, name.to_owned()));
             }
             return;
         };
@@ -417,6 +415,7 @@ fn build(
             .and_then(|value_type| value_type.encode(value));
         match encoded {
             Some(encoded) if encoded.len() * 8 >= place.bits => {
+                in_use.push((segment_id.to_owned(), offset..offset + place.bits));
                 segment.write(offset, place.bits, &encoded);
             }
             _ if program
@@ -428,6 +427,21 @@ fn build(
             _ => {}
         }
     });
+    for (id, range, default, name) in always {
+        let Some(segment) = segments.iter_mut().find(|s| s.id == id) else {
+            continue;
+        };
+        let before = segment.data.clone();
+        segment.write(range.start, range.len(), &default);
+        let is_shared = in_use
+            .iter()
+            .any(|(other, bits)| *other == id && bits.start < range.end && range.start < bits.end);
+        // Which one counts then was not recorded.
+        if is_shared && segment.data != before {
+            segment.data = before;
+            problems.push(format!("{name}: is written although it is not in use"));
+        }
+    }
     for segment in &mut segments {
         for (hidden, setting) in segment.hidden.iter_mut().zip(&segment.settings) {
             *hidden = setting & !*hidden;

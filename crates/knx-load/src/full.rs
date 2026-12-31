@@ -10,8 +10,8 @@ use knx_project::{DeviceImage, Form, Segment, SegmentKind};
 use crate::{
     ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Family, Job,
     LOAD_COMPLETED, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, Step, UNLOAD, UNLOADED,
-    address_table, association_table, family, interface, number, reserve, shared_tables, system_b,
-    task, task_control_1, task_control_2, task_pointers,
+    address_table, association_table, bcu1, family, interface, number, reserve, shared_tables,
+    system_b, task, task_control_1, task_control_2, task_pointers,
 };
 
 /// Kind of memory that keeps its content without power.
@@ -54,12 +54,20 @@ impl FullDownload {
                 system_b: Some(areas),
             });
         }
-        if image.mask_version == interface::SYSTEM_TYPE {
+        if interface::is_interface(image) {
             return Err(unsupported(
                 "loading a new interface, because that also writes its settings for the network",
             ));
         }
         let job = Job::new(image)?;
+        if job.is_bcu_1() {
+            let area = bcu1::for_new_device(image, &job)?;
+            return Ok(Self {
+                job,
+                steps: vec![Action::Memory(area)],
+                system_b: None,
+            });
+        }
         let tables = image.tables.clone().map_err(Error::Unsupported)?;
         let Form::Fixed {
             addresses_size,
@@ -348,6 +356,9 @@ impl FullDownload {
         self.job.identify_hardware(&mut device)?;
         *started = true;
         let family = self.job.family;
+        if self.job.is_bcu_1() {
+            return bcu1::write(device, self.writes(), report);
+        }
         if self.job.is_prepared {
             family.prepare(&mut device)?;
         }

@@ -133,10 +133,11 @@ connection, unless the user agrees to `skip_identity_check`.
 
 ## Limits
 
-- Only devices of the system types 0x0021, 0x0701, 0x0705 and 0x07B0 (System B), and the
-  settings of interfaces of the type 0x0012, with the load steps that KnxCraft knows. Except
-  for 0x07B0, the product has to have its own load procedure. The order of the telegrams was compared with a
-  recording of ETS 6.4.1 for one push button: it is the same.
+- Only devices of the system types 0x0010 to 0x0013 (bus coupling unit 1), 0x0021, 0x0701,
+  0x0705 and 0x07B0 (System B), and the settings of interfaces of the type 0x0012, with the
+  load steps that KnxCraft knows. For 0x0021, 0x0701 and 0x0705, the product has to have its own
+  load procedure. The order of the telegrams was compared with a recording of ETS 6.4.1 for one
+  push button: it is the same.
 - Changed links, and settings that show or hide group objects, are programmed too. In six
   recordings of ETS 6.4.1 with one push button, KnxCraft sends the same telegrams.
   [Supported devices](supported-devices.md) lists the products that were programmed this way
@@ -150,6 +151,10 @@ connection, unless the user agrees to `skip_identity_check`.
   of ETS 6.4.1 with a weather station and a heating actuator, for a new device, settings and
   links, both have the same effect. ETS repeats some settings that stay as they are. No real
   device of this type was programmed yet. Loading a new one can take many minutes.
+- For a bus coupling unit 1, the types 0x0010 to 0x0013, ETS uses its own load procedure, and
+  KnxCraft only programs products with that. With the Siemens AP 562/02 of the type 0x0012, both
+  send the same telegrams for a new device, settings and links. The other three types have the
+  same procedure in the master data, but were not recorded. No real one was programmed yet.
 - For the types 0x0701 (Siemens AP 257/22) and 0x0021 (Siemens N 524 and AP 254/02), a new
   device, settings and links were compared with recordings of ETS 6.4.1: both send the same
   telegrams. The other side was a simulated device, and no real one was programmed yet.

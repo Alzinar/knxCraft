@@ -4,7 +4,7 @@
 //! Three tables belong together: the group addresses that the device listens
 //! to, the associations between them and the objects, and the flags and sizes of
 //! the objects. Their form was compared with recordings of ETS 6.4.1 for
-//! devices of the system types 0x0021, 0x0701, 0x0705 and 0x07B0 (System B).
+//! devices of the system types 0x0012, 0x0021, 0x0701, 0x0705 and 0x07B0 (System B).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,11 +32,14 @@ const SIZES: [&str; 15] = [
 
 /// System type whose devices decide where their tables are.
 const SYSTEM_B: &str = "MV-07B0";
-/// System type with short pointers.
+/// System types with short pointers.
+const BCU_1: [&str; 4] = ["MV-0010", "MV-0011", "MV-0012", "MV-0013"];
 const BCU_2: &str = "MV-0021";
+/// This is always set for a bus coupling unit 1.
+const BCU_1_FLAG: u8 = 1 << 7;
 /// It leaves one byte free after its addresses.
 const BCU_2_FREE: u32 = 1;
-const BCU_2_POINTER: u32 = 0x0111;
+const SHORT_POINTER: u32 = 0x0111;
 /// Number of an address for an object without links there.
 pub const NO_ADDRESS: u16 = 0xFE;
 /// System B also has this flag. For other devices, the application knows it.
@@ -55,7 +58,7 @@ pub struct Tables {
     pub associations_at: u32,
     /// Position of the group address, which starts at 1, and number of the
     /// object. The first one of an object is the address that it sends to. For
-    /// system type 0x0021, it is the one at the position of the object.
+    /// bus coupling units, it is the one at the position of the object.
     pub associations: Vec<(u16, u16)>,
     pub objects_at: u32,
     /// The whole table of the objects.
@@ -78,8 +81,8 @@ pub enum Form {
         /// The table of the associations comes right after the one of the
         /// addresses, and not at the place of the product. Both end here.
         shared_end: Option<u32>,
-        /// Where the device finds the table of the associations. Only system
-        /// type 0x0021 has this byte in its memory for the settings.
+        /// Where the device finds the table of the associations. Only bus
+        /// coupling units have this byte in their memory for the settings.
         associations_pointer: Option<u32>,
     },
     /// All counts and numbers have two bytes, and so has each object.
@@ -99,13 +102,15 @@ pub(crate) fn build(
         return system_b(&links, element, program, visible);
     }
     let root = program.root();
-    let is_bcu_2 = root.attribute("MaskVersion") == Some(BCU_2);
+    let system_type = root.attribute("MaskVersion").unwrap_or_default();
+    let is_bcu_1 = BCU_1.contains(&system_type);
+    let is_short = is_bcu_1 || system_type == BCU_2;
     let place = |name: &str| -> Result<(u16, &Segment, usize), String> {
         let known = || {
             let table = table(root, name)?;
             let id = table.attribute("CodeSegment")?;
             let offset: usize = table.attribute("Offset").unwrap_or("0").parse().ok()?;
-            if offset != 0 && !(is_bcu_2 && name == "ComObjectTable") {
+            if offset != 0 && !is_bcu_1 && !(is_short && name == "ComObjectTable") {
                 return None;
             }
             let segment = segments.iter().find(|s| s.id == id)?;
@@ -121,11 +126,21 @@ pub(crate) fn build(
     let (associations_at, associations_memory, max_associations) = place("AssociationTable")?;
     let (objects_at, objects_memory, _) = place("ComObjectTable")?;
 
-    let fits = |count: usize, max: usize, segment: &Segment| {
-        count <= max.min(255) && 2 * count < segment.data.len()
+    // All tables of a bus coupling unit 1 are in the same part of the memory.
+    let room = |at: u16, segment: &Segment, entries: usize| {
+        let offset = (u32::from(at) - segment.kind.start()) as usize;
+        let rest = segment.data.len().saturating_sub(offset);
+        if is_bcu_1 {
+            rest.min(1 + 2 * entries)
+        } else {
+            rest
+        }
     };
+    let addresses_room = room(addresses_at, addresses_memory, max_addresses + 1);
+    let associations_room = room(associations_at, associations_memory, max_associations);
+    let fits = |count: usize, max: usize, room: usize| count <= max.min(255) && 2 * count < room;
     // The address of the device itself counts too.
-    if !fits(links.addresses.len() + 1, max_addresses, addresses_memory) {
+    if !fits(links.addresses.len() + 1, max_addresses, addresses_room) {
         return Err(NO_ROOM.to_owned());
     }
 
@@ -136,19 +151,19 @@ pub(crate) fn build(
         return Err(format!("group object {number}"));
     }
     let count = last.map_or(0, |last| usize::from(last) + 1);
-    let associations = if is_bcu_2 {
+    let associations = if is_short {
         short_associations(&links, count as u16)
     } else {
         links.associations.clone()
     };
-    if !fits(associations.len(), max_associations, associations_memory) {
+    if !fits(associations.len(), max_associations, associations_room) {
         return Err(NO_ROOM.to_owned());
     }
     let mut product_list = Vec::new();
     for part in root.elements().filter(|e| e.name != "ModuleDefs") {
         collect(part, "ComObject", &mut product_list);
     }
-    let pointer = if is_bcu_2 { 1 } else { 2 };
+    let pointer = if is_short { 1 } else { 2 };
     let (head, size) = (1 + pointer, pointer + 2);
     let objects_offset = u32::from(objects_at) - objects_memory.kind.start();
     let objects = objects_memory.data.get(objects_offset as usize..);
@@ -166,7 +181,7 @@ pub(crate) fn build(
             let object = product_list
                 .iter()
                 .find(|object| object.attribute("Number") == Some(own.as_str()));
-            entry[0] = match object.filter(|_| is_bcu_2) {
+            entry[0] = match object.filter(|_| is_short) {
                 Some(object) => {
                     let flags = hidden_flags(object);
                     flags.ok_or_else(|| format!("the priority of the object {number}"))?
@@ -186,18 +201,26 @@ pub(crate) fn build(
         }
         let known = entry_of(object, instance, visible)?;
         // There, the product says in which part of the memory the value is.
-        let part = if is_bcu_2 { entry[0] & SHORT_PART } else { 0 };
+        let part = if is_short { entry[0] & SHORT_PART } else { 0 };
         entry.copy_from_slice(&[known[0] | part, known[1]]);
+    }
+    if is_bcu_1 {
+        for entry in objects[head..].chunks_mut(size) {
+            entry[pointer] |= BCU_1_FLAG;
+        }
     }
     let mut associations_at = u32::from(associations_at);
     let shared_end = if root.attribute("DynamicTableManagement") == Some("true") {
-        let addresses_end = u32::from(addresses_at) + addresses_memory.data.len() as u32;
+        let addresses_end = u32::from(addresses_at) + addresses_room as u32;
         if addresses_end != associations_at {
             return Err("the tables for the links are not next to each other".to_owned());
         }
-        let end = associations_at + associations_memory.data.len() as u32;
-        let free = if is_bcu_2 { BCU_2_FREE } else { 0 };
+        let end = associations_at + associations_room as u32;
+        let free = if system_type == BCU_2 { BCU_2_FREE } else { 0 };
         associations_at = u32::from(addresses_at) + 3 + 2 * links.addresses.len() as u32 + free;
+        if associations_at + 1 + 2 * associations.len() as u32 > end {
+            return Err(NO_ROOM.to_owned());
+        }
         Some(end)
     } else {
         None
@@ -209,7 +232,7 @@ pub(crate) fn build(
             associations_size: 1 + 2 * max_associations,
             product_objects,
             shared_end,
-            associations_pointer: is_bcu_2.then_some(BCU_2_POINTER),
+            associations_pointer: is_short.then_some(SHORT_POINTER),
         },
         addresses_at: addresses_at.into(),
         addresses: links.addresses,
