@@ -81,7 +81,7 @@ impl Server {
         let download = FullDownload::new(&image).map_err(text)?;
         let address = parse_address(&device.address)
             .ok_or_else(|| format!("{} is no individual address", device.address))?;
-        let interface = interface(arguments, &project.file)?;
+        let interface = interface(arguments, Some(&project.file))?;
 
         let mut tunnel = connect(&interface)?;
         let has_address = is_used(&mut tunnel, address).map_err(text)?;

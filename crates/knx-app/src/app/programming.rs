@@ -10,6 +10,7 @@ use egui::{Context, Ui};
 use knx_project::{Device, Error, GroupAddressStyle, Loaded, ProjectFile};
 
 use super::{App, Command, Dialog, Open};
+use crate::connect::ConnectForm;
 use crate::model::device_label;
 use crate::program::{
     Answer, Check, Checked, Event, Item, Mark, Plan, ProgramForm, Progress, RowState, State,
@@ -206,22 +207,12 @@ impl App {
         if ids.is_empty() {
             return;
         }
-        let interfaces = open.model.devices.iter().filter(|device| {
-            let tunnels = open.file.secure_tunnels(&device.address);
-            tunnels.is_ok_and(|tunnels| !tunnels.is_empty())
-        });
-        let interfaces = interfaces.map(|device| (device.address.clone(), device_label(device)));
-        let names = open.model.devices.iter();
-        let names = names.map(|device| (device.address.clone(), device_label(device)));
-        let mut form = ProgramForm::new(
-            ids,
-            self.connection.clone(),
-            interfaces.collect(),
-            names.collect(),
-        );
+        let project = Some((&*open.file, &*open.model));
+        let mut connect = ConnectForm::new(self.connection.clone(), project);
         if let Some(finder) = &self.finder {
-            form.search(ctx, Arc::clone(finder));
+            connect.search(ctx, Arc::clone(finder));
         }
+        let form = ProgramForm::new(ids, connect);
         self.dialog = Some(Dialog::Program(Box::new(form)));
     }
 
@@ -257,11 +248,11 @@ impl App {
         let (Some(open), Some(Dialog::Program(form))) = (&mut self.open, &mut self.dialog) else {
             return;
         };
-        let interface = match form.connection.interface(&open.file) {
+        let interface = match form.connect.connection.interface(Some(&open.file)) {
             Ok(interface) => interface,
             Err(problem) => return form.ask_again(problem),
         };
-        self.connection = form.connection.clone();
+        self.connection = form.connect.connection.clone();
         let items = form.devices.iter().filter_map(|id| {
             let devices = &mut open.devices;
             let position = open.model.position(id)?;
@@ -294,7 +285,7 @@ impl App {
         };
         let Some(open) = &self.open else { return };
         // The keys were there for the check just now.
-        let Ok(interface) = self.connection.interface(&open.file) else {
+        let Ok(interface) = self.connection.interface(Some(&open.file)) else {
             return;
         };
         let is_stopped = Arc::new(AtomicBool::new(false));

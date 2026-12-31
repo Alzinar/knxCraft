@@ -19,7 +19,7 @@ use knx_project::{
 };
 use serde_json::{Value, json};
 
-use crate::{commission, devices, groups, locations, secret};
+use crate::{commission, devices, groups, locations, recording, secret};
 
 pub(crate) type Outcome = Result<Value, String>;
 
@@ -28,6 +28,7 @@ pub struct Server {
     pub(crate) projects: HashMap<String, Project>,
     plans: HashMap<String, Plan>,
     pub(crate) commissionings: HashMap<String, commission::Plan>,
+    pub(crate) recordings: HashMap<String, recording::Recording>,
     last_handle: u32,
 }
 
@@ -91,6 +92,7 @@ pub fn list() -> Value {
         "additionalProperties": false
     });
     let commissioning = commission::list(&interface);
+    let recording = recording::list(&interface);
     let mut tools = vec![
         tool(
             "open_project",
@@ -214,6 +216,7 @@ pub fn list() -> Value {
     tools.splice(position..position, more);
     tools.extend(commissioning);
     tools.push(find_interfaces_tool());
+    tools.extend(recording);
     Value::Array(tools)
 }
 
@@ -267,6 +270,9 @@ impl Server {
             "plan_commissioning" => self.plan_commissioning(&arguments),
             "commission_device" => self.commission_device(&arguments),
             "find_interfaces" => find_interfaces(&arguments),
+            "start_recording" => self.start_recording(&arguments),
+            "read_recording" => self.read_recording(&arguments),
+            "control_recording" => self.control_recording(&arguments),
             _ => return None,
         })
     }
@@ -526,7 +532,7 @@ impl Server {
         }
         let (job, old_job) = jobs((&device, &image), (&old_device, &old_image)).map_err(text)?;
         let has_new_links = !device.has_same_objects(&old_device);
-        let interface = interface(arguments, &project.file)?;
+        let interface = interface(arguments, Some(&project.file))?;
         let settings = changed_settings(&project.file, &device, &old_device)?;
 
         let mut tunnel = connect(&interface)?;
@@ -691,6 +697,28 @@ impl<'a> Arguments<'a> {
         }
     }
 
+    /// A number from 0 on.
+    pub(crate) fn count(&self, name: &str, default: u64) -> Result<u64, String> {
+        match self.0.get(name) {
+            None | Some(Value::Null) => Ok(default),
+            Some(value) => value
+                .as_u64()
+                .ok_or_else(|| format!("the argument {name} must be a number from 0 on")),
+        }
+    }
+
+    pub(crate) fn list(&self, name: &str) -> Result<Vec<&'a str>, String> {
+        let invalid = || format!("the argument {name} must be a list of texts");
+        match self.0.get(name) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(entries)) => entries
+                .iter()
+                .map(|entry| entry.as_str().ok_or_else(invalid))
+                .collect(),
+            Some(_) => Err(invalid()),
+        }
+    }
+
     pub(crate) fn language(&self) -> Result<&'a str, String> {
         Ok(self.optional("language")?.unwrap_or("en"))
     }
@@ -803,7 +831,11 @@ fn changed_objects(style: GroupAddressStyle, device: &Device, old: &Device) -> V
     found
 }
 
-pub(crate) fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<Interface, String> {
+/// Without a project, there are no keys for KNX IP Secure.
+pub(crate) fn interface(
+    arguments: &Arguments,
+    project: Option<&ProjectFile>,
+) -> Result<Interface, String> {
     let settings = arguments
         .0
         .get("interface")
@@ -814,6 +846,7 @@ pub(crate) fn interface(arguments: &Arguments, project: &ProjectFile) -> Result<
     let user = match Arguments(settings).optional("secure_device")? {
         None => None,
         Some(address) => {
+            let project = project.ok_or("secure_device needs a project, which has the keys")?;
             let tunnels = project.secure_tunnels(address).map_err(text)?;
             let skips_check = settings.get("skip_identity_check") == Some(&Value::Bool(true));
             let tunnel = tunnels
@@ -848,7 +881,7 @@ fn find_interfaces_tool() -> Value {
         "find_interfaces",
         "Searches the local network for KNX IP interfaces, for about 3 seconds. The host, port \
          and individual address in the answer are for the argument interface of \
-         plan_programming and plan_commissioning. Sends nothing to the bus.",
+         the other tools. Sends nothing to the bus.",
         [true, false],
         json!({
             "host": {

@@ -35,6 +35,13 @@ pub struct Device {
 }
 
 impl Device {
+    /// What tells the device apart best: its name, its description or its product.
+    pub fn display_name(&self) -> &str {
+        let names = [&self.name, &self.description, &self.product];
+        let name = names.into_iter().find(|name| !name.is_empty());
+        name.map_or("", String::as_str)
+    }
+
     /// Whether all visible settings have the same values.
     pub fn has_same_settings(&self, other: &Self) -> bool {
         let content = |device: &Self| -> Vec<_> {

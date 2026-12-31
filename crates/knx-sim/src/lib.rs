@@ -8,6 +8,7 @@ mod device;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use knx_ip::crypto;
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -31,6 +32,8 @@ pub struct Simulator {
     pub recorder: Option<Recorder>,
     /// Open connections: channel, type, next number to send, expected number.
     channels: Vec<Channel>,
+    /// Frames that wait until the server can send them.
+    waiting: Vec<Vec<u8>>,
 }
 
 struct Channel {
@@ -60,7 +63,35 @@ impl Simulator {
             device,
             recorder: None,
             channels: Vec::new(),
+            waiting: Vec::new(),
         }))
+    }
+
+    /// Whether a client has a tunnel now.
+    pub fn has_tunnel(&self) -> bool {
+        self.channels.iter().any(|c| c.kind == TUNNEL_TYPE)
+    }
+
+    /// Another device sends a telegram to a group address. Only over UDP.
+    pub fn send_to_group(&mut self, source: u16, group: u16, tpdu: &[u8]) {
+        let mut cemi = vec![INDICATION, 0, 0xBC, 0xE0];
+        cemi.extend(source.to_be_bytes());
+        cemi.extend(group.to_be_bytes());
+        cemi.push(tpdu.len() as u8 - 1);
+        cemi.extend(tpdu);
+        for channel in self.channels.iter_mut().filter(|c| c.kind == TUNNEL_TYPE) {
+            let head = [4, channel.id, channel.sent, 0];
+            self.waiting.push(build(0x0420, &[&head, &cemi]));
+            channel.sent = channel.sent.wrapping_add(1);
+        }
+    }
+
+    /// The interface ends all connections by itself. Only over UDP.
+    pub fn hang_up(&mut self) {
+        for channel in self.channels.drain(..) {
+            let request = build(0x0209, &[&[channel.id, 0], &[8, 1, 0, 0, 0, 0, 0, 0]]);
+            self.waiting.push(request);
+        }
     }
 
     /// Handles a frame and returns the answers. `local` is the own endpoint.
@@ -260,9 +291,25 @@ fn description() -> Vec<u8> {
 pub fn serve_udp(simulator: &Shared, socket: &UdpSocket) -> io::Result<()> {
     let local = socket.local_addr()?;
     let mut buffer = [0; 2048];
+    let mut client = None;
+    socket.set_read_timeout(Some(Duration::from_millis(20)))?;
     loop {
+        if let Some(client) = client {
+            let waiting = std::mem::take(&mut lock(simulator).waiting);
+            for frame in waiting {
+                socket.send_to(&frame, client)?;
+            }
+        }
         let (length, sender) = match socket.recv_from(&mut buffer) {
             Ok(received) => received,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
             // Windows reports here that an earlier answer found no receiver.
             Err(e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
             Err(e) => return Err(e),
@@ -270,6 +317,7 @@ pub fn serve_udp(simulator: &Shared, socket: &UdpSocket) -> io::Result<()> {
         if !sender.ip().is_loopback() {
             continue;
         }
+        client = Some(sender);
         let answers = lock(simulator).handle(&buffer[..length], local, false);
         for answer in answers {
             socket.send_to(&answer, sender)?;

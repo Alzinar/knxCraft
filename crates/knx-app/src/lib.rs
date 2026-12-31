@@ -1,6 +1,7 @@
 //! KnxCraft, the graphical app for KNX projects. It shows and edits them.
 
 mod app;
+mod connect;
 mod drag;
 mod edit;
 mod editor;
@@ -10,6 +11,7 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod mac;
 mod model;
+mod monitor;
 mod program;
 mod style;
 mod texts;

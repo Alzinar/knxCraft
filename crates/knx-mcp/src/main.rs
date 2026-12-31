@@ -7,6 +7,7 @@ mod devices;
 mod groups;
 mod locations;
 mod protocol;
+mod recording;
 mod secret;
 mod tools;
 

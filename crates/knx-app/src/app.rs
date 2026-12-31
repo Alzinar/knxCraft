@@ -8,8 +8,8 @@ mod programming;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use eframe::egui;
@@ -21,13 +21,15 @@ use knx_project::{
     Error, GroupAddressStyle, Place, PlaceKind, Product, ProductFile, ProjectFile, location_types,
 };
 
+use crate::connect::{Connection, Finder};
 use crate::drag::Drop;
 use crate::edit::{Change, Edit, Edited, NewKind, Version, go};
 use crate::editor::{Editor, Output, new_entries};
 use crate::forms::{Answer, DeviceForm, LocationForm, NewForm, Picker, ProjectForm};
 use crate::icons::{Icon, paint_choice, paint_icon};
 use crate::model::{Model, Selection, fingerprint};
-use crate::program::{self, Connection, Finder, ProgramForm, Progress, Status};
+use crate::monitor::{self, Monitor};
+use crate::program::{self, ProgramForm, Progress, Status};
 use crate::style;
 use crate::texts::{Language, Texts};
 use crate::tree::{Actions, Node, Tree};
@@ -44,6 +46,7 @@ pub const REDO: KeyboardShortcut =
 pub const QUIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
 const LANGUAGE_KEY: &str = "language";
 const CONNECTION_KEY: &str = "connection";
+const MONITOR_KEY: &str = "monitor";
 /// Fingerprints of files that KnxCraft has changed.
 const OWN_FILES_KEY: &str = "own_files";
 const MAX_OWN_FILES: usize = 100;
@@ -177,6 +180,8 @@ pub enum Command {
     Redo,
     Language(Language),
     About,
+    /// Opens the window with the telegrams on the bus.
+    Monitor,
     /// Something new near the selection.
     New(NewKind, Selection),
     /// A device in a part of a building, by ID, or without a room.
@@ -221,6 +226,8 @@ pub struct App {
     /// How programming went. Waits until no dialog is open.
     results: Option<Progress>,
     may_leave_interrupted: bool,
+    /// Shared with its window, which is drawn on its own.
+    monitor: Arc<Mutex<Monitor>>,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::mac::NativeMenu>,
 }
@@ -254,6 +261,7 @@ impl App {
             last_run: 0,
             results: None,
             may_leave_interrupted: false,
+            monitor: Arc::new(Mutex::new(Monitor::new(language))),
             #[cfg(target_os = "macos")]
             native_menu: None,
         }
@@ -271,7 +279,12 @@ impl App {
 
     /// Offers the interfaces that this finds when devices are programmed.
     pub fn find_interfaces_with(&mut self, finder: Finder) {
+        self.monitor().find_interfaces_with(Arc::clone(&finder));
         self.finder = Some(finder);
+    }
+
+    fn monitor(&self) -> MutexGuard<'_, Monitor> {
+        self.monitor.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Then the window has neither a menu nor a title bar of its own.
@@ -286,7 +299,8 @@ impl App {
     fn native_menu(&mut self, ctx: &Context) -> Option<Command> {
         use crate::mac::{Choice, State};
 
-        let is_typing = ctx.text_edit_focused();
+        let is_elsewhere = crate::mac::focused_window(ctx) != egui::ViewportId::ROOT;
+        let is_typing = is_elsewhere || ctx.text_edit_focused();
         let open = self.open.as_ref();
         let state = State {
             language: self.language,
@@ -302,6 +316,7 @@ impl App {
         for choice in menu.choices(ctx) {
             match choice {
                 Choice::View(view) => self.view = view,
+                Choice::Monitor => command = Some(Command::Monitor),
                 Choice::Language(language) if language != self.language => {
                     command = Some(Command::Language(language));
                 }
@@ -322,7 +337,10 @@ impl App {
         let own = storage.and_then(|storage| storage.get_string(OWN_FILES_KEY));
         let own = own.unwrap_or_default();
         let connection = storage.and_then(|storage| storage.get_string(CONNECTION_KEY));
-        app.connection = Connection::restored(&connection.unwrap_or_default());
+        let connection = connection.unwrap_or_default();
+        app.connection = Connection::restored(&connection);
+        let monitor = storage.and_then(|storage| storage.get_string(MONITOR_KEY));
+        app.monitor().connection = Connection::restored(&monitor.unwrap_or(connection));
         app.own_files = own.split(',').filter_map(|n| n.parse().ok()).collect();
         app
     }
@@ -598,6 +616,7 @@ impl App {
                 let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
                 self.message(t.about, version);
             }
+            Command::Monitor => self.open_monitor(ctx),
             Command::Undo => self.go(ctx, true),
             Command::Redo => self.go(ctx, false),
             Command::Save => self.save(),
@@ -938,6 +957,9 @@ impl App {
                 let can_redo = open.is_some_and(|open| !open.redo.is_empty());
                 menu_entry(ui, t.undo, Some(UNDO), can_undo, Command::Undo, command);
                 menu_entry(ui, t.redo, Some(REDO), can_redo, Command::Redo, command);
+            });
+            ui.menu_button(t.view, |ui| {
+                menu_entry(ui, t.monitor, None, true, Command::Monitor, command);
             });
             ui.menu_button(t.language, |ui| {
                 for language in Language::ALL {
@@ -1312,6 +1334,21 @@ impl App {
         }
     }
 
+    fn open_monitor(&self, ctx: &Context) {
+        self.monitor().is_open = true;
+        ctx.send_viewport_cmd_to(monitor::window_id(), ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    /// The window with the telegrams, as long as it is open.
+    fn show_monitor(&self, ctx: &Context) {
+        let project = self.open.as_ref();
+        let project = project.map(|open| (Arc::clone(&open.file), Arc::clone(&open.model)));
+        if self.monitor().update(self.language, project) {
+            monitor::show(ctx, &self.monitor, self.language.texts());
+        }
+    }
+
     /// Keeps the window open as long as there is something to save.
     fn check_quit(&mut self, ctx: &Context) {
         if !ctx.input(|input| input.viewport().close_requested()) || self.may_quit {
@@ -1443,7 +1480,11 @@ impl eframe::App for App {
             self.select(selection);
             ctx.request_repaint();
         }
-        if let Some(command) = command.or(out.command) {
+        let command = command.or(out.command);
+        if command == Some(Command::Monitor) {
+            // Has nothing to do with what else is going on.
+            self.open_monitor(&ctx);
+        } else if let Some(command) = command {
             self.command(&ctx, command);
         }
         if self.dialog.is_none()
@@ -1458,20 +1499,29 @@ impl eframe::App for App {
             self.carry_out(&ctx, frame, command);
             ctx.request_repaint();
         }
+        self.show_monitor(&ctx);
     }
 
     #[cfg(target_os = "macos")]
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
         if let Some(menu) = &mut self.native_menu {
-            input.events.append(&mut menu.keys);
+            input.events.extend(menu.take_keys(input.viewport_id));
         }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(CONNECTION_KEY, self.connection.stored());
+        storage.set_string(MONITOR_KEY, self.monitor().connection.stored());
         storage.set_string(LANGUAGE_KEY, self.language.code().to_owned());
         let own: Vec<_> = self.own_files.iter().map(u64::to_string).collect();
         storage.set_string(OWN_FILES_KEY, own.join(","));
+    }
+}
+
+impl std::ops::Drop for App {
+    /// The interface gets its tunnel back before the program ends.
+    fn drop(&mut self) {
+        self.monitor().end();
     }
 }
 

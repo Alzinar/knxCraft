@@ -339,7 +339,7 @@ fn place_address(place: &Place, parent: &str) -> String {
     }
 }
 
-fn place_label(place: &Place, address: &str, t: &Texts) -> String {
+pub fn place_label(place: &Place, address: &str, t: &Texts) -> String {
     let name = if place.name.is_empty() {
         t.place(&place.kind)
     } else {
@@ -361,11 +361,7 @@ fn device_node(device: &Device, parent: &str) -> Node {
 }
 
 pub fn device_name(device: &Device) -> &str {
-    let names = [&device.name, &device.description, &device.product];
-    names
-        .into_iter()
-        .find(|name| !name.is_empty())
-        .map_or("", String::as_str)
+    device.display_name()
 }
 
 pub fn device_label(device: &Device) -> String {

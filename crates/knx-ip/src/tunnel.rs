@@ -118,6 +118,11 @@ impl Tunnel {
         &self.recording
     }
 
+    /// Without this, the recording of a tunnel that stays open grows forever.
+    pub fn clear_recording(&mut self) {
+        self.recording.clear();
+    }
+
     /// Sends a telegram in the cEMI format.
     pub fn send(&mut self, cemi: &[u8]) -> Result<(), Error> {
         if !self.is_alive() {

@@ -206,6 +206,36 @@ texts! {
     sending_note: "Das Objekt sendet auf diese Gruppenadresse.", "The object sends to this group address.";
     hidden: "ausgeblendet", "hidden";
     view: "Darstellung", "View";
+    monitor: "Diagnose-Ansicht", "Diagnostics view";
+    start_recording: "Start", "Start";
+    pause: "Pause", "Pause";
+    resume: "Fortsetzen", "Resume";
+    stop_recording: "Beenden", "Stop";
+    clear: "Löschen", "Clear";
+    clear_note: "Löscht alle empfangenen Telegramme aus der Liste.", "Removes all received telegrams from the list.";
+    other_interface: "Ändern…", "Change…";
+    not_recording: "Keine Aufzeichnung", "Not recording";
+    recording: "Aufzeichnung läuft", "Recording";
+    paused: "Pausiert. Telegramme werden jetzt nicht aufgezeichnet.", "Paused. Telegrams are not recorded now.";
+    reconnecting: "Die Verbindung ist unterbrochen und wird neu aufgebaut.", "The connection is interrupted. Trying again.";
+    connections_lost: "Unterbrechungen, bei denen Telegramme fehlen können:", "Interruptions that telegrams may be missing from:";
+    telegrams: "Telegramme", "Telegrams";
+    time: "Zeit", "Time";
+    destination: "Zieladresse", "Destination";
+    destination_name: "Zielname", "Destination name";
+    source: "Ursprungsadresse", "Source";
+    source_name: "Ursprungsname", "Source name";
+    service: "Typ", "Type";
+    telegram_value: "Wert", "Value";
+    filter: "Filter", "Filter";
+    filter_note: "Zeigt Zeilen, die diesen Text enthalten. Mit = davor muss der ganze Text übereinstimmen.", "Shows rows that contain this text. With = in front, the whole text has to match.";
+    filter_this: "Nach diesem Wert filtern", "Filter by this value";
+    reset_filter: "Filter zurücksetzen", "Reset filter";
+    places: "Orte", "Locations";
+    places_note: "Zeigt Telegramme, die ein Gerät an diesem Ort gesendet hat oder deren Gruppenadresse es verwendet.", "Shows telegrams that a device in this location has sent, or whose group address it uses.";
+    monitor_project: "Öffne ein Projekt, um Namen zu sehen und nach Gruppen und Orten zu filtern.", "Open a project to see names and to filter by groups and locations.";
+    monitor_empty: "Noch keine Telegramme.", "No telegrams yet.";
+    monitor_nothing_fits: "Kein Telegramm passt zum Filter.", "No telegram matches the filter.";
     window: "Fenster", "Window";
     help: "Hilfe", "Help";
     about: "Über KnxCraft", "About KnxCraft";
@@ -406,6 +436,10 @@ impl Texts {
                 let text = self.pick("Keine Verbindung zum Bus:", "No connection to the bus:");
                 return format!("{text} {}", self.bus_error(error));
             }
+            Problem::Monitor(error) => {
+                let text = self.pick("Keine Verbindung zum Bus:", "No connection to the bus:");
+                return format!("{text} {}", self.bus_error(error));
+            }
             Problem::Load(error) => return self.load_error(error),
         };
         text.to_owned()
@@ -450,7 +484,7 @@ impl Texts {
         }
     }
 
-    fn bus_error(&self, error: &BusError) -> String {
+    pub fn bus_error(&self, error: &BusError) -> String {
         if !self.is_german {
             return error.to_string();
         }
