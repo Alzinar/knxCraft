@@ -124,7 +124,7 @@ jobs:
             codesign --force --sign - "$app"
             codesign --verify --strict "$app"
           fi
-          cp LICENSE docs/back-to-ets.md docs/mcp-server.md "$folder/"
+          cp LICENSE docs/back-to-ets.md docs/mcp-server.md docs/supported-devices.md "$folder/"
           # Without arguments, the tool shows its usage and ends with code 2
           code=0
           "$folder/knx-report" || code=$?
