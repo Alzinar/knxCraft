@@ -11,6 +11,7 @@ mod interface;
 mod network;
 mod secure;
 mod tunnel;
+mod wait;
 
 use std::fmt;
 
@@ -21,6 +22,7 @@ pub use interface::{Interface, PORT};
 pub use network::{NO_ADDRESS, assign_address, check_new_device, in_programming_mode, is_used};
 pub use secure::{Identity, SecureUser, crypto};
 pub use tunnel::Tunnel;
+pub use wait::read_until;
 
 #[derive(Debug)]
 #[non_exhaustive]
