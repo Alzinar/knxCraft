@@ -72,6 +72,11 @@ pub struct SimulatedDevice {
     /// What was written to the stamps of the objects 1 to 5 in System B. Each
     /// element is about one part of the reserved memory.
     stamps: [Vec<Vec<u8>>; 5],
+    /// A coupler with its settings in the memory, as all before 0x0912 are. Some
+    /// products of 0x0912 use it like that too.
+    pub is_old_coupler: bool,
+    /// Memory of the second bus coupling unit in such a coupler.
+    pub second_memory: Vec<u8>,
     pub restarts: usize,
     /// As after pressing the programming button. Ends with a restart.
     pub programming_mode: bool,
@@ -123,6 +128,8 @@ impl SimulatedDevice {
             },
             reserved: if is_system_b { [2, 2, 2, 2, 0] } else { [0; 5] },
             stamps: Default::default(),
+            is_old_coupler: matches!(mask_version, 0x0900..0x0912),
+            second_memory: vec![0; 0x0200],
             restarts: 0,
             programming_mode: false,
             connected_to: None,
@@ -299,7 +306,7 @@ impl SimulatedDevice {
             }
             (0x3C3, [count, high, low, data @ ..]) if data.len() == usize::from(*count) => {
                 let start = usize::from(u16::from_be_bytes([*high, *low]));
-                let is_allowed = self.load_states.contains(&LOADING);
+                let is_allowed = self.is_old_coupler || self.load_states.contains(&LOADING);
                 let target = self.memory.get_mut(start..start + data.len())?;
                 if is_allowed {
                     target.copy_from_slice(data);
@@ -309,6 +316,24 @@ impl SimulatedDevice {
                 let stored = self.memory.get(start..start + data.len())?;
                 verify.then(|| (0x3C2, [&body[..3], stored].concat()))
             }
+            // The second bus coupling unit of an old coupler.
+            (0x3C8, [count, high, low]) if self.is_old_coupler => {
+                let start = usize::from(u16::from_be_bytes([*high, *low]));
+                let data = self.second_memory.get(start..start + usize::from(*count))?;
+                Some((0x3C9, [body, data].concat()))
+            }
+            (0x3CA, [count, high, low, data @ ..])
+                if self.is_old_coupler && data.len() == usize::from(*count) =>
+            {
+                let start = usize::from(u16::from_be_bytes([*high, *low]));
+                let target = self.second_memory.get_mut(start..start + data.len())?;
+                target.copy_from_slice(data);
+                let control = &self.properties[&(0, PID_DEVICE_CONTROL)];
+                let verify = control[0] & VERIFY_MODE != 0;
+                verify.then(|| (0x3C9, body.to_vec()))
+            }
+            // Its state.
+            (0x3CD, _) if self.is_old_coupler => Some((0x3CE, vec![0])),
             (0x3D1, _) => Some((0x3D2, vec![0])),
             (0x3D5, [object, id, range @ ..]) => {
                 let value = match self.stamp(*object, *id, range) {

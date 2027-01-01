@@ -307,6 +307,31 @@ impl<'t> Device<'t> {
         Ok(answer[head.len()..].to_vec())
     }
 
+    /// Reads up to 11 bytes of the second bus coupling unit of an old coupler.
+    pub fn read_second_memory(&mut self, address: u16, length: usize) -> Result<Vec<u8>, Error> {
+        let length = length.min(USER_BLOCK);
+        let [high, low] = address.to_be_bytes();
+        let head = [length as u8, high, low];
+        let answer = self.request(0x3C8, &head, 0x3C9, &|a| a.get(1..3) == Some(&head[1..]))?;
+        if answer.len() != head.len() + length {
+            let place = format!("memory 0x{address:04X} of the second bus coupling unit");
+            return Err(Error::DeviceRefused(place));
+        }
+        Ok(answer[head.len()..].to_vec())
+    }
+
+    /// Writes up to 11 bytes of the second bus coupling unit of an old coupler. The
+    /// caller has to read them again.
+    pub fn write_second_memory(&mut self, address: u16, data: &[u8]) -> Result<(), Error> {
+        self.check_write()?;
+        if data.is_empty() || data.len() > USER_BLOCK {
+            return Err(Error::Protocol("length of a memory write".into()));
+        }
+        let [high, low] = address.to_be_bytes();
+        let head = [data.len() as u8, high, low];
+        self.send_data(0x3CA, &[&head[..], data].concat())
+    }
+
     /// Presents the key that opens a protected device, and returns the access
     /// level: 0 is the highest, 15 the lowest. Nothing in the device changes.
     pub fn authorize(&mut self, key: u32) -> Result<u8, Error> {

@@ -272,3 +272,15 @@ fn a_system_b_device_has_room_for_large_settings() {
     assert_eq!(answer[2..6], [4, 27, 0x20, 1]);
     assert_eq!((answer.len(), answer[9], answer[19]), (26, 1, 2));
 }
+
+#[test]
+fn an_old_coupler_has_a_second_bus_coupling_unit() {
+    let simulator = Simulator::new(SimulatedDevice::new(DEVICE, 0x0911));
+    let mut tunnel = Tunnel::connect(udp(&simulator)).unwrap();
+    let mut device = Device::connect(&mut tunnel, DEVICE, Access::ReadWrite).unwrap();
+    device.write_second_memory(0x011B, &[0x7B, 0xFF]).unwrap();
+    let found = device.read_second_memory(0x011A, 4).unwrap();
+    assert_eq!(found, [0, 0x7B, 0xFF, 0]);
+    // It has an address range of its own.
+    assert_eq!(device.read_memory(0x011A, 4).unwrap(), [0; 4]);
+}

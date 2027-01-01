@@ -15,6 +15,8 @@ Simulates a KNXnet/IP interface at 127.0.0.1:3671 with one device behind it and
 writes every telegram to the log file. With `new` as the address, the device is
 empty and waits for its individual address with the programming button pressed.
 With `mem/<address>=<hex>`, the memory has this content from the start.
+For a coupler, `second/<address>=<hex>` does the same for its second bus coupling unit.
+The mask version `0912-old` stands for a coupler 0912 with its settings in the memory.
 
 Example: knx-sim 1.1.2 0705 log.txt 0/78=000000000A01";
 
@@ -37,12 +39,17 @@ fn options(arguments: &[String]) -> Option<(SimulatedDevice, String)> {
     let [address, mask, log, properties @ ..] = arguments else {
         return None;
     };
+    let (mask, is_old_coupler) = match mask.strip_suffix("-old") {
+        Some(mask) => (mask, true),
+        None => (mask.as_str(), false),
+    };
     let mask = u16::from_str_radix(mask, 16).ok()?;
     let mut device = if address == "new" {
         SimulatedDevice::empty(mask)
     } else {
         SimulatedDevice::new(knx_ip::parse_address(address)?, mask)
     };
+    device.is_old_coupler |= is_old_coupler;
     for property in properties {
         let (key, value) = property.split_once('=')?;
         let (object, id) = key.split_once('/')?;
@@ -50,9 +57,13 @@ fn options(arguments: &[String]) -> Option<(SimulatedDevice, String)> {
             .step_by(2)
             .map(|i| u8::from_str_radix(value.get(i..i + 2)?, 16).ok())
             .collect::<Option<Vec<_>>>()?;
-        if object == "mem" {
+        if object == "mem" || object == "second" {
             let start = usize::from_str_radix(id, 16).ok()?;
-            let target = device.memory.get_mut(start..start + value.len())?;
+            let memory = match object {
+                "mem" => &mut device.memory,
+                _ => &mut device.second_memory,
+            };
+            let target = memory.get_mut(start..start + value.len())?;
             target.copy_from_slice(&value);
             continue;
         }

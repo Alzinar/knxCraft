@@ -7,7 +7,7 @@
 //! filter table is loaded comes from the KNX master data, and a recording confirms it.
 
 use knx_ip::{Access, Device, Tunnel, parse_address};
-use knx_project::DeviceImage;
+use knx_project::{DeviceImage, Segment};
 
 use crate::{
     ADDRESSES, APPLICATION, Area, Block, DEFAULT_KEY, Error, Family, Job, LOAD_COMPLETED, LOADED,
@@ -57,7 +57,12 @@ pub fn for_settings(image: &DeviceImage) -> Result<Job, Error> {
     if let Some(problem) = image.problems.first() {
         return unsupported(problem);
     }
-    if !image.segments.is_empty() || !image.properties.is_empty() {
+    // Some products define memory without using it.
+    let is_used = |segment: &Segment| {
+        let mut bits = segment.defined.iter().chain(&segment.settings);
+        bits.any(|bits| *bits != 0)
+    };
+    if image.segments.iter().any(is_used) || !image.properties.is_empty() {
         return unsupported("a setting that is not in the properties of the coupler");
     }
     let Some(address) = parse_address(&image.address) else {
