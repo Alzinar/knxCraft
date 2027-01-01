@@ -6,6 +6,7 @@ use std::ops::Range;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
+use crate::coupler::{self, FilterTable};
 use crate::devices::stored;
 use crate::groups::find_mut;
 use crate::program::{Program, Visible};
@@ -42,6 +43,12 @@ pub struct DeviceImage {
     pub problems: Vec<String>,
     /// Settings that are a property of the device instead of memory.
     pub properties: Vec<PropertySetting>,
+    /// Settings of a coupler, which are parts of properties of an object that only
+    /// its type names.
+    pub typed_properties: Vec<TypedProperty>,
+    pub filter_table: Option<FilterTable>,
+    /// A coupler of the system type 0x0912 has its settings in properties.
+    pub has_new_coupler_style: bool,
     /// The group objects and their links, or the reason why their form in the
     /// memory is unknown.
     pub tables: Result<Tables, String>,
@@ -65,6 +72,30 @@ impl SegmentKind {
             Self::Absolute(start) => start,
             Self::Relative(object) => u32::from(object) << 24,
         }
+    }
+}
+
+/// A property with settings of a coupler in some of its bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedProperty {
+    pub object_type: u8,
+    pub id: u8,
+    pub data: Vec<u8>,
+    /// The bits that settings in use have a value for.
+    pub mask: Vec<u8>,
+}
+
+impl TypedProperty {
+    /// Puts a value into the next bits after `offset`, counted from the highest
+    /// one of each byte.
+    fn write(&mut self, offset: usize, bits: usize, value: &[u8]) {
+        let size = (offset + bits).div_ceil(8);
+        if self.data.len() < size {
+            self.data.resize(size, 0);
+            self.mask.resize(size, 0);
+        }
+        write_bits(&mut self.data, offset, bits, value);
+        mark(&mut self.mask, offset, bits);
     }
 }
 
@@ -128,7 +159,9 @@ impl ProjectFile {
             .ok_or_else(|| Error::NoProductData(application.clone()))?;
         let element = self.device_element(device_id)?;
         let visible = program.evaluate(&stored(&element, Some(&program)))?;
-        build(&device, &element, &program, &visible)
+        let mut image = build(&device, &element, &program, &visible)?;
+        image.filter_table = device.filter_table;
+        Ok(image)
     }
 
     /// The place of one setting in the memory of the device. `None` if it is
@@ -278,6 +311,8 @@ struct Place<'a> {
     memory: Option<(&'a str, usize)>,
     /// The element that names a property of the device instead.
     property: Option<&'a Element>,
+    /// Offset in bits of a part of a union.
+    inner: usize,
     bits: usize,
     /// False for a part of a union that is not its default, or if another part
     /// is in use.
@@ -365,12 +400,20 @@ fn build(
     if unused == Unused::GetsDefault {
         write_defaults(program, visible, &mut segments, &mut problems);
     }
+    let is_coupler = program.system_type().is_some_and(coupler::is_coupler);
     let mut properties = Vec::new();
+    let mut typed: Vec<TypedProperty> = Vec::new();
     let mut in_use = Vec::new();
     let mut always = Vec::new();
     for_each_place(program, visible, &mut |place| {
         let Some((segment_id, offset)) = place.memory else {
-            properties.extend(property_setting(program, visible, &place));
+            if !(is_coupler && place.property.is_some()) {
+                properties.extend(property_setting(program, visible, &place));
+            } else if let Err(problem) = typed_setting(program, visible, &place, unused, &mut typed)
+            {
+                let name = place.element.attribute("Name").unwrap_or(&place.key);
+                problems.push(format!("{name}: {problem}"));
+            }
             return;
         };
         let segment = segments.iter_mut().find(|s| s.id == segment_id);
@@ -478,6 +521,11 @@ fn build(
     Ok(DeviceImage {
         address: device.address.clone(),
         properties,
+        typed_properties: typed,
+        filter_table: None,
+        has_new_coupler_style: options
+            .iter()
+            .any(|e| e.attribute("LineCoupler0912NewProgrammingStyle") == Some("true")),
         tables,
         mask_version: hex(mask, "MaskVersion")?,
         manufacturer: hex(manufacturer, "Id")?,
@@ -496,6 +544,54 @@ fn build(
         segments,
         problems,
     })
+}
+
+/// Adds a setting of a coupler to the property that has it.
+fn typed_setting(
+    program: &Program,
+    visible: &Visible,
+    place: &Place,
+    unused: Unused,
+    found: &mut Vec<TypedProperty>,
+) -> Result<(), &'static str> {
+    const UNKNOWN: &str = "the property is unknown";
+    let property = place.property.ok_or(UNKNOWN)?;
+    let number = |name| property.attribute(name).and_then(|v| v.parse::<u8>().ok());
+    let (object_type, id) = number("ObjectType")
+        .zip(number("PropertyId"))
+        .ok_or(UNKNOWN)?;
+    if property.attribute("Occurrence").is_some_and(|n| n != "0") {
+        return Err(UNKNOWN);
+    }
+    let value = match visible.values.get(&place.key) {
+        Some(value) => value,
+        None if unused == Unused::KeepsProductData => return Ok(()),
+        None if !place.can_get_default => return Ok(()),
+        None => place.element.attribute("Value").unwrap_or_default(),
+    };
+    let value_type = program.value_type(place.element);
+    let encoded = value_type.and_then(|value_type| value_type.encode(value));
+    let Some(encoded) = encoded.filter(|encoded| encoded.len() * 8 >= place.bits) else {
+        return match value_type {
+            Some(value_type) if value_type.has_no_value() => Ok(()),
+            _ => Err("the stored form of the value is unknown"),
+        };
+    };
+    let index = found
+        .iter()
+        .position(|p| (p.object_type, p.id) == (object_type, id));
+    let index = index.unwrap_or_else(|| {
+        found.push(TypedProperty {
+            object_type,
+            id,
+            data: Vec::new(),
+            mask: Vec::new(),
+        });
+        found.len() - 1
+    });
+    let offset = offset(property, "Offset") * 8 + offset(property, "BitOffset") + place.inner;
+    found[index].write(offset, place.bits, &encoded);
+    Ok(())
 }
 
 fn property_setting(
@@ -603,17 +699,21 @@ impl Segment {
     /// Bits are counted from the highest one of each byte. Only the last ones
     /// of `value` count if it is longer than `bits`.
     fn write(&mut self, offset: usize, bits: usize, value: &[u8]) {
-        let skip = value.len() * 8 - bits;
-        for index in 0..bits {
-            let source = skip + index;
-            let bit = value[source / 8] >> (7 - source % 8) & 1;
-            let target = offset + index;
-            let mask = 0x80 >> (target % 8);
-            if bit == 1 {
-                self.data[target / 8] |= mask;
-            } else {
-                self.data[target / 8] &= !mask;
-            }
+        write_bits(&mut self.data, offset, bits, value);
+    }
+}
+
+fn write_bits(data: &mut [u8], offset: usize, bits: usize, value: &[u8]) {
+    let skip = value.len() * 8 - bits;
+    for index in 0..bits {
+        let source = skip + index;
+        let bit = value[source / 8] >> (7 - source % 8) & 1;
+        let target = offset + index;
+        let mask = 0x80 >> (target % 8);
+        if bit == 1 {
+            data[target / 8] |= mask;
+        } else {
+            data[target / 8] &= !mask;
         }
     }
 }
@@ -672,6 +772,7 @@ fn for_each_place(program: &Program, visible: &Visible, visit: &mut dyn FnMut(Pl
                     element,
                     memory: memory.map(|(segment, outer)| (segment, outer + inner)),
                     property,
+                    inner,
                     bits: program.value_type(element).map_or(0, |t| t.bits()),
                     can_get_default,
                 });

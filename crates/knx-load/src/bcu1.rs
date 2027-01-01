@@ -82,6 +82,7 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
         links: None,
         system_b: None,
         interface: None,
+        coupler: None,
     })
 }
 

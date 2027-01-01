@@ -177,7 +177,7 @@ impl Server {
         // A plan is good for one time.
         self.commissionings.remove(handle);
         let mut answer = json!({
-            "result": "The device has its address, was loaded and restarted. Its memory was read \
+            "result": "The device has its address, was loaded. It restarted, unless it is a coupler. Its memory was read \
                 again and holds what was written. Save the project to keep this state."
         });
         if let Some(error) = log_error {

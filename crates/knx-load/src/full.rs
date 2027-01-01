@@ -10,8 +10,8 @@ use knx_project::{DeviceImage, Form, Segment, SegmentKind, Tables};
 use crate::{
     ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Family, Job,
     LOAD_COMPLETED, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, Step, UNLOAD, UNLOADED,
-    address_table, association_table, bcu1, family, interface, number, reserve, shared_tables,
-    system_b, task, task_control_1, task_control_2, task_pointers,
+    address_table, association_table, bcu1, coupler, family, interface, number, reserve,
+    shared_tables, system_b, task, task_control_1, task_control_2, task_pointers,
 };
 
 /// Kind of memory that keeps its content without power.
@@ -96,6 +96,15 @@ impl FullDownload {
             ));
         }
         let job = Job::new(image)?;
+        if job.coupler.is_some() {
+            let job = Job::with_links(image, image, true)?;
+            let steps = job.areas.iter().cloned().map(Action::Memory);
+            return Ok(Self {
+                steps: steps.collect(),
+                job,
+                system_b: None,
+            });
+        }
         if job.is_bcu_1() {
             let area = bcu1::for_new_device(image, &job)?;
             return Ok(Self {
@@ -316,7 +325,9 @@ impl FullDownload {
     /// Checks that the device is the right one, and that it has no application
     /// or exactly this content. Nothing in the device can change.
     pub fn check(&self, tunnel: &mut Tunnel) -> Result<(), Error> {
-        let state = {
+        let state = if let Some(coupler) = &self.job.coupler {
+            coupler.state(&self.job, tunnel)?
+        } else {
             let mut device = Device::connect(tunnel, self.job.address, Access::ReadOnly)?;
             match &self.job.system_b {
                 Some(system_b) => system_b.application_state(&self.job, &mut device)?,
@@ -390,6 +401,9 @@ impl FullDownload {
         if let (Some(system_b), Some(areas)) = (&self.job.system_b, &self.system_b) {
             return system_b.write_new(&self.job, tunnel, areas, started, report);
         }
+        if let Some(coupler) = &self.job.coupler {
+            return coupler.write(&self.job, tunnel, coupler::Kind::New, started, report);
+        }
         let total = self.writes().iter().map(|block| block.data.len()).sum();
         let mut done = 0;
         report(Step::Writing { done, total });
@@ -432,6 +446,9 @@ impl FullDownload {
     }
 
     fn verify(&self, tunnel: &mut Tunnel) -> Result<(), Error> {
+        if let Some(coupler) = &self.job.coupler {
+            return coupler.verify(&self.job, tunnel);
+        }
         let mut device = Device::connect(tunnel, self.job.address, Access::ReadOnly)?;
         if let Some(system_b) = &self.job.system_b {
             // The device has answered each write with what it has stored. So only

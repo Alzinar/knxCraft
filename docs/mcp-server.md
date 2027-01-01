@@ -134,7 +134,7 @@ connection, unless the user agrees to `skip_identity_check`.
 ## Limits
 
 - Only devices of the system types 0x0010 to 0x0013 (bus coupling unit 1), 0x0020, 0x0021,
-  0x0025, 0x0701, 0x0705 and 0x07B0 (System B), and the settings of interfaces of the type
+  0x0025, 0x0701, 0x0705, 0x07B0 (System B) and 0x0912 (couplers), and the settings of interfaces of the type
   0x0012, with the load steps that KnxCraft knows. For 0x0020, 0x0021, 0x0025, 0x0701 and
   0x0705, the product has to have its own load procedure. The order of the telegrams was
   compared with a recording of ETS 6.4.1 for one push button: it is the same.
@@ -159,6 +159,18 @@ connection, unless the user agrees to `skip_identity_check`.
   (Siemens N 262E/11), a new device, settings and links were compared with recordings of
   ETS 6.4.1: both send the same telegrams. The other side was a simulated device, and no real
   one was programmed yet. The type 0x0020 has the same procedure in the master data as 0x0021, but was not recorded.
+- For a coupler of the type 0x0912 (Siemens N 140/13), the telegrams of a new device and of a
+  changed setting are the same as in two recordings of ETS 6.4.1. Only products that keep their
+  settings in properties are programmed, and only as a line or backbone coupler, so with the
+  address x.y.0. A repeater is refused, and so are group addresses that were added to the filter
+  table by hand. `plan_programming` shows the group addresses that the coupler lets through from
+  now on, or no longer.
+  - The filter table holds the addresses that are used on both sides of the coupler, and those
+    that the project always lets through. The first rule follows the description of KNX and was
+    not seen in a recording yet.
+  - A link of any device can change the filter table. Then only the table is written. The order
+    of these telegrams comes from the master data and was not recorded yet.
+  - No real coupler was programmed yet.
 - For an interface of the type 0x0012 (MDT SCN-IP000.03), only its settings are programmed.
   Its IP address, name and tunnel addresses stay as they are, and a new one needs ETS. In a
   recording of ETS 6.4.1, both send the same telegrams when a setting changes. The device

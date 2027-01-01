@@ -86,6 +86,7 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
             application: [m2, n1, n2, image.application_version],
             hardware: segment.data[(HARDWARE - START) as usize],
         }),
+        coupler: None,
     })
 }
 

@@ -19,6 +19,7 @@ pub const LOAD_ERROR: u8 = 3;
 
 const SYSTEM_B: u16 = 0x07B0;
 const INTERFACE: u16 = 0x0012;
+const COUPLER: u16 = 0x0912;
 /// System type that is loaded through its memory.
 const MEMORY_CONTROL: u16 = 0x0701;
 /// Return codes of the extended memory services.
@@ -33,6 +34,9 @@ const PID_PROGRAM_VERSION: u8 = 13;
 const PID_DEVICE_CONTROL: u8 = 14;
 const PID_TABLE: u8 = 23;
 const PID_STAMP: u8 = 27;
+/// Property of an object of the type 6 that clears the filter table of a coupler.
+const PID_FILTER_CONTROL: u8 = 56;
+const FILTER_TABLE: Range<usize> = 0x0200..0x2200;
 /// Object with the associations.
 const ASSOCIATIONS: u8 = 2;
 /// Data type of elements with 4 bytes: two for the address, two for the object.
@@ -83,6 +87,8 @@ impl SimulatedDevice {
         let is_system_b = mask_version == SYSTEM_B;
         let object_types: &[u8] = if is_system_b {
             &[0, 1, 2, 9, 3, 4]
+        } else if mask_version == COUPLER {
+            &[0, 6]
         } else {
             &[0, 1, 2, 3, 4]
         };
@@ -92,6 +98,11 @@ impl SimulatedDevice {
         properties.insert((0, 11), vec![0, 0xFA, 0, 0, 0, 2]);
         properties.insert((0, PID_DEVICE_CONTROL), vec![0]);
         properties.insert((0, 56), vec![0, 15]);
+        if mask_version == COUPLER {
+            for id in [52, 53, 54, 55, 57, 201] {
+                properties.insert((1, id), vec![0]);
+            }
+        }
         if is_system_b {
             properties.insert((4, PID_PROGRAM_VERSION), vec![0; 5]);
             properties.insert((5, PID_PROGRAM_VERSION), vec![0; 5]);
@@ -269,6 +280,34 @@ impl SimulatedDevice {
                 let verify = control[0] & VERIFY_MODE != 0;
                 let stored = self.memory.get(range)?;
                 verify.then(|| (0x2C1, [&body[..3], stored].concat()))
+            }
+            // A function of a coupler. The answer has a return code.
+            (0x2C7, [object, PID_FILTER_CONTROL, _, service @ ..])
+                if self.properties.get(&(*object, PID_OBJECT_TYPE)) == Some(&vec![0, 6]) =>
+            {
+                if service.first() == Some(&1) {
+                    self.memory[FILTER_TABLE].fill(0);
+                }
+                let head = [*object, PID_FILTER_CONTROL, 0];
+                Some((0x2C9, [&head, service].concat()))
+            }
+            // The filter table of a coupler.
+            (0x3C1, [count, high, low]) => {
+                let start = usize::from(u16::from_be_bytes([*high, *low]));
+                let data = self.memory.get(start..start + usize::from(*count))?;
+                Some((0x3C2, [body, data].concat()))
+            }
+            (0x3C3, [count, high, low, data @ ..]) if data.len() == usize::from(*count) => {
+                let start = usize::from(u16::from_be_bytes([*high, *low]));
+                let is_allowed = self.load_states.contains(&LOADING);
+                let target = self.memory.get_mut(start..start + data.len())?;
+                if is_allowed {
+                    target.copy_from_slice(data);
+                }
+                let control = &self.properties[&(0, PID_DEVICE_CONTROL)];
+                let verify = control[0] & VERIFY_MODE != 0;
+                let stored = self.memory.get(start..start + data.len())?;
+                verify.then(|| (0x3C2, [&body[..3], stored].concat()))
             }
             (0x3D1, _) => Some((0x3D2, vec![0])),
             (0x3D5, [object, id, range @ ..]) => {

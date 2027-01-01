@@ -210,7 +210,7 @@ impl Family {
 }
 
 /// `None` if the device does not have the property.
-fn optional(result: Result<Vec<u8>, knx_ip::Error>) -> Result<Option<Vec<u8>>, Error> {
+pub fn optional(result: Result<Vec<u8>, knx_ip::Error>) -> Result<Option<Vec<u8>>, Error> {
     match result {
         Ok(found) => Ok(Some(found)),
         Err(knx_ip::Error::DeviceRefused(_)) => Ok(None),

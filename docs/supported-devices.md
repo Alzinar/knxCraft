@@ -55,6 +55,7 @@ limits here are only about programming.
 
 | Device | Version | Supported | Tested | Comment |
 |---|---|---|---|---|
+| 5WG1 140-1AB13 line/backbone coupler N 140/13 | 3.2 | partly | simulator | Not as a repeater, and not if group addresses were added to its filter table by hand |
 | 5WG1 254-3EY02 dual sensor AP 254/02 | 1.2 | yes | simulator | |
 | 5WG1 257-3AB22 weather station GPS AP 257/22 | 0.1 | yes | simulator | |
 | 5WG1 262-1EB11 binary input N 262E/11 | 0.3 | yes | simulator | |

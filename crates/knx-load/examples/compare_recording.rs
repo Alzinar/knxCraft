@@ -191,7 +191,9 @@ impl Memory {
 fn changes(texts: impl Iterator<Item = String>, memory: &mut Memory) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut end = None;
-    for text in texts.filter(|text| text.contains("Write") || text.ends_with(" Restart")) {
+    // The last three are for the filter table of a coupler.
+    let services = ["Write", " Restart", " 0x2C7 ", " 0x3C0", " 0x3C3 "];
+    for text in texts.filter(|text| services.iter().any(|name| text.contains(name))) {
         let Some((start, bytes)) = memory_write(&text) else {
             // The device fills its memory for the settings: mode 1 and the byte.
             if let Some((_, reserve)) =

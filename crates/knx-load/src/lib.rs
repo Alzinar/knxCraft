@@ -6,11 +6,12 @@
 //! what will change, ask, and be sure that nothing else changes.
 //!
 //! The order of the telegrams was taken from recordings of ETS 6.4.1 with
-//! devices of the system types 0x0021, 0x0025, 0x0701, 0x0705 and 0x07B0 (System B), and
-//! devices and an interface of the system type 0x0012. The system types 0x0010, 0x0011,
+//! devices of the system types 0x0021, 0x0025, 0x0701, 0x0705, 0x07B0 (System B) and 0x0912
+//! (couplers), and devices and an interface of the system type 0x0012. The system types 0x0010, 0x0011,
 //! 0x0013 and 0x0020 are loaded like their relatives. Other system types are refused.
 
 mod bcu1;
+mod coupler;
 mod family;
 mod full;
 mod interface;
@@ -25,6 +26,7 @@ use knx_project::{
     Device as ProjectDevice, DeviceImage, Form, HiddenSetting, NO_ADDRESS, SegmentKind, Tables,
 };
 
+use coupler::Coupler;
 use family::Family;
 pub use full::FullDownload;
 use interface::Interface;
@@ -253,6 +255,7 @@ pub struct Job {
     links: Option<Links>,
     system_b: Option<SystemB>,
     interface: Option<Interface>,
+    coupler: Option<Coupler>,
 }
 
 /// A state of a device in the project, with its memory.
@@ -384,6 +387,9 @@ impl Job {
         if (0x0010..=0x0013).contains(&image.mask_version) {
             return bcu1::for_settings(image, other);
         }
+        if coupler::SYSTEM_TYPES.contains(&image.mask_version) {
+            return coupler::for_settings(image);
+        }
         let Some(family) = Family::of(image.mask_version) else {
             return unsupported(format!("system type 0x{:04X}", image.mask_version));
         };
@@ -481,6 +487,7 @@ impl Job {
             links: None,
             system_b: None,
             interface: None,
+            coupler: None,
         })
     }
 
@@ -501,6 +508,9 @@ impl Job {
         if job.interface.is_some() {
             // It has no group objects.
             return Ok(job);
+        }
+        if job.coupler.is_some() {
+            return coupler::with_table(job, image, other, with_settings);
         }
         let (own, other) = (tables(image)?, tables(other)?);
         let area = |machine: u8, address: u32, mut data: Vec<u8>, other: Vec<u8>| {
@@ -708,7 +718,7 @@ impl Job {
 
     /// Whether this job is also about the group objects and their links.
     pub fn writes_links(&self) -> bool {
-        self.links.is_some()
+        self.links.is_some() || self.coupler.as_ref().is_some_and(Coupler::writes_table)
     }
 
     /// Writes hidden settings too if the product gives them a value, and keeps
@@ -832,6 +842,12 @@ impl Job {
         if let Some(interface) = &self.interface {
             return interface.read(self, tunnel);
         }
+        if let Some(coupler) = &self.coupler {
+            return match coupler.read(self, tunnel)? {
+                (memory, LOADED) => Ok(memory),
+                (_, state) => Err(Error::NotLoaded(state)),
+            };
+        }
         let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
         if let Some(system_b) = &self.system_b {
             return system_b.read(self, &mut device);
@@ -908,6 +924,9 @@ impl Job {
                     system_b.write(self, tunnel, &areas, &memory, started, report)
                 }
                 (_, Some(interface)) => interface.write(self, tunnel, &areas, started, report),
+                _ if let Some(coupler) = &self.coupler => {
+                    coupler.write(self, tunnel, coupler::Kind::Update, started, report)
+                }
                 _ => self.write(tunnel, &areas, started, report),
             };
             match result {
@@ -948,6 +967,12 @@ impl Job {
     ) -> Result<Vec<Block>, Error> {
         let (memory, is_interrupted) = if let Some(interface) = &self.interface {
             (interface.read(self, tunnel)?, started)
+        } else if let Some(coupler) = &self.coupler {
+            let (memory, state) = coupler.read(self, tunnel)?;
+            if state != LOADED && state != LOADING {
+                return Err(Error::NotLoaded(state));
+            }
+            (memory, started || state == LOADING)
         } else if let Some(system_b) = &self.system_b {
             let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
             system_b.read_again(self, &mut device, expected, started)?
@@ -975,8 +1000,9 @@ impl Job {
                     let other = other.data.get(offset);
                     other.is_some_and(|other| (other ^ byte) & !kept == 0)
                 };
-                let is_temporary =
-                    self.is_bcu_1() && bcu1::is_temporary(block.address + offset as u32, *byte);
+                let address = block.address + offset as u32;
+                let is_temporary = self.is_bcu_1() && bcu1::is_temporary(address, *byte)
+                    || self.coupler.is_some() && coupler::is_temporary(address, *byte);
                 let is_new = is_interrupted && (is(new) || is_temporary);
                 if old.address != block.address || !is(old) && !is_new {
                     return Err(Error::MemoryChanged(block.address + offset as u32));

@@ -293,6 +293,11 @@ impl<'a> Program<'a> {
         self.text(self.root, "Name").unwrap_or_default()
     }
 
+    /// For example `MV-0705`.
+    pub fn system_type(&self) -> Option<&'a str> {
+        self.root.attribute("MaskVersion")
+    }
+
     pub fn version(&self) -> Option<u32> {
         self.root.attribute("ApplicationVersion")?.parse().ok()
     }

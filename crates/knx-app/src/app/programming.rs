@@ -86,6 +86,9 @@ impl Devices {
             // user has set everything back.
             loaded.parameters |= was_loaded.parameters && device.has_same_settings(original);
             loaded.group_objects |= was_loaded.group_objects && device.has_same_objects(original);
+            // An edit of another device can change the filter table of a coupler.
+            // The file does not note that.
+            loaded.group_objects &= device.changed_filter(original).is_empty();
         }
         Some(loaded)
     }

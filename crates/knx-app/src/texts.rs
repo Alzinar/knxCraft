@@ -338,6 +338,8 @@ texts! {
     before: "Im Gerät", "In the device";
     after: "Neu", "After";
     up_to_date: "Das Gerät ist schon auf dem Stand des Projekts.", "The device is up to date with the project already.";
+    filter_added: "Der Koppler leitet zusätzlich weiter", "The coupler also lets through";
+    filter_removed: "Der Koppler leitet nicht mehr weiter", "The coupler no longer lets through";
     links_untested: "Verknüpfungen und Kommunikationsobjekte hat KnxCraft bisher erst in einen Typ von echten Tastern geschrieben. Andere Produkte und ein unterbrochenes Laden in ein echtes Gerät sind nicht erprobt.", "So far, KnxCraft has written links and group objects to only one type of real push button. Other products, and an interrupted download to a real device, have not been tried.";
     repeat_note: "Der letzte Versuch wurde unterbrochen. Er wird wiederholt, damit das Gerät wieder arbeitet.", "The last attempt was interrupted. It is repeated so that the device works again.";
     unknown: "Das Projekt war schon beim Öffnen geändert. Deshalb ist nicht bekannt, was das Gerät jetzt enthält, und KnxCraft schreibt auch das, was hier nicht aufgeführt ist.", "The project was changed before it was opened. So it is not known what the device has now, and KnxCraft also writes what is not listed here.";
