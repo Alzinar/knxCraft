@@ -303,7 +303,7 @@ fn a_link_of_another_device_changes_the_filter_table() {
         [
             "PropertyWrite object 1 property 5 01",
             "0x2C7 01 38 00 01",
-            "PropertyWrite object 0 property 14 04",
+            // The verify mode is still on.
             "0x3C0",
             "0x3C3 01 03 40 20",
             "0x3C3 01 07 00 02",

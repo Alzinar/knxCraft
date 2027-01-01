@@ -1337,8 +1337,10 @@ fn load_control(
 
 fn set_verify_mode(device: &mut Device) -> Result<(), Error> {
     let control = device.read_property(0, PID_DEVICE_CONTROL, 1)?;
-    let control = control.first().copied().unwrap_or(0) | VERIFY_MODE;
-    device.write_property(0, PID_DEVICE_CONTROL, 1, &[control])?;
+    let control = control.first().copied().unwrap_or(0);
+    if control & VERIFY_MODE == 0 {
+        device.write_property(0, PID_DEVICE_CONTROL, 1, &[control | VERIFY_MODE])?;
+    }
     Ok(())
 }
 

@@ -4,7 +4,7 @@
 //!
 //! The order of the telegrams comes from recordings of ETS 6.4.1 with the
 //! Siemens N 140/13, for a new coupler and for a changed setting. How only the
-//! filter table is loaded comes from the KNX master data.
+//! filter table is loaded comes from the KNX master data, and a recording confirms it.
 
 use knx_ip::{Access, Device, Tunnel, parse_address};
 use knx_project::DeviceImage;
