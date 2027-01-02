@@ -402,7 +402,8 @@ impl FullDownload {
             return system_b.write_new(&self.job, tunnel, areas, started, report);
         }
         if let Some(coupler) = &self.job.coupler {
-            return coupler.write(&self.job, tunnel, coupler::Kind::New, started, report);
+            let (job, kind) = (&self.job, coupler::Kind::New);
+            return coupler.write(job, &job.areas, tunnel, kind, started, report);
         }
         let total = self.writes().iter().map(|block| block.data.len()).sum();
         let mut done = 0;

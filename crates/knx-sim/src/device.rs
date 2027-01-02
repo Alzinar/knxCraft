@@ -77,6 +77,9 @@ pub struct SimulatedDevice {
     pub is_old_coupler: bool,
     /// Memory of the second bus coupling unit in such a coupler.
     pub second_memory: Vec<u8>,
+    /// Whether such a coupler clears its filter table when it restarts. It is not known
+    /// what real ones do.
+    pub clears_filter_table: bool,
     pub restarts: usize,
     /// As after pressing the programming button. Ends with a restart.
     pub programming_mode: bool,
@@ -130,6 +133,7 @@ impl SimulatedDevice {
             stamps: Default::default(),
             is_old_coupler: matches!(mask_version, 0x0900..0x0912),
             second_memory: vec![0; 0x0200],
+            clears_filter_table: false,
             restarts: 0,
             programming_mode: false,
             connected_to: None,
@@ -203,6 +207,9 @@ impl SimulatedDevice {
         let mut answers = vec![ack];
         if service == 0x380 {
             self.restarts += 1;
+            if self.clears_filter_table {
+                self.memory[FILTER_TABLE].fill(0);
+            }
             self.programming_mode = false;
             self.connected_to = None;
             self.properties.insert((0, PID_DEVICE_CONTROL), vec![0]);

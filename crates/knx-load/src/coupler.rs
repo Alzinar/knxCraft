@@ -12,7 +12,7 @@ use knx_project::{DeviceImage, Segment};
 use crate::{
     ADDRESSES, APPLICATION, Area, Block, DEFAULT_KEY, Error, Family, Job, LOAD_COMPLETED, LOADED,
     LOADING, PID_LOAD_CONTROL, PID_MANUFACTURER, PID_MAX_APDU, PID_SERIAL_NUMBER, START_LOADING,
-    Step, UNLOAD, UNLOADED, family::optional, load_control, number, parse_hex, same,
+    Step, UNLOAD, UNLOADED, family::optional, load_control, number, old_coupler, parse_hex, same,
     set_verify_mode,
 };
 
@@ -27,13 +27,15 @@ const PROPERTIES: [(u8, u8); 4] = [(52, 0x77), (53, 0x77), (54, 0x17), (55, 0x17
 /// Most objects that a coupler may have.
 const MAX_OBJECTS: u8 = 16;
 /// First byte of the filter table.
-const TABLE: u32 = 0x0200;
+pub const TABLE: u32 = 0x0200;
 /// Bytes of the filter table in one telegram.
 const BLOCK: usize = 11;
 
 #[derive(Debug, Clone)]
 pub struct Coupler {
     writes_table: bool,
+    /// The system type of a coupler with its settings in the memory.
+    old: Option<u16>,
 }
 
 /// What [`Coupler::write`] does besides the content.
@@ -43,11 +45,14 @@ pub enum Kind {
     Update,
 }
 
-pub fn for_settings(image: &DeviceImage) -> Result<Job, Error> {
+pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Error> {
+    if old_coupler::is_old(image) {
+        return old_coupler::for_settings(image, other);
+    }
     let unsupported = |what: &str| Err(Error::Unsupported(what.to_owned()));
     if image.mask_version != SYSTEM_TYPE || !image.has_new_coupler_style {
         return unsupported(&format!(
-            "a coupler of the system type 0x{:04X} with its settings in the memory",
+            "a coupler of the system type 0x{:04X}",
             image.mask_version
         ));
     }
@@ -151,6 +156,7 @@ pub fn for_settings(image: &DeviceImage) -> Result<Job, Error> {
         interface: None,
         coupler: Some(Coupler {
             writes_table: false,
+            old: None,
         }),
     })
 }
@@ -163,8 +169,13 @@ pub fn with_table(
     other: &DeviceImage,
     with_settings: bool,
 ) -> Result<Job, Error> {
-    let bytes = filter_table(image)?;
+    let mut bytes = filter_table(image)?;
     let other = filter_table(other)?;
+    let old = job.coupler.as_ref().and_then(|coupler| coupler.old);
+    if old.is_some() {
+        // A setting says what happens to the main groups above.
+        bytes.truncate(old_coupler::TABLE_SIZE);
+    }
     let mut blocks: Vec<Block> = Vec::new();
     for (index, byte) in bytes.iter().enumerate() {
         if *byte == 0 && other[index] == 0 {
@@ -190,7 +201,10 @@ pub fn with_table(
         let is_written = vec![true; block.data.len()];
         Area::new(ADDRESSES, block, is_written)
     }));
-    job.coupler = Some(Coupler { writes_table: true });
+    job.coupler = Some(Coupler {
+        writes_table: true,
+        old,
+    });
     Ok(job)
 }
 
@@ -209,10 +223,21 @@ fn filter_table(image: &DeviceImage) -> Result<Vec<u8>, Error> {
 
 /// ETS clears the table first, so each of its bytes can be 0 for a while.
 pub fn is_temporary(address: u32, byte: u8) -> bool {
-    address >> 24 == 0 && byte == 0
+    is_table(address) && byte == 0
+}
+
+pub fn is_table(address: u32) -> bool {
+    address >> 24 == 0 && address >= TABLE
 }
 
 impl Coupler {
+    pub fn old(system_type: u16) -> Self {
+        Self {
+            writes_table: false,
+            old: Some(system_type),
+        }
+    }
+
     pub fn writes_table(&self) -> bool {
         self.writes_table
     }
@@ -245,12 +270,20 @@ impl Coupler {
     }
 
     pub fn state(&self, job: &Job, tunnel: &mut Tunnel) -> Result<u8, Error> {
+        if let Some(system_type) = self.old {
+            // It does not say whether it was loaded. This still finds another type.
+            old_coupler::check(job, tunnel, system_type)?;
+            return Ok(UNLOADED);
+        }
         let mut device = Device::connect(tunnel, job.address, Access::ReadOnly)?;
         Ok(self.identify(job, &mut device)?.1)
     }
 
     /// The content that the job is about, and the load state.
     pub fn read(&self, job: &Job, tunnel: &mut Tunnel) -> Result<(Vec<Block>, u8), Error> {
+        if let Some(system_type) = self.old {
+            return Ok((old_coupler::read(job, tunnel, system_type)?, LOADED));
+        }
         let mut device = Device::connect(tunnel, job.address, Access::ReadOnly)?;
         let (router, state) = self.identify(job, &mut device)?;
         let mut found = Vec::new();
@@ -290,12 +323,17 @@ impl Coupler {
     pub fn write(
         &self,
         job: &Job,
+        areas: &[Area],
         tunnel: &mut Tunnel,
         kind: Kind,
         started: &mut bool,
         report: &mut dyn FnMut(Step),
     ) -> Result<(), Error> {
-        let total = job.areas.iter().map(|area| area.block.data.len()).sum();
+        if let Some(system_type) = self.old {
+            let what = (system_type, self.writes_table);
+            return old_coupler::write(job, areas, tunnel, what, kind, started, report);
+        }
+        let total = areas.iter().map(|area| area.block.data.len()).sum();
         let mut done = 0;
         report(Step::Writing { done, total });
         let mut device = Device::connect(tunnel, job.address, Access::ReadWrite)?;
@@ -313,7 +351,7 @@ impl Coupler {
         }
         event(&mut device, START_LOADING, LOADING)?;
         let blocks = |is_table: bool| {
-            let blocks = job.areas.iter().map(|area| &area.block);
+            let blocks = areas.iter().map(|area| &area.block);
             blocks.filter(move |block| (block.address >> 24 == 0) == is_table)
         };
         for Block { address, data } in blocks(false) {

@@ -293,6 +293,21 @@ impl<'t> Device<'t> {
         Ok(())
     }
 
+    /// The same for a coupler that does not answer. The caller has to read them again.
+    pub fn write_filter_table_unverified(
+        &mut self,
+        address: u16,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        self.check_write()?;
+        if data.is_empty() || data.len() > USER_BLOCK {
+            return Err(Error::Protocol("length of a filter table write".into()));
+        }
+        let [high, low] = address.to_be_bytes();
+        let head = [data.len() as u8, high, low];
+        self.send_data(0x3C3, &[&head[..], data].concat())
+    }
+
     /// Reads up to 11 bytes of the filter table of a coupler.
     pub fn read_filter_table(&mut self, address: u16, length: usize) -> Result<Vec<u8>, Error> {
         let length = length.min(USER_BLOCK);
@@ -330,6 +345,24 @@ impl<'t> Device<'t> {
         let [high, low] = address.to_be_bytes();
         let head = [data.len() as u8, high, low];
         self.send_data(0x3CA, &[&head[..], data].concat())
+    }
+
+    /// The same in verify mode, which answers with what is stored. Fails if that
+    /// differs.
+    pub fn write_second_memory_verified(&mut self, address: u16, data: &[u8]) -> Result<(), Error> {
+        self.check_write()?;
+        if data.is_empty() || data.len() > USER_BLOCK {
+            return Err(Error::Protocol("length of a memory write".into()));
+        }
+        let [high, low] = address.to_be_bytes();
+        let head = [data.len() as u8, high, low];
+        let body = [&head[..], data].concat();
+        let answer = self.request(0x3CA, &body, 0x3C9, &|a| a.get(1..3) == Some(&head[1..]))?;
+        if answer != body {
+            let place = format!("memory 0x{address:04X} of the second bus coupling unit");
+            return Err(Error::DeviceRefused(place));
+        }
+        Ok(())
     }
 
     /// Presents the key that opens a protected device, and returns the access

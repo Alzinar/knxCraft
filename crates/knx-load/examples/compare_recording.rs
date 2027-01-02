@@ -1,7 +1,8 @@
 //! Compares the telegrams of KnxCraft with a recording of ETS.
 //!
 //! `cargo run -p knx-load --example compare_recording -- <log of knx-sim> <device address>
-//! <project>@<first line>-<last line>... [<object>/<property>=<hex>]... [mem/<address>=<hex>]...`
+//! <project>@<first line>-<last line>... [<object>/<property>=<hex>]... [mem/<address>=<hex>]...
+//! [second/<address>=<hex>]...`
 //!
 //! Each project was exported after the download in these lines. The first
 //! download loads everything, the others only what has changed. Nothing is sent
@@ -41,6 +42,7 @@ fn main() -> Result<()> {
     let number = parse_address(&address).ok_or(USAGE)?;
     let mut properties = Vec::new();
     let mut memory_content: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut second_content: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut steps = Vec::new();
     for argument in arguments {
         if let Some((path, lines)) = argument.rsplit_once('@') {
@@ -52,6 +54,10 @@ fn main() -> Result<()> {
             let (object, id) = key.split_once('/').ok_or(USAGE)?;
             let value = (0..value.len() / 2).map(|i| u8::from_str_radix(&value[2 * i..][..2], 16));
             let value = value.collect::<std::result::Result<Vec<_>, _>>()?;
+            if object == "second" {
+                second_content.push((usize::from_str_radix(id, 16)?, value));
+                continue;
+            }
             if object == "mem" {
                 memory_content.push((usize::from_str_radix(id, 16)?, value));
                 continue;
@@ -72,7 +78,15 @@ fn main() -> Result<()> {
     for (start, value) in &memory_content {
         simulated.memory[*start..][..value.len()].copy_from_slice(value);
     }
+    for (start, value) in &second_content {
+        simulated.second_memory[*start..][..value.len()].copy_from_slice(value);
+    }
     let first = &steps[0].0.1;
+    let is_old_coupler =
+        simulated.is_old_coupler || mask_version == 0x0912 && !first.has_new_coupler_style;
+    simulated.is_old_coupler = is_old_coupler;
+    // As in the simulator of the recordings.
+    simulated.clears_filter_table = is_old_coupler;
     let is_interface = mask_version == 0x0012 && first.has_extended_memory;
     let is_bcu_1 = mask_version == 0x0012 && !is_interface;
     if is_interface {
@@ -119,12 +133,16 @@ fn main() -> Result<()> {
             let before = old.read(&mut tunnel)?;
             new.program(&mut tunnel, &before, &mut false)?;
         }
-        let ours = changes(sent(&tunnel.recording()[start..]), &mut our_memory);
+        let mut ours = changes(sent(&tunnel.recording()[start..]), &mut our_memory);
         let theirs = lines.iter().filter_map(|line| {
             let text = line.split_once("> ")?.1;
             Some(text.rsplit_once("  [")?.0.trim_end().to_owned())
         });
-        let theirs = changes(theirs, &mut their_memory);
+        let mut theirs = changes(theirs, &mut their_memory);
+        if is_old_coupler {
+            without_clearing(&mut ours);
+            without_clearing(&mut theirs);
+        }
         let first = ours.iter().zip(&theirs).position(|(a, b)| a != b);
         println!(
             "{}: KnxCraft {}, ETS {} telegrams that change the device",
@@ -164,6 +182,20 @@ fn sent(recording: &[Telegram]) -> impl Iterator<Item = String> {
         .map(|telegram| describe(&telegram.cemi))
 }
 
+/// ETS clears the filter table of an old coupler with a program of its own, between
+/// two restarts. KnxCraft writes zeros instead. That leaves one restart of each.
+fn without_clearing(texts: &mut Vec<String>) {
+    let is_restart = |text: &String| text.ends_with(" Restart");
+    if let (Some(first), Some(last)) = (
+        texts.iter().position(is_restart),
+        texts.iter().rposition(is_restart),
+    ) {
+        texts.drain(first..last);
+    }
+    // The byte that shows whether the table was cleared, and the services for it.
+    texts.retain(|text| !text.contains(" 0x3C3 01 04 24") && !text.contains(" 0x3C0"));
+}
+
 /// The settings that a simulated device has after all writes so far.
 #[derive(Default)]
 struct Memory {
@@ -191,8 +223,10 @@ impl Memory {
 fn changes(texts: impl Iterator<Item = String>, memory: &mut Memory) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut end = None;
-    // The last three are for the filter table of a coupler.
-    let services = ["Write", " Restart", " 0x2C7 ", " 0x3C0", " 0x3C3 "];
+    // The last ones are for a coupler: its filter table and its second unit.
+    let services = [
+        "Write", " Restart", " 0x2C7 ", " 0x3C0", " 0x3C3 ", " 0x3CA ",
+    ];
     for text in texts.filter(|text| services.iter().any(|name| text.contains(name))) {
         let Some((start, bytes)) = memory_write(&text) else {
             // The device fills its memory for the settings: mode 1 and the byte.

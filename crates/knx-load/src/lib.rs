@@ -8,13 +8,14 @@
 //! The order of the telegrams was taken from recordings of ETS 6.4.1 with
 //! devices of the system types 0x0021, 0x0025, 0x0701, 0x0705, 0x07B0 (System B) and 0x0912
 //! (couplers), and devices and an interface of the system type 0x0012. The system types 0x0010, 0x0011,
-//! 0x0013 and 0x0020 are loaded like their relatives. Other system types are refused.
+//! 0x0013, 0x0020 and 0x0910 are loaded like their relatives. Other system types are refused.
 
 mod bcu1;
 mod coupler;
 mod family;
 mod full;
 mod interface;
+mod old_coupler;
 mod system_b;
 
 use std::fmt;
@@ -388,7 +389,7 @@ impl Job {
             return bcu1::for_settings(image, other);
         }
         if coupler::SYSTEM_TYPES.contains(&image.mask_version) {
-            return coupler::for_settings(image);
+            return coupler::for_settings(image, other);
         }
         let Some(family) = Family::of(image.mask_version) else {
             return unsupported(format!("system type 0x{:04X}", image.mask_version));
@@ -925,7 +926,7 @@ impl Job {
                 }
                 (_, Some(interface)) => interface.write(self, tunnel, &areas, started, report),
                 _ if let Some(coupler) = &self.coupler => {
-                    coupler.write(self, tunnel, coupler::Kind::Update, started, report)
+                    coupler.write(self, &areas, tunnel, coupler::Kind::Update, started, report)
                 }
                 _ => self.write(tunnel, &areas, started, report),
             };

@@ -207,9 +207,6 @@ fn unclear_filter_tables_are_refused() {
         let result = full(&project);
         assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
     }
-    let old_style =
-        project_with(|content| content.replace("LineCoupler0912NewProgrammingStyle=\"true\"", ""));
-    assert!(matches!(full(&old_style), Err(Error::Unsupported(_))));
 }
 
 #[test]
@@ -328,4 +325,116 @@ fn another_device_is_refused() {
         "{result:?}"
     );
     assert_eq!(lock(&simulator).device.load_states[0], UNLOADED);
+}
+
+/// The same coupler with its settings in the memory of two bus coupling units.
+fn old_project(mask: &str) -> ProjectFile {
+    project_with(|content| {
+        if !content.contains("MV-0912\" LoadProcedureStyle") {
+            return content;
+        }
+        let steps = content.find("<LoadProcedures>").unwrap();
+        let end = content.find("<Options").unwrap();
+        let memory = |offset, bit| {
+            format!(
+                r#"<Memory CodeSegment="M-00FA_A-AF12-01-0000_AS-0100" Offset="{offset}" BitOffset="{bit}" />"#
+            )
+        };
+        let property = |id, bit| {
+            format!(r#"<Property ObjectType="6" PropertyId="{id}" Offset="0" BitOffset="{bit}" />"#)
+        };
+        format!("{}{}", &content[..steps], &content[end..])
+            .replace("MV-0912", mask)
+            .replace("MergedProcedure", "DefaultProcedure")
+            .replace(r#"LineCoupler0912NewProgrammingStyle="true""#, "")
+            .replace(
+                "<Code />",
+                r#"<Code><AbsoluteSegment Id="M-00FA_A-AF12-01-0000_AS-0100" Address="256" Size="256" /></Code>"#,
+            )
+            .replace(&property(54, 6), &memory(28, 6))
+            .replace(&property(54, 3), &memory(27, 3))
+            .replace(&property(201, 7), &memory(18, 7))
+    })
+}
+
+fn old_coupler(mask: u16) -> Shared {
+    let mut device = SimulatedDevice::new(parse_address("1.1.0").unwrap(), mask);
+    device.is_old_coupler = true;
+    // What another project has left.
+    device.memory[0x0119] = 0xFF;
+    device.memory[0x0300] = 0xFF;
+    device.memory[0x0FFF] = 0xFF;
+    Simulator::new(device)
+}
+
+/// Loads the coupler, then changes a setting and the links of other devices.
+#[test]
+fn loads_both_units_of_an_old_coupler() {
+    for (mask, name) in [(0x0911, "MV-0911"), (0x0912, "MV-0912")] {
+        let simulator = old_coupler(mask);
+        let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+        let mut project = old_project(name);
+        for device in [BELOW, OTHER_LINE] {
+            project.add_link(device, SWITCH, &group(3)).unwrap();
+        }
+        full(&project).unwrap().program(&mut tunnel).unwrap();
+        {
+            let device = &lock(&simulator).device;
+            for unit in [&device.memory, &device.second_memory] {
+                assert_eq!(unit[0x0112], 1);
+                assert_eq!(unit[0x011A..0x011D], [0xFF, 0x00, 0xFF]);
+                assert_eq!(unit[0x010D], 0xFF);
+            }
+            // It did not clear the table by itself.
+            let table = &device.memory[0x0200..0x1000];
+            let used = (0x0200..).zip(table).filter(|(_, byte)| **byte != 0);
+            let used: Vec<(usize, u8)> = used.map(|(at, byte)| (at, *byte)).collect();
+            assert_eq!(used, [(0x0340, 0x08), (0x0700, 0x02)]);
+            assert_eq!((device.memory[0x0119], device.restarts), (0xFE, 1));
+        }
+
+        let old = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+        project
+            .set_parameter(LINE_COUPLER, ROUTING, "2", "en")
+            .unwrap();
+        let change = job(&project, &old);
+        let before = change.read(&mut tunnel).unwrap();
+        let changes = change.changes(&before);
+        let places: Vec<_> = changes.iter().map(|c| format_place(c.address)).collect();
+        assert_eq!(places, ["0x011C", "2:0x011C"]);
+        change.program(&mut tunnel, &before, &mut false).unwrap();
+        {
+            let device = &lock(&simulator).device;
+            let found = (device.memory[0x011C], device.second_memory[0x011C]);
+            assert_eq!((found, device.restarts), ((0xFE, 0xFE), 1));
+        }
+
+        // A coupler that clears its table gets the other addresses again too.
+        lock(&simulator).device.clears_filter_table = true;
+        let old = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+        for device in [BELOW, OTHER_LINE] {
+            project.add_link(device, SWITCH, &group(5)).unwrap();
+        }
+        let change = job(&project, &old);
+        let before = change.read(&mut tunnel).unwrap();
+        change.program(&mut tunnel, &before, &mut false).unwrap();
+        let device = &lock(&simulator).device;
+        assert_eq!(device.memory[0x0700], 2);
+        assert_ne!(device.memory[0x0340], 0);
+        assert_eq!((device.memory[0x011C], device.restarts), (0xFE, 2));
+    }
+}
+
+#[test]
+fn an_old_coupler_of_another_type_is_refused() {
+    let simulator = old_coupler(0x0911);
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let result = full(&old_project("MV-0910")).unwrap().program(&mut tunnel);
+    assert!(
+        matches!(result, Err(Error::WrongDevice { .. })),
+        "{result:?}"
+    );
+    assert_eq!(lock(&simulator).device.restarts, 0);
+    let unknown = full(&old_project("MV-0900"));
+    assert!(matches!(unknown, Err(Error::Unsupported(_))));
 }

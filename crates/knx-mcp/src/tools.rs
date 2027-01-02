@@ -621,8 +621,8 @@ impl Server {
         }
         answer["note"] = json!(
             "Nothing was written. ETS and KnxCraft write all settings or links again, but only \
-             the changed bytes get a new content. The device restarts at the end, except for a \
-             coupler. To undo it, \
+             the changed bytes get a new content. The device restarts, except for a coupler \
+             that does not need it. To undo it, \
              restore the old values and links and program again."
         );
         if device.filter_table.is_some() {
@@ -683,7 +683,7 @@ impl Server {
             ));
         }
         let mut answer = json!({
-            "result": "The device was programmed. It restarted, unless it is a coupler. Its memory was read again and \
+            "result": "The device was programmed. It restarted if its type needs that. Its memory was read again and \
                 holds the settings and links of the project.",
             "changed_bytes": bytes(&differences(&plan.before, &after)),
             "memory_after": hex_blocks(&after),
