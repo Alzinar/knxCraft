@@ -1140,8 +1140,10 @@ fn begin(device: &mut Device, system_type: u16) -> Result<(), Error> {
         &system_type.to_be_bytes(),
         &descriptor.to_be_bytes(),
     )?;
-    let length = device.read_property(0, PID_MAX_APDU, 1)?;
-    if length.iter().fold(0, |n, b| n << 8 | usize::from(*b)) < BLOCK + 3 {
+    // A device without this property takes the usual 15 bytes.
+    let length = family::optional(device.read_property(0, PID_MAX_APDU, 1))?;
+    let length = length.map(|found| found.iter().fold(0, |n, b| n << 8 | usize::from(*b)));
+    if length.is_some_and(|length| length < BLOCK + 3) {
         return Err(Error::Unsupported("short telegrams".to_owned()));
     }
     device.authorize(DEFAULT_KEY)?;
