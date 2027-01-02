@@ -218,6 +218,25 @@ fn writes_only_the_settings_that_change() {
 }
 
 #[test]
+fn a_device_may_not_say_how_long_its_telegrams_are() {
+    let simulator = button();
+    lock(&simulator).device.properties.remove(&(0, 56));
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let (job, _) = both_jobs(&open(), &linked());
+    let before = job.read(&mut tunnel).unwrap();
+    let after = job.program(&mut tunnel, &before, &mut false).unwrap();
+    assert_eq!(job.changes(&after), []);
+
+    // One that takes less than what is sent is still refused.
+    let short = vec![0, 14];
+    lock(&simulator).device.properties.insert((0, 56), short);
+    assert!(matches!(
+        job.read(&mut tunnel),
+        Err(Error::Unsupported(what)) if what == "short telegrams"
+    ));
+}
+
+#[test]
 fn links_have_tables_with_two_bytes() {
     let simulator = button();
     let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
