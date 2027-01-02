@@ -352,6 +352,6 @@ fn position(links: &[String], group_id: &str) -> Result<usize, Error> {
         .ok_or_else(|| Error::NotFound(group_id.to_owned()))
 }
 
-fn last_part(id: &str) -> &str {
+pub(crate) fn last_part(id: &str) -> &str {
     id.rsplit_once('_').map_or(id, |(_, last)| last)
 }

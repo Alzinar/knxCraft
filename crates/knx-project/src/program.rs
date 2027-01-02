@@ -293,6 +293,11 @@ impl<'a> Program<'a> {
         self.text(self.root, "Name").unwrap_or_default()
     }
 
+    /// For example `MV-0705`.
+    pub fn system_type(&self) -> Option<&'a str> {
+        self.root.attribute("MaskVersion")
+    }
+
     pub fn version(&self) -> Option<u32> {
         self.root.attribute("ApplicationVersion")?.parse().ok()
     }
@@ -945,7 +950,9 @@ impl<'a> Run<'_, 'a> {
         let mut inner = place.clone();
         match element.attribute("Access") {
             Some("None") => inner.hidden = true,
-            Some("Read") => inner.read_only = true,
+            // On a page, this is only about its title: ETS still lets the user
+            // change the settings on it.
+            Some("Read") if element.name != "ParameterBlock" => inner.read_only = true,
             _ => {}
         }
         if element.name == "ParameterBlock" {

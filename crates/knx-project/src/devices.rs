@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
+use crate::coupler::{self, FilterTable};
 use crate::links::{index_groups, read_links};
 use crate::program::{Parameter, Program, Stored, VisibleObject, collect, translations};
 use crate::xml::{Document, Element};
@@ -29,6 +30,9 @@ pub struct Device {
     /// False if the project lacks the product data. Then there are no
     /// parameters, and the group objects have no names.
     pub has_product_data: bool,
+    /// The group addresses that go through a coupler. `None` for other devices.
+    /// It depends on the links of all devices, not only on this one.
+    pub filter_table: Option<FilterTable>,
     pub(crate) application_id: String,
     /// All stored values, including those of settings that are hidden now.
     pub(crate) stored: HashMap<String, String>,
@@ -42,6 +46,20 @@ impl Device {
         name.map_or("", String::as_str)
     }
 
+    /// The group addresses that go through this coupler in only one of two
+    /// states, each with whether it does in this one.
+    pub fn changed_filter(&self, old: &Self) -> Vec<(GroupAddress, bool)> {
+        let table = |device: &Self| match &device.filter_table {
+            Some(Ok(addresses)) => addresses.clone(),
+            _ => Vec::new(),
+        };
+        let (new, old) = (table(self), table(old));
+        let added = new.iter().filter(|address| !old.contains(address));
+        let removed = old.iter().filter(|address| !new.contains(address));
+        let added = added.map(|address| (*address, true));
+        added.chain(removed.map(|a| (*a, false))).collect()
+    }
+
     /// Whether all visible settings have the same values.
     pub fn has_same_settings(&self, other: &Self) -> bool {
         let content = |device: &Self| -> Vec<_> {
@@ -52,7 +70,8 @@ impl Device {
     }
 
     /// Whether the group objects and their links are the same for the device.
-    /// Names and other texts are not in its memory, so they do not count.
+    /// Names and other texts are not in its memory, so they do not count. For a
+    /// coupler, this is about its filter table.
     pub fn has_same_objects(&self, other: &Self) -> bool {
         let content = |device: &Self| -> Vec<_> {
             let objects = device.objects.iter().map(|object| {
@@ -63,7 +82,7 @@ impl Device {
             });
             objects.collect()
         };
-        content(self) == content(other)
+        content(self) == content(other) && self.filter_table == other.filter_table
     }
 }
 
@@ -198,6 +217,7 @@ pub(crate) fn read(
             parameters: Vec::new(),
             objects: Vec::new(),
             has_product_data: false,
+            filter_table: None,
             application_id,
             stored: HashMap::new(),
         });
@@ -218,6 +238,11 @@ pub(crate) fn read(
                 program.as_ref(),
                 &links,
             )?;
+            let system_type = program.as_ref().and_then(Program::system_type);
+            if system_type.is_some_and(coupler::is_coupler) {
+                let table = coupler::filter_table(groups, &devices[index].id)?;
+                devices[index].filter_table = Some(table);
+            }
         }
     }
     devices.sort_by_cached_key(|device| {

@@ -268,13 +268,19 @@ fn the_age_of_the_product_decides_about_hidden_settings() {
     let without = [(r#" DefaultUnionParameter="true""#, "")];
     expected[8] = 8;
     assert_eq!(settings(load(new, &without).unwrap()), expected);
-    // Its value would be written although it is hidden.
+    // Its default is written although it is hidden.
     let always = format!(r#"{hidden}LegacyPatchAlways="true" "#);
-    let result = load(old, &[(hidden, &always)]);
+    let mut expected = settings(download());
+    expected[5] = 77;
+    let always = [(hidden, always.as_str())];
+    assert_eq!(settings(load(old, &always).unwrap()), expected);
+    // Here it shares its place with a setting that is in use.
+    let shared = [
+        always[0],
+        (r#"_AS-5004" Offset="5""#, r#"_AS-5004" Offset="4""#),
+    ];
+    let result = load(old, &shared);
     assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
-    // With the value of the fixed content there is no difference.
-    let same = [(hidden, always.as_str()), (r#"Value="77""#, r#"Value="5""#)];
-    assert!(load(old, &same).is_ok());
 }
 
 #[test]

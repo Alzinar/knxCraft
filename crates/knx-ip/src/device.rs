@@ -11,10 +11,12 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(6);
 const ATTEMPTS: usize = 4;
 /// Every device takes this many bytes of memory in one telegram.
 const BLOCK: usize = 12;
-/// The same for addresses above 0xFFFF.
+/// The same for addresses above 0xFFFF, and for the filter table of a coupler.
 pub const USER_BLOCK: usize = 11;
 /// The same for the extended memory services.
 const EXTENDED_BLOCK: usize = 10;
+/// Property of a coupler that clears its filter table.
+const PID_FILTER_CONTROL: u8 = 56;
 
 /// What a connection may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,6 +253,114 @@ impl<'t> Device<'t> {
         let answer = self.request(service, &body, 0x240, &|a| a.starts_with(&head))?;
         if answer != body {
             return Err(Error::DeviceRefused(format!("memory 0x{address:04X}")));
+        }
+        Ok(())
+    }
+
+    /// Clears the filter table of a coupler. `object` is the one with its settings.
+    pub fn clear_filter_table(&mut self, object: u8) -> Result<(), Error> {
+        self.check_write()?;
+        let request = [object, PID_FILTER_CONTROL, 0, 1];
+        let answer = self.request(0x2C7, &request, 0x2C9, &|a| a.starts_with(&request[..2]))?;
+        match answer[..] {
+            [_, _, 0, ..] => Ok(()),
+            _ => Err(Error::DeviceRefused("clearing the filter table".into())),
+        }
+    }
+
+    /// Opens the filter table of a coupler for writing.
+    pub fn open_filter_table(&mut self) -> Result<(), Error> {
+        self.check_write()?;
+        self.send_data(0x3C0, &[])
+    }
+
+    /// Writes up to 11 bytes of the filter table of a coupler in verify mode, which
+    /// answers with what it has stored. Fails if that differs.
+    pub fn write_filter_table(&mut self, address: u16, data: &[u8]) -> Result<(), Error> {
+        self.check_write()?;
+        if data.is_empty() || data.len() > USER_BLOCK {
+            return Err(Error::Protocol("length of a filter table write".into()));
+        }
+        let [high, low] = address.to_be_bytes();
+        let head = [data.len() as u8, high, low];
+        let body = [&head[..], data].concat();
+        let answer = self.request(0x3C3, &body, 0x3C2, &|a| a.get(1..3) == Some(&head[1..]))?;
+        if answer != body {
+            return Err(Error::DeviceRefused(format!(
+                "filter table 0x{address:04X}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The same for a coupler that does not answer. The caller has to read them again.
+    pub fn write_filter_table_unverified(
+        &mut self,
+        address: u16,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        self.check_write()?;
+        if data.is_empty() || data.len() > USER_BLOCK {
+            return Err(Error::Protocol("length of a filter table write".into()));
+        }
+        let [high, low] = address.to_be_bytes();
+        let head = [data.len() as u8, high, low];
+        self.send_data(0x3C3, &[&head[..], data].concat())
+    }
+
+    /// Reads up to 11 bytes of the filter table of a coupler.
+    pub fn read_filter_table(&mut self, address: u16, length: usize) -> Result<Vec<u8>, Error> {
+        let length = length.min(USER_BLOCK);
+        let [high, low] = address.to_be_bytes();
+        let head = [length as u8, high, low];
+        let answer = self.request(0x3C1, &head, 0x3C2, &|a| a.get(1..3) == Some(&head[1..]))?;
+        if answer.len() != head.len() + length {
+            return Err(Error::DeviceRefused(format!(
+                "filter table 0x{address:04X}"
+            )));
+        }
+        Ok(answer[head.len()..].to_vec())
+    }
+
+    /// Reads up to 11 bytes of the second bus coupling unit of an old coupler.
+    pub fn read_second_memory(&mut self, address: u16, length: usize) -> Result<Vec<u8>, Error> {
+        let length = length.min(USER_BLOCK);
+        let [high, low] = address.to_be_bytes();
+        let head = [length as u8, high, low];
+        let answer = self.request(0x3C8, &head, 0x3C9, &|a| a.get(1..3) == Some(&head[1..]))?;
+        if answer.len() != head.len() + length {
+            let place = format!("memory 0x{address:04X} of the second bus coupling unit");
+            return Err(Error::DeviceRefused(place));
+        }
+        Ok(answer[head.len()..].to_vec())
+    }
+
+    /// Writes up to 11 bytes of the second bus coupling unit of an old coupler. The
+    /// caller has to read them again.
+    pub fn write_second_memory(&mut self, address: u16, data: &[u8]) -> Result<(), Error> {
+        self.check_write()?;
+        if data.is_empty() || data.len() > USER_BLOCK {
+            return Err(Error::Protocol("length of a memory write".into()));
+        }
+        let [high, low] = address.to_be_bytes();
+        let head = [data.len() as u8, high, low];
+        self.send_data(0x3CA, &[&head[..], data].concat())
+    }
+
+    /// The same in verify mode, which answers with what is stored. Fails if that
+    /// differs.
+    pub fn write_second_memory_verified(&mut self, address: u16, data: &[u8]) -> Result<(), Error> {
+        self.check_write()?;
+        if data.is_empty() || data.len() > USER_BLOCK {
+            return Err(Error::Protocol("length of a memory write".into()));
+        }
+        let [high, low] = address.to_be_bytes();
+        let head = [data.len() as u8, high, low];
+        let body = [&head[..], data].concat();
+        let answer = self.request(0x3CA, &body, 0x3C9, &|a| a.get(1..3) == Some(&head[1..]))?;
+        if answer != body {
+            let place = format!("memory 0x{address:04X} of the second bus coupling unit");
+            return Err(Error::DeviceRefused(place));
         }
         Ok(())
     }

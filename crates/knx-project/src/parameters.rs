@@ -156,8 +156,17 @@ impl ProjectFile {
 
     /// Notes that the device has other settings or links than the project.
     pub fn set_not_loaded(&mut self, device_id: &str) -> Result<(), Error> {
+        self.clear_loaded(device_id, &["CommunicationPartLoaded", "ParametersLoaded"])
+    }
+
+    /// The same, only for the links or the filter table of a coupler.
+    pub fn set_links_not_loaded(&mut self, device_id: &str) -> Result<(), Error> {
+        self.clear_loaded(device_id, &["CommunicationPartLoaded"])
+    }
+
+    fn clear_loaded(&mut self, device_id: &str, parts: &[&str]) -> Result<(), Error> {
         let device = self.device_mut(device_id)?;
-        for part in ["CommunicationPartLoaded", "ParametersLoaded"] {
+        for part in parts {
             if device.attribute(part).is_some() {
                 device.set_attribute(part, "false", "");
             }

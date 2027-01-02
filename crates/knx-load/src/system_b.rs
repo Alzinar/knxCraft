@@ -125,6 +125,7 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
             writes_all: true,
         }),
         interface: None,
+        coupler: None,
     })
 }
 

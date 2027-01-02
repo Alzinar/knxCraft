@@ -1,4 +1,5 @@
-//! Loads the push button as a device of the system types 0x0701 and 0x0021. The
+//! Loads the push button as a device of the system types 0x0701, 0x0020, 0x0021 and
+//! 0x0025. The
 //! expected order of the telegrams comes from recordings of ETS 6.4.1 with other
 //! products, which are not part of this repository.
 
@@ -209,14 +210,112 @@ fn loads_a_bus_coupling_unit_2() {
 }
 
 #[test]
-fn unknown_tables_of_a_bus_coupling_unit_2_are_refused() {
-    // Not seen with ETS: a hidden object, and one with two addresses.
-    let result = full(&project(&BCU_2));
-    assert!(matches!(&result, Err(Error::Unsupported(what)) if what.contains("hidden")));
-    let mut two = project(&[&BCU_2[..], &[LOCK]].concat());
-    link(&mut two, SWITCH, &["1/2/3", "1/2/4"]);
-    let result = full(&two);
-    assert!(matches!(&result, Err(Error::Unsupported(what)) if what.contains("several")));
+fn loads_what_the_product_has_after_its_tables() {
+    let types = [("MV-0021", "MV-0025")];
+    let longer = [
+        (
+            "Address=\"16401\" Size=\"17\" Access",
+            "Address=\"16401\" Size=\"18\" Access",
+        ),
+        (
+            "Address=\"16401\" Size=\"17\" />",
+            "Address=\"16401\" Size=\"18\"><Data>AAAAAAAAAAAAAAAAAAAAAAD/</Data>MASK</AbsoluteSegment>",
+        ),
+    ];
+    // The program head is loaded before the objects.
+    let order = [
+        ("Address=\"17408\" Size=\"16\" Access", "FIRST"),
+        (
+            "Address=\"256\" Size=\"22\" Access",
+            "Address=\"17408\" Size=\"16\" Access",
+        ),
+        ("FIRST", "Address=\"256\" Size=\"22\" Access"),
+    ];
+    // Only with a mask, the product can say that this byte does not matter.
+    let masks = [("", true), ("<Mask>//////////////////////8A</Mask>", false)];
+    for (mask, is_loaded) in masks {
+        let simulator = empty(0x0025);
+        let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+        let mask = [("MASK", mask)];
+        let changes = [&BCU_2[..], &types, &longer, &mask, &order].concat();
+        let mut project = project(&changes);
+        full(&project).unwrap().program(&mut tunnel).unwrap();
+        let last = "MemoryWrite 0x4022 (1) FF".to_owned();
+        assert_eq!(sent(&tunnel, 0).contains(&last), is_loaded);
+
+        let old = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+        link(&mut project, SWITCH, &["1/2/3"]);
+        let start = tunnel.recording().len();
+        update(&project, &old, &mut tunnel);
+        let sent = sent(&tunnel, start);
+        assert!(!sent.contains(&last));
+        let place = |head: &str| sent.iter().position(|text| text.starts_with(head)).unwrap();
+        assert!(place("MemoryWrite 0x0111") < place("MemoryWrite 0x44"));
+    }
+}
+
+#[test]
+fn only_a_newer_bus_coupling_unit_2_takes_an_older_program() {
+    let accepts = |product: &'static str, device: u16| {
+        let simulator = empty(device);
+        let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+        let changes = [&BCU_2[1..], &[("MV-0705", product)]].concat();
+        let result = full(&project(&changes)).unwrap().check(&mut tunnel);
+        assert!(
+            matches!(result, Ok(_) | Err(Error::WrongDevice { .. })),
+            "{product} {device:04X}"
+        );
+        result.is_ok()
+    };
+    assert!(accepts("MV-0020", 0x0020));
+    assert!(accepts("MV-0020", 0x0021));
+    assert!(!accepts("MV-0021", 0x0020));
+    assert!(!accepts("MV-0021", 0x0025));
+    assert!(!accepts("MV-0025", 0x0021));
+}
+
+#[test]
+fn several_addresses_for_objects_of_a_bus_coupling_unit_2() {
+    let simulator = empty(0x0021);
+    let mut tunnel = Tunnel::connect(serve(&simulator)).unwrap();
+    let associations = |length: usize| {
+        let device = &lock(&simulator).device;
+        let start = 0x4000 + usize::from(device.memory[0x0111]);
+        device.memory[start..start + length].to_vec()
+    };
+    // The lock object is hidden, so it takes the second address of the other one.
+    let mut project = project(&BCU_2);
+    link(&mut project, SWITCH, &["1/2/4", "1/2/3"]);
+    full(&project).unwrap().program(&mut tunnel).unwrap();
+    assert_eq!(associations(5), [2, 2, 0, 1, 0]);
+    // It has the flags of the product, but it does not communicate.
+    assert_eq!(
+        lock(&simulator).device.memory[0x4409..0x440C],
+        [0x11, 0x33, 0]
+    );
+
+    let old = ProjectFile::from_bytes(project.to_bytes().unwrap()).unwrap();
+    let groups = project.groups_mut();
+    let address = GroupAddress::parse("1/2/5", groups.style()).unwrap();
+    let group = groups.add_group(address, "Light", None).unwrap();
+    project.add_link(BUTTON, SWITCH, &group).unwrap();
+    update(&project, &old, &mut tunnel);
+    assert_eq!(associations(7), [3, 2, 0, 3, 0, 1, 0]);
+
+    // Another order means the same, as long as the first position stays.
+    let image = project.device_image(BUTTON).unwrap();
+    let job = Job::with_links(&image, &image, false).unwrap();
+    let change = |bytes: [u8; 7]| {
+        let device = &mut lock(&simulator).device;
+        let start = 0x4000 + usize::from(device.memory[0x0111]);
+        device.memory[start..start + 7].copy_from_slice(&bytes);
+    };
+    change([3, 2, 0, 1, 0, 3, 0]);
+    let memory = job.read(&mut tunnel).unwrap();
+    assert_eq!(job.unexpected(&memory), []);
+    change([3, 1, 0, 2, 0, 3, 0]);
+    let memory = job.read(&mut tunnel).unwrap();
+    assert_ne!(job.unexpected(&memory), []);
 }
 
 #[test]

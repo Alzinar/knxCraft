@@ -133,10 +133,11 @@ connection, unless the user agrees to `skip_identity_check`.
 
 ## Limits
 
-- Only devices of the system types 0x0021, 0x0701, 0x0705 and 0x07B0 (System B), and the
-  settings of interfaces of the type 0x0012, with the load steps that KnxCraft knows. Except
-  for 0x07B0, the product has to have its own load procedure. The order of the telegrams was compared with a
-  recording of ETS 6.4.1 for one push button: it is the same.
+- Only devices of the system types 0x0010 to 0x0013 (bus coupling unit 1), 0x0020, 0x0021,
+  0x0025, 0x0701, 0x0705, 0x07B0 (System B) and 0x0910 to 0x0912 (couplers), and the settings
+  of interfaces of the type 0x0012, with the load steps that KnxCraft knows. For 0x0020, 0x0021, 0x0025, 0x0701 and
+  0x0705, the product has to have its own load procedure. The order of the telegrams was
+  compared with a recording of ETS 6.4.1 for one push button: it is the same.
 - Changed links, and settings that show or hide group objects, are programmed too. In six
   recordings of ETS 6.4.1 with one push button, KnxCraft sends the same telegrams.
   [Supported devices](supported-devices.md) lists the products that were programmed this way
@@ -150,10 +151,34 @@ connection, unless the user agrees to `skip_identity_check`.
   of ETS 6.4.1 with a weather station and a heating actuator, for a new device, settings and
   links, both have the same effect. ETS repeats some settings that stay as they are. No real
   device of this type was programmed yet. Loading a new one can take many minutes.
-- For the types 0x0701 (Siemens AP 257/22) and 0x0021 (Siemens N 524), a new device, a setting
-  and a link were compared with recordings of ETS 6.4.1: both send the same telegrams. The
-  other side was a simulated device, and no real one was programmed yet. A product of the type
-  0x0021 is refused if a group object has several group addresses, or if one is hidden.
+- For a bus coupling unit 1, the types 0x0010 to 0x0013, ETS uses its own load procedure, and
+  KnxCraft only programs products with that. With the Siemens AP 562/02 of the type 0x0012, both
+  send the same telegrams for a new device, settings and links. The other three types have the
+  same procedure in the master data, but were not recorded. No real one was programmed yet.
+- For the types 0x0701 (Siemens AP 257/22), 0x0021 (Siemens N 524 and AP 254/02) and 0x0025
+  (Siemens N 262E/11), a new device, settings and links were compared with recordings of
+  ETS 6.4.1: both send the same telegrams. The other side was a simulated device, and no real
+  one was programmed yet. The type 0x0020 has the same procedure in the master data as 0x0021, but was not recorded.
+- For a coupler of the type 0x0912 (Siemens N 140/13, ABB LK/S4.2), the telegrams of a new
+  device, a changed setting and a changed link are the same as in six recordings of ETS 6.4.1. A
+  coupler is only programmed as a line or backbone coupler, so with the address x.y.0. A repeater
+  is refused, and so are group addresses that were added to the filter table by hand.
+  `plan_programming` shows the group addresses that the coupler lets through from now on, or no
+  longer.
+  - The filter table holds the addresses that are used on both sides of the coupler, and those
+    that the project always lets through. ETS does the same: an address that is used on one
+    side only is not in its table.
+  - A link of any device can change the filter table. Then only the table is written.
+  - Older couplers (0x0910, 0x0911 and some of 0x0912) have two bus coupling units, and both get
+    the settings. An address such as `2:0x011C` means the second one. They restart before the
+    filter table is written. They do not say whether they were loaded before, so
+    `commission_device` cannot refuse a coupler that is in use already.
+  - For a Theben coupler (0x0911), three recordings of ETS have the same telegrams and the same
+    result, except for one part: ETS loads a program of its own into the coupler to clear the filter
+    table. KnxCraft writes zeros instead and reads them back. For Merten and Hager couplers
+    (0x0912), the settings are the same. ETS refused to load the filter table into the simulated
+    coupler, so that part could not be compared. The type 0x0910 was not recorded.
+  - No real coupler was programmed yet.
 - For an interface of the type 0x0012 (MDT SCN-IP000.03), only its settings are programmed.
   Its IP address, name and tunnel addresses stay as they are, and a new one needs ETS. In a
   recording of ETS 6.4.1, both send the same telegrams when a setting changes. The device

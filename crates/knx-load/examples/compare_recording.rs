@@ -1,7 +1,8 @@
 //! Compares the telegrams of KnxCraft with a recording of ETS.
 //!
 //! `cargo run -p knx-load --example compare_recording -- <log of knx-sim> <device address>
-//! <project>@<first line>-<last line>... [<object>/<property>=<hex>]...`
+//! <project>@<first line>-<last line>... [<object>/<property>=<hex>]... [mem/<address>=<hex>]...
+//! [second/<address>=<hex>]...`
 //!
 //! Each project was exported after the download in these lines. The first
 //! download loads everything, the others only what has changed. Nothing is sent
@@ -13,7 +14,7 @@
 //! compared as one. For settings at addresses above 0xFFFF, bytes that the device
 //! has already are left out: ETS repeats some of them.
 //!
-//! For system type 0x0701, all bytes that the device has already are left out: ETS
+//! For the system types 0x0701 and 0x0012 (bus coupling unit 1), all bytes that the device has already are left out: ETS
 //! reads the memory first and writes only what differs.
 //!
 //! An interface of system type 0x0012 has the first state from the start, and
@@ -40,6 +41,8 @@ fn main() -> Result<()> {
     let address = arguments.next().ok_or(USAGE)?;
     let number = parse_address(&address).ok_or(USAGE)?;
     let mut properties = Vec::new();
+    let mut memory_content: Vec<(usize, Vec<u8>)> = Vec::new();
+    let mut second_content: Vec<(usize, Vec<u8>)> = Vec::new();
     let mut steps = Vec::new();
     for argument in arguments {
         if let Some((path, lines)) = argument.rsplit_once('@') {
@@ -51,6 +54,14 @@ fn main() -> Result<()> {
             let (object, id) = key.split_once('/').ok_or(USAGE)?;
             let value = (0..value.len() / 2).map(|i| u8::from_str_radix(&value[2 * i..][..2], 16));
             let value = value.collect::<std::result::Result<Vec<_>, _>>()?;
+            if object == "second" {
+                second_content.push((usize::from_str_radix(id, 16)?, value));
+                continue;
+            }
+            if object == "mem" {
+                memory_content.push((usize::from_str_radix(id, 16)?, value));
+                continue;
+            }
             let key = (object.parse()?, id.parse()?);
             properties.push((key, value));
         }
@@ -64,7 +75,20 @@ fn main() -> Result<()> {
         simulated.load_states = [0; 5];
     }
     simulated.properties.extend(properties);
-    let is_interface = mask_version == 0x0012;
+    for (start, value) in &memory_content {
+        simulated.memory[*start..][..value.len()].copy_from_slice(value);
+    }
+    for (start, value) in &second_content {
+        simulated.second_memory[*start..][..value.len()].copy_from_slice(value);
+    }
+    let first = &steps[0].0.1;
+    let is_old_coupler =
+        simulated.is_old_coupler || mask_version == 0x0912 && !first.has_new_coupler_style;
+    simulated.is_old_coupler = is_old_coupler;
+    // As in the simulator of the recordings.
+    simulated.clears_filter_table = is_old_coupler;
+    let is_interface = mask_version == 0x0012 && first.has_extended_memory;
+    let is_bcu_1 = mask_version == 0x0012 && !is_interface;
     if is_interface {
         let image = &steps[0].0.1;
         let settings = &image.segments[0];
@@ -82,9 +106,10 @@ fn main() -> Result<()> {
     let mut tunnel = Tunnel::connect(interface)?;
     let mut is_same = true;
     let memory = || {
-        let has_only_changes = mask_version == 0x0701;
+        let has_only_changes = mask_version == 0x0701 || is_bcu_1;
         Memory {
             has_only_changes,
+            has_control: mask_version == 0x0701,
             // The simulated device starts like this.
             fill: has_only_changes.then_some(0),
             ..Memory::default()
@@ -108,12 +133,16 @@ fn main() -> Result<()> {
             let before = old.read(&mut tunnel)?;
             new.program(&mut tunnel, &before, &mut false)?;
         }
-        let ours = changes(sent(&tunnel.recording()[start..]), &mut our_memory);
+        let mut ours = changes(sent(&tunnel.recording()[start..]), &mut our_memory);
         let theirs = lines.iter().filter_map(|line| {
             let text = line.split_once("> ")?.1;
             Some(text.rsplit_once("  [")?.0.trim_end().to_owned())
         });
-        let theirs = changes(theirs, &mut their_memory);
+        let mut theirs = changes(theirs, &mut their_memory);
+        if is_old_coupler {
+            without_clearing(&mut ours);
+            without_clearing(&mut theirs);
+        }
         let first = ours.iter().zip(&theirs).position(|(a, b)| a != b);
         println!(
             "{}: KnxCraft {}, ETS {} telegrams that change the device",
@@ -153,11 +182,26 @@ fn sent(recording: &[Telegram]) -> impl Iterator<Item = String> {
         .map(|telegram| describe(&telegram.cemi))
 }
 
+/// ETS clears the filter table of an old coupler with a program of its own, between
+/// two restarts. KnxCraft writes zeros instead. That leaves one restart of each.
+fn without_clearing(texts: &mut Vec<String>) {
+    let is_restart = |text: &String| text.ends_with(" Restart");
+    if let (Some(first), Some(last)) = (
+        texts.iter().position(is_restart),
+        texts.iter().rposition(is_restart),
+    ) {
+        texts.drain(first..last);
+    }
+    // The byte that shows whether the table was cleared, and the services for it.
+    texts.retain(|text| !text.contains(" 0x3C3 01 04 24") && !text.contains(" 0x3C0"));
+}
+
 /// The settings that a simulated device has after all writes so far.
 #[derive(Default)]
 struct Memory {
     /// ETS leaves out what the device has already.
     has_only_changes: bool,
+    has_control: bool,
     fill: Option<u8>,
     bytes: HashMap<usize, u8>,
 }
@@ -168,7 +212,7 @@ impl Memory {
         let before = self.bytes.insert(address, byte).or(self.fill);
         // The start of the load control of 0x0701 is an action.
         let counts_always = match self.has_only_changes {
-            true => (0x0104..0x010F).contains(&address),
+            true => self.has_control && (0x0104..0x010F).contains(&address),
             false => address <= 0xFFFF,
         };
         counts_always || before != Some(byte)
@@ -179,7 +223,11 @@ impl Memory {
 fn changes(texts: impl Iterator<Item = String>, memory: &mut Memory) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut end = None;
-    for text in texts.filter(|text| text.contains("Write") || text.ends_with(" Restart")) {
+    // The last ones are for a coupler: its filter table and its second unit.
+    let services = [
+        "Write", " Restart", " 0x2C7 ", " 0x3C0", " 0x3C3 ", " 0x3CA ",
+    ];
+    for text in texts.filter(|text| services.iter().any(|name| text.contains(name))) {
         let Some((start, bytes)) = memory_write(&text) else {
             // The device fills its memory for the settings: mode 1 and the byte.
             if let Some((_, reserve)) =

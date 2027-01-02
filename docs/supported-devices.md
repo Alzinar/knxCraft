@@ -10,11 +10,23 @@ limits here are only about programming.
 - **Tested** is "yes" if KnxCraft has programmed a real device and its memory was correct
   afterwards. "Simulator" means that only the telegrams were compared with those of ETS 6.4.1.
 
+## ABB
+
+| Device | Version | Supported | Tested | Comment |
+|---|---|---|---|---|
+| LK/S4.2 line/area coupler | 3.1 | partly | simulator | Not as a repeater, and not if group addresses were added to its filter table by hand |
+
 ## GIRA Giersiepen
 
 | Device | Version | Supported | Tested | Comment |
 |---|---|---|---|---|
 | 2074 00 Wetterstation Plus | 2.7 | yes | simulator | |
+
+## Hager Electro
+
+| Device | Version | Supported | Tested | Comment |
+|---|---|---|---|---|
+| TYF130 line coupler | 0.1 | partly | simulator | Not as a repeater, and not if group addresses were added to its filter table by hand. The filter table could not be compared: ETS did not load it into the simulator |
 
 ## Hugo Müller
 
@@ -51,18 +63,34 @@ limits here are only about programming.
 | SCN-P360K4.03 presence detector | 4.4 | yes | no | |
 | STC-0960.01 power supply with diagnosis, 960 mA | 1.1 | yes | no | |
 
+## Merten
+
+| Device | Version | Supported | Tested | Comment |
+|---|---|---|---|---|
+| 680204 coupler REG-K | 0.1 | partly | simulator | Not as a repeater, and not if group addresses were added to its filter table by hand. The filter table could not be compared: ETS did not load it into the simulator |
+
 ## Siemens
 
 | Device | Version | Supported | Tested | Comment |
 |---|---|---|---|---|
+| 5WG1 140-1AB13 line/backbone coupler N 140/13 | 3.2 | partly | simulator | Not as a repeater, and not if group addresses were added to its filter table by hand |
+| 5WG1 254-3EY02 dual sensor AP 254/02 | 1.2 | yes | simulator | |
 | 5WG1 257-3AB22 weather station GPS AP 257/22 | 0.1 | yes | simulator | |
-| 5WG1 524-1AB01 shutter switch DC N 524 | 0.2 | partly | simulator | ETS is needed if a group object has several group addresses |
+| 5WG1 262-1EB11 binary input N 262E/11 | 0.3 | yes | simulator | |
+| 5WG1 524-1AB01 shutter switch DC N 524 | 0.2 | yes | simulator | |
+| 5WG1 562-7AB02 valve actuator AP 562/02 | 0.1 | yes | simulator | |
 
 ## STEINEL professional
 
 | Device | Version | Supported | Tested | Comment |
 |---|---|---|---|---|
 | 4007841056339 True Presence | 1.0 | yes | simulator | |
+
+## Theben
+
+| Device | Version | Supported | Tested | Comment |
+|---|---|---|---|---|
+| 9070398 line/area coupler | 1.0 | partly | simulator | Not as a repeater, and not if group addresses were added to its filter table by hand |
 
 ## Keeping this file up to date
 

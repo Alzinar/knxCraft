@@ -96,6 +96,22 @@ fn reads_what_ets_shows() {
 }
 
 #[test]
+fn a_page_that_is_only_for_reading_has_settings_that_can_change() {
+    let settings = |program: &str| {
+        let devices = open(program, DEVICES).devices("en").unwrap();
+        let settings = devices[0]
+            .parameters
+            .iter()
+            .map(|p| (p.name.clone(), p.read_only));
+        settings.collect::<Vec<_>>()
+    };
+    let page = r#"PB-1" Name="General" "#;
+    let program = replace(PROGRAM, page, &format!("{page}Access=\"Read\" "));
+    assert_eq!(settings(&program), settings(PROGRAM));
+    assert!(settings(&program).iter().any(|(_, read_only)| !read_only));
+}
+
+#[test]
 fn a_fixed_value_that_is_visible_replaces_the_one_of_the_user() {
     let devices = replace(DEVICES, r#"Value="2""#, r#"Value="0""#);
     let devices = open(PROGRAM, &devices).devices("en").unwrap();

@@ -93,6 +93,15 @@ impl Model {
                 }
             }
         }
+        // What goes through a coupler depends on the links of all other devices.
+        for device in &mut devices {
+            if device.filter_table.is_some() {
+                let table = Some(file.filter_table(&device.id)?);
+                if device.filter_table != table {
+                    Arc::make_mut(device).filter_table = table;
+                }
+            }
+        }
         let mut model = Self::new(file, devices)?;
         model.update_locations();
         Ok(model)

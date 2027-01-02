@@ -5,13 +5,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel};
-use knx_project::{DeviceImage, Form, Segment, SegmentKind};
+use knx_project::{DeviceImage, Form, Segment, SegmentKind, Tables};
 
 use crate::{
     ADDRESSES, APPLICATION, ASSOCIATIONS, ATTEMPTS, Area, Block, Error, Family, Job,
     LOAD_COMPLETED, LOADED, LOADING, RESTART_TIMEOUT, START_LOADING, Step, UNLOAD, UNLOADED,
-    address_table, association_table, family, interface, number, reserve, shared_tables, system_b,
-    task, task_control_1, task_control_2, task_pointers,
+    address_table, association_table, bcu1, coupler, family, interface, number, reserve,
+    shared_tables, system_b, task, task_control_1, task_control_2, task_pointers,
 };
 
 /// Kind of memory that keeps its content without power.
@@ -43,6 +43,42 @@ enum Action {
     Memory(Area),
 }
 
+/// What the product has after the most entries of its two tables for the links.
+/// ETS loads that with the second table, which ends at `end` in the device.
+fn after_tables(image: &DeviceImage, tables: &Tables, end: u32) -> Vec<Area> {
+    let Form::Fixed {
+        addresses_size,
+        associations_size,
+        shared_end: Some(tables_end),
+        ..
+    } = tables.form
+    else {
+        return Vec::new();
+    };
+    let areas = image.segments.iter().filter_map(|segment| {
+        let start = segment.kind.start();
+        let size = match start {
+            _ if start == tables.addresses_at => addresses_size,
+            _ if (tables.addresses_at..tables_end).contains(&start) => associations_size,
+            _ => return None,
+        };
+        let size = size.max(end.saturating_sub(start) as usize);
+        let is_written: Vec<_> = segment
+            .defined
+            .get(size..)?
+            .iter()
+            .map(|m| *m != 0)
+            .collect();
+        let block = Block {
+            address: start + size as u32,
+            data: segment.data.get(size..)?.to_vec(),
+        };
+        let has_data = is_written.contains(&true);
+        has_data.then(|| Area::new(ASSOCIATIONS, block, is_written))
+    });
+    areas.collect()
+}
+
 impl FullDownload {
     pub fn new(image: &DeviceImage) -> Result<Self, Error> {
         let unsupported = |what: &str| Error::Unsupported(what.to_owned());
@@ -54,12 +90,29 @@ impl FullDownload {
                 system_b: Some(areas),
             });
         }
-        if image.mask_version == interface::SYSTEM_TYPE {
+        if interface::is_interface(image) {
             return Err(unsupported(
                 "loading a new interface, because that also writes its settings for the network",
             ));
         }
         let job = Job::new(image)?;
+        if job.coupler.is_some() {
+            let job = Job::with_links(image, image, true)?;
+            let steps = job.areas.iter().cloned().map(Action::Memory);
+            return Ok(Self {
+                steps: steps.collect(),
+                job,
+                system_b: None,
+            });
+        }
+        if job.is_bcu_1() {
+            let area = bcu1::for_new_device(image, &job)?;
+            return Ok(Self {
+                job,
+                steps: vec![Action::Memory(area)],
+                system_b: None,
+            });
+        }
         let tables = image.tables.clone().map_err(Error::Unsupported)?;
         let Form::Fixed {
             addresses_size,
@@ -115,11 +168,11 @@ impl FullDownload {
                 "LdCtrlTaskSegment" if let Some((_, value)) = shared => {
                     steps.push(Action::Control { machine, value });
                 }
-                "LdCtrlTaskPtr" if job.family == Family::Bcu2 => {
+                "LdCtrlTaskPtr" if job.family.is_bcu_2() => {
                     let value = task_pointers(attributes).ok_or_else(invalid)?;
                     steps.push(Action::Control { machine, value });
                 }
-                "LdCtrlTaskCtrl2" if job.family == Family::Bcu2 => {
+                "LdCtrlTaskCtrl2" if job.family.is_bcu_2() => {
                     let value = task_control_2(attributes).ok_or_else(invalid)?;
                     steps.push(Action::Control { machine, value });
                 }
@@ -143,8 +196,13 @@ impl FullDownload {
                         // The address of the device itself.
                         is_written[1..3].fill(false);
                     }
+                    let end = address + data.len() as u32;
                     let block = Block { address, data };
                     steps.push(Action::Memory(Area::new(machine, block, is_written)));
+                    if machine == ASSOCIATIONS {
+                        let rest = after_tables(image, &tables, end);
+                        steps.extend(rest.into_iter().map(Action::Memory));
+                    }
                 }
                 "LdCtrlAbsSegment" => {
                     let value = reserve(attributes).ok_or_else(invalid)?;
@@ -267,7 +325,9 @@ impl FullDownload {
     /// Checks that the device is the right one, and that it has no application
     /// or exactly this content. Nothing in the device can change.
     pub fn check(&self, tunnel: &mut Tunnel) -> Result<(), Error> {
-        let state = {
+        let state = if let Some(coupler) = &self.job.coupler {
+            coupler.state(&self.job, tunnel)?
+        } else {
             let mut device = Device::connect(tunnel, self.job.address, Access::ReadOnly)?;
             match &self.job.system_b {
                 Some(system_b) => system_b.application_state(&self.job, &mut device)?,
@@ -341,6 +401,10 @@ impl FullDownload {
         if let (Some(system_b), Some(areas)) = (&self.job.system_b, &self.system_b) {
             return system_b.write_new(&self.job, tunnel, areas, started, report);
         }
+        if let Some(coupler) = &self.job.coupler {
+            let (job, kind) = (&self.job, coupler::Kind::New);
+            return coupler.write(job, &job.areas, tunnel, kind, started, report);
+        }
         let total = self.writes().iter().map(|block| block.data.len()).sum();
         let mut done = 0;
         report(Step::Writing { done, total });
@@ -348,6 +412,9 @@ impl FullDownload {
         self.job.identify_hardware(&mut device)?;
         *started = true;
         let family = self.job.family;
+        if self.job.is_bcu_1() {
+            return bcu1::write(device, self.writes(), report);
+        }
         if self.job.is_prepared {
             family.prepare(&mut device)?;
         }
@@ -380,6 +447,9 @@ impl FullDownload {
     }
 
     fn verify(&self, tunnel: &mut Tunnel) -> Result<(), Error> {
+        if let Some(coupler) = &self.job.coupler {
+            return coupler.verify(&self.job, tunnel);
+        }
         let mut device = Device::connect(tunnel, self.job.address, Access::ReadOnly)?;
         if let Some(system_b) = &self.job.system_b {
             // The device has answered each write with what it has stored. So only

@@ -402,7 +402,7 @@ impl Server {
             .map(|object| group_object(object, style))
             .filter(|object| object.to_string().to_lowercase().contains(&search))
             .collect();
-        Ok(json!({
+        let mut answer = json!({
             "address": device.address,
             "name": device.name,
             "description": device.description,
@@ -411,7 +411,15 @@ impl Server {
             "application": device.application,
             "parameters": parameters,
             "group_objects": objects,
-        }))
+        });
+        if let Some(table) = &device.filter_table {
+            // For a coupler: what goes from one line to the other.
+            answer["filter_table"] = match table {
+                Ok(addresses) => addresses.iter().map(|a| a.format(style)).collect(),
+                Err(problem) => json!(format!("not known: {problem}")),
+            };
+        }
+        Ok(answer)
     }
 
     fn set_parameter(&mut self, arguments: &Arguments) -> Outcome {
@@ -503,7 +511,30 @@ impl Server {
         if Path::new(path).exists() {
             return Err(format!("{path} exists already"));
         }
-        self.project(arguments)?.file.save(path).map_err(text)?;
+        let project = self.project(arguments)?;
+        let mut file = project.file.clone();
+        // An edit of another device can change the filter table of a coupler. The
+        // file does not note that.
+        for device in project.file.devices("en").map_err(text)? {
+            if device.filter_table.is_none() {
+                continue;
+            }
+            let original;
+            let old = match project.programmed.get(&device.id) {
+                Some((old, _)) => old,
+                None => match project.original.device(&device.id, "en") {
+                    Ok(device) => {
+                        original = device;
+                        &original
+                    }
+                    Err(_) => continue,
+                },
+            };
+            if !device.has_same_objects(old) {
+                file.set_links_not_loaded(&device.id).map_err(text)?;
+            }
+        }
+        file.save(path).map_err(text)?;
         Ok(json!({ "saved": path }))
     }
 
@@ -559,6 +590,9 @@ impl Server {
             "bytes_written": job.bytes_written(&before),
             "memory_before": hex_blocks(&before),
         });
+        if device.filter_table.is_some() {
+            answer["filter_table"] = filter_table(&project.file, &device, &old_device);
+        }
         if !hidden.is_empty() {
             answer["hidden_settings_kept"] = json!({
                 "note": "The device has other values than the project for these settings, which \
@@ -587,10 +621,17 @@ impl Server {
         }
         answer["note"] = json!(
             "Nothing was written. ETS and KnxCraft write all settings or links again, but only \
-             the changed bytes get a new content. The device restarts at the end. To undo it, \
+             the changed bytes get a new content. The device restarts, except for a coupler \
+             that does not need it. To undo it, \
              restore the old values and links and program again."
         );
-        if has_new_links {
+        if device.filter_table.is_some() {
+            answer["warning"] = json!(
+                "No real coupler was programmed with KnxCraft yet. If that goes wrong, telegrams no \
+                 longer get from one line to the other. Tell the user before you ask for the \
+                 agreement."
+            );
+        } else if has_new_links {
             answer["warning"] = json!(
                 "Links and group objects have only been programmed on one type of real push button \
                  so far. Other products, and an interrupted download to a real device, have not \
@@ -642,7 +683,7 @@ impl Server {
             ));
         }
         let mut answer = json!({
-            "result": "The device was programmed and restarted. Its memory was read again and \
+            "result": "The device was programmed. It restarted if its type needs that. Its memory was read again and \
                 holds the settings and links of the project.",
             "changed_bytes": bytes(&differences(&plan.before, &after)),
             "memory_after": hex_blocks(&after),
@@ -845,6 +886,18 @@ fn changed_settings(
 }
 
 /// The group objects that differ, with the group addresses before and after.
+/// What changes in the filter table of a coupler.
+pub(crate) fn filter_table(project: &ProjectFile, device: &Device, old: &Device) -> Value {
+    let style = project.groups().style();
+    let changed = device.changed_filter(old);
+    let list = |wanted: bool| {
+        let addresses = changed.iter().filter(|(_, passes)| *passes == wanted);
+        let addresses = addresses.map(|(address, _)| address.format(style));
+        addresses.collect::<Vec<_>>()
+    };
+    json!({ "let_through_from_now_on": list(true), "no_longer_let_through": list(false) })
+}
+
 fn changed_objects(style: GroupAddressStyle, device: &Device, old: &Device) -> Vec<Value> {
     let visible = |device: &'_ Device| -> Vec<GroupObject> {
         let objects = device.objects.iter().filter(|o| o.number.is_some());

@@ -137,6 +137,8 @@ pub struct Plan {
     has_other_foreign: bool,
     kept: Vec<KeptSetting>,
     writes_links: bool,
+    /// Group addresses that a coupler lets through now, or not any more.
+    filter: Vec<(String, bool)>,
     /// The project tells what the device has now.
     is_known: bool,
 }
@@ -349,6 +351,7 @@ fn check_device(
         kept,
         objects: changed_objects(device, known, style),
         writes_links: job.writes_links(),
+        filter: changed_filter(device, known, style),
         is_known: old.is_some(),
         state,
         work: Work::Changes { job, before },
@@ -380,6 +383,7 @@ fn check_new(
     for object in &mut empty.objects {
         object.links.clear();
     }
+    empty.filter_table = None;
     Ok(Check::Ready(Box::new(Plan {
         id: device.id.clone(),
         label: item.label.clone(),
@@ -389,6 +393,7 @@ fn check_new(
         kept: Vec::new(),
         objects: changed_objects(device, &empty, style),
         writes_links: false,
+        filter: changed_filter(device, &empty, style),
         is_known: true,
         state: State {
             device: Arc::clone(device),
@@ -604,6 +609,12 @@ fn changed_settings(
         if is_edited { &mut own } else { &mut foreign }.push(difference);
     }
     (own, foreign)
+}
+
+fn changed_filter(device: &Device, old: &Device, style: GroupAddressStyle) -> Vec<(String, bool)> {
+    let changed = device.changed_filter(old).into_iter();
+    let changed = changed.map(|(address, passes)| (address.format(style), passes));
+    changed.collect()
 }
 
 fn changed_objects(device: &Device, old: &Device, style: GroupAddressStyle) -> Vec<Difference> {
@@ -872,6 +883,13 @@ fn show_plan(ui: &mut Ui, t: &Texts, plan: &Plan) {
     let own: Vec<_> = plan.settings.iter().chain(&plan.objects).collect();
     let foreign: Vec<_> = plan.foreign.iter().collect();
     show_differences(ui, t, ("own", &plan.id), &own);
+    for (title, wanted) in [(t.filter_added, true), (t.filter_removed, false)] {
+        let addresses = plan.filter.iter().filter(|(_, passes)| *passes == wanted);
+        let addresses: Vec<_> = addresses.map(|(address, _)| address.as_str()).collect();
+        if !addresses.is_empty() {
+            ui.label(format!("{title}: {}", addresses.join(", ")));
+        }
+    }
     if !foreign.is_empty() || plan.has_other_foreign {
         ui.add_space(8.0);
         ui.strong(t.foreign);

@@ -6,6 +6,7 @@
 mod address;
 mod archive;
 mod compare;
+mod coupler;
 mod create;
 mod dependents;
 mod devices;
@@ -35,6 +36,7 @@ pub use archive::ProjectFile;
 pub use compare::{
     Comparison, DeviceComparison, DeviceState, ObjectChange, ParameterChange, compare,
 };
+pub use coupler::FilterTable;
 pub use devices::{Device, Flags, GroupObject, LinkedGroup};
 pub use difference::{
     Aspect, DeviceDifference, Difference, GroupDifference, ObjectName, ProjectDifference, Side,
@@ -44,6 +46,7 @@ pub use groups::{Group, GroupAddresses, GroupEntry, GroupRange};
 pub use history::Step;
 pub use image::{
     DeviceImage, HiddenSetting, Location, PropertySetting, Segment, SegmentKind, SettingInMemory,
+    TypedProperty,
 };
 pub use import::ProductFile;
 pub use interfaces::SecureTunnel;
@@ -53,7 +56,7 @@ pub use products::Product;
 pub use program::Parameter;
 pub use properties::Property;
 pub use structure::{DeviceDetails, GroupDetails, Loaded, Place, PlaceKind, location_types};
-pub use tables::{Form, Tables};
+pub use tables::{Form, NO_ADDRESS, Tables};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

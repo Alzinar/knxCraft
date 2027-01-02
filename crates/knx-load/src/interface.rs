@@ -13,18 +13,18 @@ use crate::{Area, Block, Error, Family, Job, PID_SERIAL_NUMBER, Step, same};
 
 pub const SYSTEM_TYPE: u16 = 0x0012;
 /// The memory that the application is loaded to.
-const START: u32 = 0x0100;
-const SIZE: usize = 0x0100;
+pub const START: u32 = 0x0100;
+pub const SIZE: usize = 0x0100;
 /// Manufacturer, number and version of the application.
 const APPLICATION: u32 = 0x0104;
-const HARDWARE: u32 = 0x010C;
+pub const HARDWARE: u32 = 0x010C;
 /// Errors of the application as cleared bits. With 0, it does not run.
-const RUN_ERROR: u32 = 0x010D;
+pub const RUN_ERROR: u32 = 0x010D;
 /// Number of the group addresses, with that of the device itself. With 1, the
 /// device does not listen to any group.
-const ADDRESS_COUNT: u32 = 0x0116;
+pub const ADDRESS_COUNT: u32 = 0x0116;
 /// ETS clears these places at the end of each download.
-const CLEARED: [u32; 2] = [0x00CE, 0x00D7];
+pub const CLEARED: [u32; 2] = [0x00CE, 0x00D7];
 
 #[derive(Debug, Clone)]
 pub struct Interface {
@@ -32,12 +32,15 @@ pub struct Interface {
     hardware: u8,
 }
 
+/// Other devices of this system type are bus coupling units.
+pub fn is_interface(image: &DeviceImage) -> bool {
+    image.mask_version == SYSTEM_TYPE
+        && image.has_extended_memory
+        && image.max_group_addresses == Some(0)
+}
+
 pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Error> {
     let unsupported = |what: &str| Err(Error::Unsupported(what.to_owned()));
-    // Other devices of this type are much older and were not recorded.
-    if !image.has_extended_memory || image.max_group_addresses != Some(0) {
-        return unsupported("system type 0x0012 in a device that is no interface");
-    }
     if image.load_procedure_style != "DefaultProcedure" || !image.load_steps.is_empty() {
         return unsupported("a load procedure of the product");
     }
@@ -83,6 +86,7 @@ pub fn for_settings(image: &DeviceImage, other: &DeviceImage) -> Result<Job, Err
             application: [m2, n1, n2, image.application_version],
             hardware: segment.data[(HARDWARE - START) as usize],
         }),
+        coupler: None,
     })
 }
 

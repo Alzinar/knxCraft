@@ -6,12 +6,16 @@
 //! what will change, ask, and be sure that nothing else changes.
 //!
 //! The order of the telegrams was taken from recordings of ETS 6.4.1 with
-//! devices of the system types 0x0021, 0x0701, 0x0705 and 0x07B0 (System B), and
-//! with an interface of the system type 0x0012. Other system types are refused.
+//! devices of the system types 0x0021, 0x0025, 0x0701, 0x0705, 0x07B0 (System B) and 0x0912
+//! (couplers), and devices and an interface of the system type 0x0012. The system types 0x0010, 0x0011,
+//! 0x0013, 0x0020 and 0x0910 are loaded like their relatives. Other system types are refused.
 
+mod bcu1;
+mod coupler;
 mod family;
 mod full;
 mod interface;
+mod old_coupler;
 mod system_b;
 
 use std::fmt;
@@ -19,8 +23,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use knx_ip::{Access, Device, Tunnel, parse_address};
-use knx_project::{Device as ProjectDevice, DeviceImage, Form, HiddenSetting, SegmentKind, Tables};
+use knx_project::{
+    Device as ProjectDevice, DeviceImage, Form, HiddenSetting, NO_ADDRESS, SegmentKind, Tables,
+};
 
+use coupler::Coupler;
 use family::Family;
 pub use full::FullDownload;
 use interface::Interface;
@@ -249,6 +256,7 @@ pub struct Job {
     links: Option<Links>,
     system_b: Option<SystemB>,
     interface: Option<Interface>,
+    coupler: Option<Coupler>,
 }
 
 /// A state of a device in the project, with its memory.
@@ -264,7 +272,11 @@ pub fn jobs(new: State, old: State) -> Result<(Job, Job), Error> {
     let mut job = Job::for_settings(new.1, old.1)?;
     let mut old_job = Job::for_settings(old.1, new.1)?;
     if !new.0.has_same_objects(old.0) {
-        let with_settings = job.writes() != old_job.writes();
+        let settings = |job: &Job| {
+            let areas = job.areas.iter().filter(|area| area.machine != ADDRESSES);
+            areas.flat_map(Area::writes).collect::<Vec<_>>()
+        };
+        let with_settings = settings(&job) != settings(&old_job);
         job = Job::with_links(new.1, old.1, with_settings)?;
         old_job = Job::with_links(old.1, new.1, with_settings)?;
     }
@@ -370,8 +382,14 @@ impl Job {
         if image.mask_version == system_b::SYSTEM_TYPE {
             return system_b::for_settings(image, other);
         }
-        if image.mask_version == interface::SYSTEM_TYPE {
+        if interface::is_interface(image) {
             return interface::for_settings(image, other);
+        }
+        if (0x0010..=0x0013).contains(&image.mask_version) {
+            return bcu1::for_settings(image, other);
+        }
+        if coupler::SYSTEM_TYPES.contains(&image.mask_version) {
+            return coupler::for_settings(image, other);
         }
         let Some(family) = Family::of(image.mask_version) else {
             return unsupported(format!("system type 0x{:04X}", image.mask_version));
@@ -470,6 +488,7 @@ impl Job {
             links: None,
             system_b: None,
             interface: None,
+            coupler: None,
         })
     }
 
@@ -490,6 +509,9 @@ impl Job {
         if job.interface.is_some() {
             // It has no group objects.
             return Ok(job);
+        }
+        if job.coupler.is_some() {
+            return coupler::with_table(job, image, other, with_settings);
         }
         let (own, other) = (tables(image)?, tables(other)?);
         let area = |machine: u8, address: u32, mut data: Vec<u8>, other: Vec<u8>| {
@@ -578,10 +600,14 @@ impl Job {
                 let low = own.associations_at as u8;
                 areas.push(area(APPLICATION, place, vec![low], Vec::new()));
             }
-            vec![
-                job.shared_controls(image, ADDRESSES, addresses),
-                job.shared_controls(image, ASSOCIATIONS, associations),
-            ]
+            if job.is_bcu_1() {
+                Vec::new()
+            } else {
+                vec![
+                    job.shared_controls(image, ADDRESSES, addresses),
+                    job.shared_controls(image, ASSOCIATIONS, associations),
+                ]
+            }
         } else {
             vec![
                 job.controls(
@@ -601,7 +627,18 @@ impl Job {
         let controls: Option<_> = controls.into_iter().collect();
         let controls = controls.ok_or_else(|| unsupported("the memory for the links"))?;
         if with_settings {
+            job.areas.retain(|area| area.machine != ADDRESSES);
             areas.append(&mut job.areas);
+        }
+        if job.family != Family::System705 {
+            let place = |area: &Area| {
+                let steps = &image.load_steps;
+                let step = steps
+                    .iter()
+                    .position(|step| loads(step, area.block.address));
+                (area.machine, step, area.block.address)
+            };
+            areas.sort_by_key(place);
         }
         job.areas = areas;
         job.links = Some(Links {
@@ -676,9 +713,13 @@ impl Job {
         ))
     }
 
+    fn is_bcu_1(&self) -> bool {
+        matches!(self.family, Family::Bcu1 { .. })
+    }
+
     /// Whether this job is also about the group objects and their links.
     pub fn writes_links(&self) -> bool {
-        self.links.is_some()
+        self.links.is_some() || self.coupler.as_ref().is_some_and(Coupler::writes_table)
     }
 
     /// Writes hidden settings too if the product gives them a value, and keeps
@@ -802,6 +843,12 @@ impl Job {
         if let Some(interface) = &self.interface {
             return interface.read(self, tunnel);
         }
+        if let Some(coupler) = &self.coupler {
+            return match coupler.read(self, tunnel)? {
+                (memory, LOADED) => Ok(memory),
+                (_, state) => Err(Error::NotLoaded(state)),
+            };
+        }
         let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
         if let Some(system_b) = &self.system_b {
             return system_b.read(self, &mut device);
@@ -878,6 +925,9 @@ impl Job {
                     system_b.write(self, tunnel, &areas, &memory, started, report)
                 }
                 (_, Some(interface)) => interface.write(self, tunnel, &areas, started, report),
+                _ if let Some(coupler) = &self.coupler => {
+                    coupler.write(self, &areas, tunnel, coupler::Kind::Update, started, report)
+                }
                 _ => self.write(tunnel, &areas, started, report),
             };
             match result {
@@ -918,6 +968,12 @@ impl Job {
     ) -> Result<Vec<Block>, Error> {
         let (memory, is_interrupted) = if let Some(interface) = &self.interface {
             (interface.read(self, tunnel)?, started)
+        } else if let Some(coupler) = &self.coupler {
+            let (memory, state) = coupler.read(self, tunnel)?;
+            if state != LOADED && state != LOADING {
+                return Err(Error::NotLoaded(state));
+            }
+            (memory, started || state == LOADING)
         } else if let Some(system_b) = &self.system_b {
             let mut device = Device::connect(tunnel, self.address, Access::ReadOnly)?;
             system_b.read_again(self, &mut device, expected, started)?
@@ -945,7 +1001,11 @@ impl Job {
                     let other = other.data.get(offset);
                     other.is_some_and(|other| (other ^ byte) & !kept == 0)
                 };
-                if old.address != block.address || !is(old) && !(is_interrupted && is(new)) {
+                let address = block.address + offset as u32;
+                let is_temporary = self.is_bcu_1() && bcu1::is_temporary(address, *byte)
+                    || self.coupler.is_some() && coupler::is_temporary(address, *byte);
+                let is_new = is_interrupted && (is(new) || is_temporary);
+                if old.address != block.address || !is(old) && !is_new {
                     return Err(Error::MemoryChanged(block.address + offset as u32));
                 }
             }
@@ -975,6 +1035,10 @@ impl Job {
         }
         *started = true;
         let family = self.family;
+        if self.is_bcu_1() {
+            let blocks = areas.iter().flat_map(Area::writes).collect();
+            return bcu1::write(device, blocks, report);
+        }
         if self.is_prepared {
             family.prepare(&mut device)?;
         }
@@ -1008,8 +1072,9 @@ impl Job {
     fn identify(&self, device: &mut Device) -> Result<u8, Error> {
         self.family.begin(device)?;
         let state = self.family.state(device, APPLICATION)?;
-        if state == LOADED {
-            let found = device.read_property(APPLICATION, PID_PROGRAM_VERSION, 1)?;
+        // A bus coupling unit 1 keeps the name while it is loaded.
+        if state == LOADED || self.is_bcu_1() && state == LOADING {
+            let found = self.family.application(device)?;
             same("the application", &self.application, &found)?;
         }
         if self.family == Family::System705 {
@@ -1028,7 +1093,7 @@ impl Job {
 
     fn check_hardware(&self, device: &mut Device) -> Result<(), Error> {
         self.family
-            .check_manufacturer(device, self.manufacturer, self.original_manufacturer)?;
+            .check_hardware(device, self.manufacturer, self.original_manufacturer)?;
         for (object, property, value) in &self.checks {
             // ETS compares once for itself and once for the load procedure.
             for _ in 0..2 {
@@ -1180,6 +1245,18 @@ fn association_table(tables: &Tables) -> Vec<u8> {
     }
 }
 
+/// Whether the step reserves the memory of the application at this address. ETS
+/// writes each part of the memory in the order of these steps.
+fn loads((name, attributes): &(String, Vec<(String, String)>), address: u32) -> bool {
+    let place = || {
+        let start = u32::from(number(attributes, "Address")?);
+        Some(start..start + u32::from(number(attributes, "Size")?))
+    };
+    name == "LdCtrlAbsSegment"
+        && number(attributes, "LsmIdx") == Some(APPLICATION.into())
+        && place().is_some_and(|place| place.contains(&address))
+}
+
 /// Address and size of both tables if the second one comes right after the first.
 fn shared_tables(tables: &Tables) -> Option<[(u16, u16); 2]> {
     let Form::Fixed {
@@ -1261,8 +1338,10 @@ fn load_control(
 
 fn set_verify_mode(device: &mut Device) -> Result<(), Error> {
     let control = device.read_property(0, PID_DEVICE_CONTROL, 1)?;
-    let control = control.first().copied().unwrap_or(0) | VERIFY_MODE;
-    device.write_property(0, PID_DEVICE_CONTROL, 1, &[control])?;
+    let control = control.first().copied().unwrap_or(0);
+    if control & VERIFY_MODE == 0 {
+        device.write_property(0, PID_DEVICE_CONTROL, 1, &[control | VERIFY_MODE])?;
+    }
     Ok(())
 }
 
@@ -1286,13 +1365,30 @@ fn means_same(table: &[u8], tables: &Tables) -> bool {
         return false;
     };
     let found: Vec<(u16, u16)> = pairs.as_chunks().0.iter().map(|[a, o]| (*a, *o)).collect();
+    // For 0x0021, only the position says what an object sends to.
+    let has_positions = matches!(
+        tables.form,
+        Form::Fixed {
+            associations_pointer: Some(_),
+            ..
+        }
+    );
+    let is_link = |(address, _): &(u16, u16)| !has_positions || *address != NO_ADDRESS;
     let sorted = |list: &[(u16, u16)]| {
-        let mut list = list.to_vec();
+        let mut list: Vec<_> = list.iter().copied().filter(is_link).collect();
         list.sort_unstable();
         list
     };
-    let sends_to =
-        |list: &[(u16, u16)], object: u16| list.iter().find(|(_, o)| *o == object).copied();
+    let sends_to = |list: &[(u16, u16)], object: u16| {
+        let entry = if has_positions {
+            list.get(usize::from(object))
+        } else {
+            list.iter().find(|(_, o)| *o == object)
+        };
+        entry
+            .filter(|entry| entry.1 == object && is_link(entry))
+            .copied()
+    };
     sorted(&found) == sorted(associations)
         && found
             .iter()
